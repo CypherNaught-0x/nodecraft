@@ -1,6 +1,7 @@
 //! Higgsfield's replies: `{detail}` errors, receipts, request status, upload grants, estimates,
 //! the restyle preset list and Soul IDs.
 use super::*;
+pub(super) use crate::reason::said;
 use serde_json::Value;
 
 fn json(body: &[u8]) -> Result<Value, ProviderError> {
@@ -14,16 +15,6 @@ pub(super) fn detail(body: &[u8]) -> Option<String> {
         Value::Array(items) => items.first().and_then(|i| i.get("msg")).and_then(Value::as_str).map(|s| format!("invalid request: {s}")),
         _ => None,
     }
-}
-/// Higgsfield's message, cleaned and shortened, unless it echoes a credential or URL.
-pub(super) fn said(text: &str, leaks: impl Fn(&str) -> bool) -> String {
-    // Provider detail, training failures and job status are untrusted. Withhold the entire
-    // message rather than attempt to trim query parameters (which may contain signed tokens).
-    let lower = text.to_ascii_lowercase();
-    if leaks(text) || lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
-        return "(message withheld)".into();
-    }
-    text.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 /// A 422 that says the key was used before with another body: the earlier request may have
 /// been accepted and billed, and this one is not a new request.
@@ -42,8 +33,9 @@ pub(super) fn refused_submit(r: &HttpResponse) -> bool {
     let detail = detail(&r.body);
     detail.is_some() && matches!(r.status, 400 | 401 | 403 | 404 | 422 | 423 | 503) && !reused_key(r.status, detail.as_deref())
 }
-/// A reply that fits the limit, with a failing status turned into an error.
-pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -> Result<(), ProviderError> {
+/// A reply that fits the limit, with a failing status turned into an error. `about` is the request
+/// it answers.
+pub(super) fn check(r: &HttpResponse, l: Limits, about: About, leaks: impl Fn(&str) -> bool) -> Result<(), ProviderError> {
     if r.body.len() > l.response_bytes {
         return Err(malformed("Higgsfield reply exceeds the size limit"));
     }
@@ -52,14 +44,13 @@ pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -
     }
     let detail = detail(&r.body);
     let message = said(detail.as_deref().unwrap_or("no details"), &leaks);
-    let lower = message.to_ascii_lowercase();
     let (kind, retry_ms, text) = match r.status {
         _ if reused_key(r.status, detail.as_deref()) => (
             ErrorKind::UnsupportedInput,
             None,
             "Higgsfield already took a request under this run's key with other inputs, most likely an earlier attempt whose reply was lost. It may have been billed; check Higgsfield before running again".to_owned(),
         ),
-        400 if lower.contains("concurrent") => (ErrorKind::RateLimited, Some(15_000), format!("Higgsfield is running as many requests as this account allows: {message}")),
+        400 if detail.as_deref().is_some_and(|detail| detail.to_ascii_lowercase().contains("concurrent")) => (ErrorKind::RateLimited, Some(15_000), format!("Higgsfield is running as many requests as this account allows: {message}")),
         400 | 422 => (ErrorKind::UnsupportedInput, None, format!("Higgsfield refused the request: {message}")),
         401 => (ErrorKind::Auth, None, "Higgsfield refused the key; check the key ID and secret".to_owned()),
         403 => (ErrorKind::Budget, None, format!("Higgsfield refused the request for credit: {message}")),
@@ -71,14 +62,9 @@ pub(super) fn check(r: &HttpResponse, l: Limits, leaks: impl Fn(&str) -> bool) -
             (e.kind, None, format!("Higgsfield failed (HTTP {status}): {message}"))
         }
     };
+    let text = about.refused("Higgsfield", r.status, &message).unwrap_or(text);
     let mut error = ProviderError::new(kind, text);
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|v| v.len() <= 16)
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .or(retry_ms)
-        .filter(|ms| *ms <= 3_600_000);
+    error.retry_after_ms = crate::common::retry_after(r).or(retry_ms.filter(|ms| *ms <= 3_600_000));
     Err(error)
 }
 pub(super) fn receipt(body: &[u8]) -> Result<String, ProviderError> {
@@ -117,7 +103,7 @@ pub(super) fn status(body: &[u8], id: &str, model: &str, count: u64, leaks: impl
         "queued" => Ok(Status::Progress(JobProgress::Queued { position: None })),
         "in_progress" => Ok(Status::Progress(JobProgress::Running { fraction: None, message: None, partial: None })),
         "completed" => {
-            let urls = if model == SOUL {
+            let urls = if model == SOUL || model == SOUL_I2I {
                 let images = v.get("images").and_then(Value::as_array).ok_or_else(|| malformed("Higgsfield finished without images"))?;
                 if images.is_empty() || images.len() as u64 > count {
                     return Err(malformed("Higgsfield returned an unexpected number of images"));
@@ -217,9 +203,9 @@ pub(super) fn estimate(body: &[u8]) -> Result<Estimate, ProviderError> {
 pub(super) fn media(bytes: &[u8], model: &str) -> Result<&'static str, ProviderError> {
     let sniffed = nodecraft_media::sniff(bytes).map(|s| s.mime);
     let found = match (model, sniffed) {
-        (SOUL, Some("image/png")) => "image/png",
-        (SOUL, Some("image/jpeg")) => "image/jpeg",
-        (SOUL, Some("image/webp")) => "image/webp",
+        (SOUL | SOUL_I2I, Some("image/png")) => "image/png",
+        (SOUL | SOUL_I2I, Some("image/jpeg")) => "image/jpeg",
+        (SOUL | SOUL_I2I, Some("image/webp")) => "image/webp",
         (KLING_I2V | MOTION_TRANSFER | OBJECT_SWAP | RESTYLE, Some("video/mp4")) => "video/mp4",
         _ => return Err(malformed("Higgsfield returned a different kind of media than the model makes")),
     };

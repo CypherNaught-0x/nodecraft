@@ -400,6 +400,11 @@ fn shared_task_retains_accepted_handle_on_every_local_failure() {
                 if stage != 2 {
                     replies.push(if stage == 3 { bytes(b"corrupt".to_vec()) } else { HttpResponse { status: 403, headers: vec![], body: b } });
                 }
+                if stage == 4 {
+                    // The result is asked for again, with fresh links, until the job gives up.
+                    let round = replies.split_off(1);
+                    (0..6).for_each(|_| replies.extend(round.iter().cloned()));
+                }
             }
         };
         let t = Transport::new(replies);
@@ -412,11 +417,21 @@ fn shared_task_retains_accepted_handle_on_every_local_failure() {
 }
 #[test]
 fn reported_terminal_failure_and_best_effort_cancel_are_distinct() {
-    let t = Transport::new(vec![reply(json!({"status":"COMPLETED","error":"private provider text","error_type":"runtime_error"}))]);
+    let t = Transport::new(vec![reply(json!({"status":"COMPLETED","error":"The GPU ran out of memory","error_type":"runtime_error"}))]);
     let f = Fal::new(key(), t);
     let JobProgress::Failed(e) = block_on(f.poll(&handle(WAN))).unwrap() else { panic!() };
     assert_eq!(e.kind, ErrorKind::JobFailed);
-    assert!(!e.to_string().contains("private"));
+    assert_eq!(e.message, "fal couldn't make the result: The GPU ran out of memory; it may have been billed");
+    for (error, code, kind, said) in [
+        ("The prompt was flagged", "content_policy_violation", ErrorKind::BlockedContent, "refused the prompt or an input: The prompt was flagged"),
+        ("", "startup_timeout", ErrorKind::JobFailed, "startup_timeout"),
+        ("can't fetch https://v3.fal.media/x?sig=private", "runtime_error", ErrorKind::JobFailed, "withheld"),
+    ] {
+        let t = Transport::new(vec![reply(json!({"status":"COMPLETED","error":error,"error_type":code}))]);
+        let JobProgress::Failed(e) = block_on(Fal::new(key(), t).poll(&handle(WAN))).unwrap() else { panic!() };
+        assert_eq!(e.kind, kind);
+        assert!(e.message.contains(said) && !e.message.contains("private"), "{}", e.message);
+    }
     for (code, disposition) in [(200, "OK"), (202, "CANCELLATION_REQUESTED"), (400, "ALREADY_COMPLETED"), (404, "NOT_FOUND")] {
         let t = Transport::new(vec![HttpResponse { status: code, headers: vec![], body: serde_json::to_vec(&json!({"status":disposition})).unwrap() }]);
         let f = Fal::new(key(), t.clone());
@@ -629,6 +644,18 @@ fn identity_only_receipts_cleanup_local_routes_and_report_actual_outcome() {
     assert_eq!(t.requests.lock().unwrap()[1].url, format!("{ORIGIN}/fal-ai/flux/requests/r_1/cancel"));
 }
 
+/// The transport stops reading a reply past its cap, which says as little about the cancel as one
+/// that can't be parsed.
+#[test]
+fn an_oversized_cancel_reply_is_reported_as_unreadable() {
+    let mut r = receipt(FLUX);
+    r.as_object_mut().unwrap().remove("cancel_url");
+    let t = Transport::new(vec![reply(r)]);
+    t.replies.lock().unwrap().push_back(Err(ProviderError::new(ErrorKind::TooLarge, "the reply is larger than 1 bytes")));
+    let error = block_on(Fal::new(key(), t).submit(&job(FLUX))).unwrap_err();
+    assert!(error.message.contains("cancel outcome failed_response_validation; billing remains uncertain"), "{}", error.message);
+}
+
 #[test]
 fn cancellation_refuses_malformed_or_contradictory_status_and_preserves_http_errors() {
     for (code, body) in [
@@ -805,4 +832,87 @@ fn a_declared_clip_type_that_isnt_mp4_or_generic_is_refused() {
     let r = Record { model: Model::Audio, requested: 1, width: 0, height: 0, duration_ms: 0 };
     let o = json!({"audio":{"url":"https://v3.fal.media/files/fixture","content_type":"application/octet-stream","file_size":null}});
     assert!(response::outputs(&serde_json::to_vec(&o).unwrap(), r, Limits::HARD, &key()).is_err());
+}
+
+/// The file host answers 404 or 403 for a moment after a job finishes; the billed result is
+/// fetched on the next poll instead of being given up.
+#[test]
+fn a_failed_file_fetch_is_tried_again_and_the_paid_result_kept() {
+    for refused in [403, 404, 410, 500] {
+        let (o, b, _) = output(FLUX);
+        let t = Transport::new(vec![
+            reply(receipt(FLUX)),
+            reply(json!({"status":"COMPLETED"})),
+            reply(o.clone()),
+            HttpResponse { status: refused, headers: vec![], body: b"private file host text".to_vec() },
+            reply(json!({"status":"COMPLETED"})),
+            reply(o),
+            bytes(b),
+        ]);
+        let f = Fal::new(key(), t.clone());
+        let mut retried = vec![];
+        let done = block_on(crate::run_to_completion(&f, &job(FLUX), &Never, &Clock(Default::default()), crate::RunLimits::default(), |update| {
+            if let crate::RunUpdate::PollRetry(error) = update {
+                retried.push(error);
+            }
+        }))
+        .unwrap();
+        assert_eq!(done.outputs.len(), 1);
+        let [error] = retried.as_slice() else { panic!("one retry, got {retried:?}") };
+        assert!(error.message.contains(&format!("HTTP {refused}")) && !error.message.contains("private"), "{error}");
+        let sent = t.requests.lock().unwrap();
+        assert_eq!(sent.iter().filter(|r| r.method == HttpMethod::Post).count(), 1, "never bought twice");
+    }
+}
+
+/// fal's FLUX endpoints answer a withheld image with a black picture and a flag.
+#[test]
+fn a_picture_the_safety_checker_withheld_is_blocked_content_not_a_result() {
+    let poll = |requested: u32, flags: serde_json::Value| {
+        let mut root = json!({"images": vec![json!({"url":"https://fal.media/fixture","width":2,"height":2}); requested as usize]});
+        root["has_nsfw_concepts"] = flags;
+        let mut replies = vec![reply(json!({"status":"COMPLETED"})), reply(root)];
+        replies.extend((0..requested).map(|_| bytes(png(2, 2))));
+        let t = Transport::new(replies);
+        let mut h = handle(FLUX);
+        h.data["requested"] = json!(requested);
+        let progress = block_on(Fal::new(key(), t.clone()).poll(&h)).unwrap();
+        (progress, t.requests.lock().unwrap().len())
+    };
+    let (progress, requests) = poll(1, json!([true]));
+    let JobProgress::Failed(error) = progress else { panic!("{progress:?}") };
+    assert_eq!(error.kind, ErrorKind::BlockedContent);
+    assert!(error.message.contains("safety checker") && error.message.contains("may have been billed"), "{}", error.message);
+    assert_eq!(requests, 2, "the black picture isn't fetched");
+    for flags in [json!([false]), json!(null), json!([]), json!([true, false]), json!("yes"), json!([1])] {
+        assert!(matches!(poll(1, flags.clone()).0, JobProgress::Done(done) if done.outputs.len() == 1), "{flags}: a paid picture is never lost over the flags");
+    }
+    let (progress, requests) = poll(3, json!([false, true, false]));
+    assert!(matches!(progress, JobProgress::Done(done) if done.outputs.len() == 2), "the pictures that passed are kept");
+    assert_eq!(requests, 4);
+}
+
+/// A model's own refusal of its input (a 422) may be charged, so it is explained but proves
+/// nothing.
+#[test]
+fn a_422_names_the_field_and_may_have_been_billed() {
+    for (body, kind, said) in [
+        (
+            json!({"detail":[{"loc":["body","num_images"],"msg":"must be at most 4","type":"less_than_equal","input":{"prompt":"private"}}]}),
+            ErrorKind::UnsupportedInput,
+            "num_images: must be at most 4",
+        ),
+        (
+            json!({"detail":[{"loc":["body","seed"],"msg":"odd","type":"int"},{"loc":["body","prompt"],"msg":"flagged by a content checker","type":"content_policy_violation"}]}),
+            ErrorKind::BlockedContent,
+            "prompt: flagged by a content checker",
+        ),
+    ] {
+        let t = Transport::new(vec![HttpResponse { status: 422, ..reply(body) }]);
+        let scope = crate::SubmitContext::new();
+        let e = block_on(Fal::new(key(), t).submit_with_delivery(&job(FLUX), &scope)).unwrap_err();
+        assert_eq!(e.kind, kind);
+        assert!(e.message.contains(said) && e.message.contains("may have been billed") && !e.message.contains("private"), "{}", e.message);
+        assert!(scope.finish_error().is_none());
+    }
 }

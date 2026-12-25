@@ -48,7 +48,9 @@ fn checking_from_the_palette_offers_a_newer_release_until_it_is_dismissed() {
     answered(&mut h);
     // The stable channel skips the release candidate.
     assert_eq!(banner(&h).as_deref(), Some("99.0.0"));
-    h.get_by_label_contains("NodeCraft 99.0.0 is available");
+    let (words, t) = (h.get_by_label_contains("NodeCraft 99.0.0 is available").rect(), h.state().theme.tokens());
+    let frame = words.top() - t.space_m;
+    assert!(frame >= h.state().topbar_rect().bottom(), "the banner starts at {frame}, over the top bar {:?}", h.state().topbar_rect());
     h.get_by_label("Release notes");
     let status = h.state_mut().session.dispatch("app.update_status", &json!({})).unwrap();
     assert_eq!(status["last"]["available"]["version"], "99.0.0");
@@ -144,8 +146,26 @@ fn the_banner_buttons_keep_their_choice_in_settings() {
     assert_eq!(banner(&h), None);
     assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("won't check for updates at startup")));
     assert!(!h.state().store.as_ref().unwrap().get().updates.check);
+    // The way back is on the notice, and in the palette whenever it is off.
+    let offers = |h: &Harness<'static, NodeCraftApp>, id: &'static str| {
+        h.state().palette_entries().iter().any(|entry| entry.available() && entry.target == palette::Target::Command(id))
+    };
+    assert!(offers(&h, "app.update_checks_on") && !offers(&h, "app.update_checks_off"));
+    h.get_by_label("Undo").click();
+    h.run();
+    let ctx = h.ctx.clone();
+    h.state_mut().tick_updates(&ctx);
+    assert!(h.state().store.as_ref().unwrap().get().updates.check, "Undo turned it back on");
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice == "NodeCraft checks for updates at startup."));
+    assert!(offers(&h, "app.update_checks_off") && !offers(&h, "app.update_checks_on"));
+    // A change made in the settings themselves is followed, not undone.
+    h.state_mut().store.as_mut().unwrap().update(|settings| settings.updates.check = false);
+    h.state_mut().tick_updates(&ctx);
+    assert!(!h.state().store.as_ref().unwrap().get().updates.check);
+    assert!(offers(&h, "app.update_checks_on"));
 
     offered(&mut h);
+    assert!(h.query_by_label("Don't check at startup").is_none(), "off already: turning it off again only fails");
     h.get_by_label("Dismiss").click();
     h.run();
     assert_eq!(banner(&h), None);
@@ -333,5 +353,21 @@ fn updates123_visual() {
         shot.run();
         shot.render().unwrap().save(dir.join(name)).unwrap();
         h = Harness::builder().with_size(egui::Vec2::new(1000.0, 600.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), shot.into_state());
+    }
+}
+
+/// #1110: what the last update did is a success when installed, information when the person
+/// cancelled the installer, and an error otherwise.
+#[test]
+fn the_last_updates_outcome_has_its_kind() {
+    let (mut checker, _service) = UpdateChecker::spawn(Box::new(|| Ok(Vec::new()))).unwrap();
+    for (told, kind) in [
+        (install::updated(), NoticeKind::Success),
+        (format!("The update to NodeCraft 99.0.0 didn't install: {}", install::CANCELLED), NoticeKind::Info),
+        ("The update to NodeCraft 99.0.0 didn't install: the installer stopped with code 5".to_owned(), NoticeKind::Error),
+    ] {
+        checker.after_update = Some(told.clone());
+        assert_eq!(checker.take_after_update(), Some((kind, told)));
+        assert_eq!(checker.take_after_update(), None, "told once");
     }
 }

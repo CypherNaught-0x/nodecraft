@@ -16,9 +16,14 @@ toml = { workspace = true }
 ed25519-dalek = { workspace = true }
 blake3 = { workspace = true }
 getrandom = "=0.3.4"
-
-[dev-dependencies]
-tempfile.workspace = true
+# `web-pack` compresses the browser app's data.
+flate2 = { workspace = true }
+# `web-boot` drives Chrome over its DevTools WebSocket and looks at its screenshots. All of them
+# are already locked for the app.
+base64 = "=0.22.1"
+image = { workspace = true, features = ["png"] }
+tempfile = { workspace = true }
+tungstenite = { workspace = true }
 
 # Integration tests: one binary, tests/it.rs, plus the ones that must run as their own binary.
 [[test]]

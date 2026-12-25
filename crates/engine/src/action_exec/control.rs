@@ -9,6 +9,12 @@ use std::sync::{
 
 /// CPU reference pixel visits, input bytes, and weighted interpretation checkpoints.
 /// Explicit runs retain their existing operation limits instead of this live-round quota.
+///
+/// A round has its own worker on the desktop, so an ordinary effect on a large photo fits; the
+/// browser takes rounds in turn with drawing and keeps to a twentieth of that.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const LIVE_WORK_UNITS: usize = 2_000_000_000;
+#[cfg(target_arch = "wasm32")]
 pub(crate) const LIVE_WORK_UNITS: usize = 100_000_000;
 const PDF_POLL_UNITS: u64 = 64;
 
@@ -21,7 +27,7 @@ impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Cancelled => "live action was cancelled",
-            Self::Budget => "Live action work budget reached; reduce the input, effect strength or PDF page range, or run the node explicitly.",
+            Self::Budget => "Live action work budget reached; reduce the input, effect strength or PDF page range, or run the card yourself.",
         })
     }
 }
@@ -30,10 +36,19 @@ pub(super) struct Work {
     cancelled: Arc<AtomicBool>,
     remaining: AtomicUsize,
     exhausted: AtomicBool,
+    /// How long the round's steps have waited for storage so far.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) waited: std::sync::Mutex<std::time::Duration>,
 }
 impl Work {
     fn new(cancelled: Arc<AtomicBool>, units: usize) -> Self {
-        Self { cancelled, remaining: AtomicUsize::new(units), exhausted: AtomicBool::new(false) }
+        Self {
+            cancelled,
+            remaining: AtomicUsize::new(units),
+            exhausted: AtomicBool::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            waited: Default::default(),
+        }
     }
     fn check(&self) -> Result<(), Stop> {
         if self.cancelled.load(Ordering::Acquire) {
@@ -84,6 +99,10 @@ impl LocalActions {
     pub(crate) fn with_live_control(mut self, cancelled: Arc<AtomicBool>, units: usize) -> Self {
         self.capture_cancel = Arc::clone(&cancelled);
         self.work = Some(Arc::new(Work::new(cancelled, units)));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.patience = super::storage::Patience::LIVE;
+        }
         self
     }
     pub(crate) fn admit_live_action(&self, params: &ParamValues, inputs: &[Value]) -> Result<(), String> {
@@ -171,7 +190,7 @@ mod tests {
         let actions = LocalActions::new(assets).with_live_control(Arc::new(AtomicBool::new(false)), cost * 2 - 1);
         actions.execute(nodecraft_nodes::document::TEXT, &params, std::slice::from_ref(&input)).unwrap();
         let error = actions.execute(nodecraft_nodes::document::TEXT, &params, &[input]).unwrap_err();
-        assert!(error.contains("work budget") && error.contains("run the node explicitly"), "{error}");
+        assert!(error.contains("work budget") && error.contains("run the card yourself"), "{error}");
     }
 
     #[test]

@@ -57,8 +57,8 @@ fn tools_that_arent_there_say_so_without_panicking() {
     for _ in 0..400 {
         h.step();
         said = [
-            "The selected ffmpeg or ffprobe can't play videos; check the installed tools, environment overrides or [media] settings",
-            "Can't run ffmpeg or ffprobe; check the installed tools, environment overrides or [media] settings",
+            "This ffmpeg or ffprobe can't play videos; check them in Settings under Media tools",
+            "Can't run ffmpeg or ffprobe; check them in Settings under Media tools",
         ]
         .into_iter()
         .find(|label| h.query_by_label(label).is_some());
@@ -83,8 +83,8 @@ fn tools_that_arent_there_say_so_without_panicking() {
 #[test]
 #[ignore = "needs installed ffmpeg and ffprobe"]
 fn actual_video_plays_pauses_and_scrubs_on_its_card() {
-    let ffmpeg = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
-    let ffprobe = std::path::PathBuf::from(std::env::var("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
+    let ffmpeg = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
+    let ffprobe = nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap();
     let clip = std::env::temp_dir().join(format!("nodecraft-video105-{}.webm", std::process::id()));
     let made = std::process::Command::new(&ffmpeg)
         .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=12:duration=2", "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p"])

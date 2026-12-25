@@ -11,6 +11,8 @@ description = "Generate or edit an image using ordered references with Seedream 
 latency_s=30
 quality=3
 pricing={type="per_call",price="0.04 USD"}
+price_source="https://docs.byteplus.com/en/docs/modelark/model-pricing"
+price_checked="2026-10-18"
 [[model.modes]]
 id="text-to-image"
 output="image"

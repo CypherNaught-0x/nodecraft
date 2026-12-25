@@ -26,6 +26,65 @@ pub fn stored(node: &Node) -> Result<&str, Error> {
     }
 }
 
+/// How much of a deck [`first_slides`] reads.
+const LOOK: usize = 64 * 1024;
+
+/// How many slides `node` has, at most `most`: what a card needs to know of them to make room, without
+/// reading the whole deck. A deck that can't be read has none, and one whose first slides are this long
+/// counts as having `most`.
+pub fn first_slides(node: &Node, most: usize) -> usize {
+    let Ok(json) = stored(node) else { return 0 };
+    let bytes = json.as_bytes();
+    let start = bytes.get(..LOOK).unwrap_or(bytes);
+    let mut seen = 0;
+    let read = serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_slice(start), Slides { most, seen: &mut seen });
+    // Cut off, or broken: only what is there whole counts then.
+    match read {
+        Err(error) if error.is_eof() && start.len() < bytes.len() => most,
+        Err(_) if seen < most => 0,
+        _ => seen,
+    }
+}
+
+/// Counts the elements of `slides`, and ends with an error at `most` of them.
+struct Slides<'a> {
+    most: usize,
+    seen: &'a mut usize,
+}
+
+impl<'de> serde::de::Visitor<'de> for Slides<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a deck")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            if key == "slides" {
+                map.next_value_seed(Slides { most: self.most, seen: &mut *self.seen })?;
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(())
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut list: A) -> Result<(), A::Error> {
+        while list.next_element::<serde::de::IgnoredAny>()?.is_some() {
+            *self.seen = self.seen.saturating_add(1);
+            if *self.seen >= self.most {
+                return Err(serde::de::Error::custom("enough"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for Slides<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, from: D) -> Result<(), D::Error> {
+        from.deserialize_seq(self)
+    }
+}
+
 fn edge(name: &str, label: &str, default: u64) -> ParamSpec {
     ParamSpec {
         name: name.into(),

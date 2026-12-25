@@ -13,6 +13,7 @@
 //!   edit's own step when live recompute applies it), and costs nothing.
 //! - **Where.** Live recompute reuses before it computes, `run.reuse` when asked, and
 //!   `run.quote`/`run.start` before they price or start a run (see `run_cmds::reuse`).
+use nodecraft_exec::planner::Links;
 use nodecraft_exec::staleness::{CACHE_CONFIG, InputHasher, MAX_QUERY_BYTES};
 use nodecraft_graph::{Canvas, Change, Changeset, Generation, JobSettings, Node, Project};
 use nodecraft_nodes::{Category, Registry};
@@ -73,31 +74,34 @@ pub fn hits(
     nodes: impl IntoIterator<Item = NodeId>,
     fresh: impl FnMut() -> Result<GenerationId, Error>,
 ) -> Result<Vec<Hit>, Error> {
-    Ok(lookup(project, canvas_id, kinds, nodes, fresh)?.hits)
+    Ok(lookup(project, canvas_id, kinds, nodes, &BTreeSet::new(), fresh)?.hits)
 }
 
 /// What [`lookup`] found.
 pub struct Lookup {
     /// As [`hits`] returns them.
     pub hits: Vec<Hit>,
-    /// The nodes asked about, with caching on, whose active result is current once the hits are
-    /// in place: they have nothing to reuse and nothing to redo. Left empty when the look stopped
-    /// at [`MAX_HITS`], before it could tell.
+    /// The nodes asked about, with caching on or `judged`, whose active result is current once the
+    /// hits are in place: they have nothing to reuse and nothing to redo. Left empty when the look
+    /// stopped at [`MAX_HITS`], before it could tell.
     pub current: BTreeSet<NodeId>,
     /// `project` with the hits applied, when there are any.
     pub project: Option<Project>,
 }
 
-/// [`hits`], with the nodes already current and the project the hits made.
+/// [`hits`], with the nodes already current and the project the hits made. The `judged` nodes are
+/// looked at with or without caching, only for whether their active result is current.
 pub fn lookup(
     project: &Project,
     canvas_id: CanvasId,
     kinds: &Registry,
     nodes: impl IntoIterator<Item = NodeId>,
+    judged: &BTreeSet<NodeId>,
     mut fresh: impl FnMut() -> Result<GenerationId, Error>,
 ) -> Result<Lookup, Error> {
     let Some(canvas) = project.canvases().get(&canvas_id) else { return Ok(Lookup { hits: Vec::new(), current: BTreeSet::new(), project: None }) };
     let mut wanted: BTreeSet<NodeId> = nodes.into_iter().filter(|id| canvas.nodes().get(id).is_some_and(|n| enabled(n, kinds))).collect();
+    wanted.extend(judged);
     // The project with this call's hits applied, copied only once there is one. Live recompute
     // gets here only for an edit that changed what a run reads — a settled canvas skips the look
     // entirely (#549) — and `run.reuse` gets here when asked; an input that has just changed
@@ -136,6 +140,13 @@ pub fn lookup(
                 now_current.insert(*id);
                 continue;
             }
+            if judged.contains(id) {
+                // Without a recorded hash nothing says it is out of date (see `staleness::stale`).
+                if active.is_some_and(|g| g.input_hash.is_none() && !g.is_partial()) {
+                    now_current.insert(*id);
+                }
+                continue;
+            }
             if let Some(own) = node.history.iter().find(|g| g.input_hash == Some(current) && !g.is_partial()) {
                 round.push(Hit::Own { node: *id, generation: own.id });
             } else if let Some((_, other)) = index.get(&(node.kind.as_str(), current)).filter(|(owner, _)| owner != id) {
@@ -155,6 +166,7 @@ pub fn lookup(
                     // What the other result was billed is not this copy's: nothing was (#437).
                     settings: other.settings.iter().cloned().map(|s| JobSettings { billable_units: None, execution_ms: None, ..s }).collect(),
                     source_versions,
+                    job_keys: None,
                     incomplete: None,
                 };
                 if nodecraft_exec::run::record_changes(canvas_id, node, generation.clone()).is_ok() {
@@ -182,6 +194,179 @@ pub fn lookup(
     }
     found.truncate(MAX_HITS);
     Ok(Lookup { hits: found, current: up_to_date, project: scratch })
+}
+
+/// Which result a card showed while it read what this input hash stands for, and the newest one it had
+/// then; one for each card and hash. A short list: a map of this key would bring 7 kB of code to the browser.
+pub type Shown = Vec<(NodeId, Blake3, [GenerationId; 2])>;
+
+/// Most results a [`Shown`] holds; the ones noted first go first.
+const MAX_SHOWN: usize = 512;
+
+/// Sets what `shown` says for `node` and `hash`.
+pub fn note(shown: &mut Shown, node: NodeId, hash: Blake3, result: Option<[GenerationId; 2]>) {
+    shown.retain(|(of, made_from, _)| (*of, *made_from) != (node, hash));
+    if shown.len() >= MAX_SHOWN && result.is_some() {
+        shown.remove(0);
+    }
+    shown.extend(result.map(|result| (node, hash, result)));
+}
+
+/// The whole results of `node` made from what `hash` stands for, the newest first.
+fn made_from(node: &Node, hash: Blake3) -> impl Iterator<Item = &Generation> {
+    node.history.iter().rev().filter(move |g| g.input_hash == Some(hash) && !g.is_partial())
+}
+
+/// How many items of its batch a result lacks. What it holds is paid for, and the next run makes only the rest.
+fn lacks(made: &Generation) -> usize {
+    made.incomplete.as_ref().map_or(0, |incomplete| incomplete.missing.len())
+}
+
+/// The part of a batch that `node` has of what `hash` stands for: of several the one that lacks least, then
+/// the newest.
+fn part_from(node: &Node, hash: Blake3) -> Option<&Generation> {
+    // The first of those that are alike, which is the newest.
+    node.history.iter().rev().filter(|g| g.input_hash == Some(hash) && g.is_partial()).min_by_key(|g| lacks(g))
+}
+
+/// Notes in `shown` what each of `nodes` shows now, where [`own_again`] couldn't tell from its results
+/// alone: when several were made from what it reads now, or another one is shown.
+pub fn note_shown(canvas: &Canvas, kinds: &Registry, nodes: &BTreeSet<NodeId>, shown: &mut Shown) -> Result<(), Error> {
+    let mut hasher = InputHasher::new(canvas, kinds, MAX_QUERY_BYTES)?;
+    for id in nodes {
+        let Some(node) = canvas.nodes().get(id).filter(|node| !nodecraft_nodes::bypass::is_on(canvas, kinds, node)) else { continue };
+        let (Some(active), Some(now)) = (node.active, hasher.hash(canvas, kinds, *id, &BTreeMap::new())?) else { continue };
+        let mut made = made_from(node, now);
+        let clear = made.next().map(|g| g.id) == Some(active) && made.next().is_none();
+        note(shown, *id, now, node.history.last().filter(|_| !clear).map(|newest| [active, newest.id]));
+    }
+    Ok(())
+}
+
+/// Whether a result that a run made of `node` from something else than the card reads by now leaves the one
+/// it shows in place: that one was made from what the card reads now, and nothing before the card is out of
+/// date, so it goes on reading that. Taking its place would only put the card out of date, and what
+/// is there already would be paid for again. The person switched a bypass meanwhile, or changed something and
+/// back.
+pub(crate) fn stays(canvas: &Canvas, kinds: &Registry, node: NodeId, made: &Generation) -> bool {
+    let shown = canvas.nodes().get(&node).and_then(|node| node.history.iter().find(|g| Some(g.id) == node.active)).and_then(|g| g.input_hash);
+    // Another take of the same is what somebody asked for.
+    shown.is_some()
+        && made.input_hash.is_some()
+        && made.input_hash != shown
+        && nodecraft_exec::staleness::input_hash(canvas, kinds, node).is_ok_and(|now| Some(now) == shown)
+        && nodecraft_exec::staleness::stale(canvas, kinds).is_ok_and(|stale| {
+            // A source is read for what it holds, whatever a run left on it.
+            let source =
+                |id: &NodeId| canvas.nodes().get(id).and_then(|n| kinds.get(&n.kind).ok()).is_some_and(|k| k.descriptor().category == Category::Source);
+            let fresh = |before: &NodeId| *before == node || !stale.contains(before) || source(before);
+            Links::of(canvas, kinds).is_ok_and(|links| links.before(&[node].into()).iter().all(fresh))
+        })
+}
+
+/// What `node` shows once it reads what `now` stands for again, where it `showed` a result then, and `newest`
+/// was its last one: that one, unless a run that was still going ended since. What came of that, of several the
+/// one that lacks least, is what the card would show now, however out of date the other one was, and is paid
+/// for. Nothing is shown in the place of a result that lacks less. `None` where this doesn't say: the one it
+/// showed is gone, or was out of date and nobody can tell any more what came after it.
+fn as_before(node: &Node, now: Blake3, [showed, newest]: [GenerationId; 2]) -> Option<GenerationId> {
+    let own = |g: &&Generation| g.input_hash == Some(now);
+    let of = |id: GenerationId| node.history.iter().find(|g| g.id == id);
+    let told = of(newest).is_some();
+    let came = node.history.iter().rev().take_while(|g| told && g.id != newest).filter(own).min_by_key(|g| lacks(g));
+    let before = of(showed);
+    // The first of those that are alike, here and above: one that is in use was chosen, or came last.
+    let right = [node.active.and_then(of), came, before].into_iter().flatten().filter(own).min_by_key(|g| lacks(g));
+    right.or(before.filter(|_| told)).map(|g| g.id)
+}
+
+/// The results of their own that `nodes` could show again: each whose active result isn't the one it
+/// showed when it last read what it reads now (`shown`, [`as_before`]), or else was made from something else,
+/// with a result that was made from just that. Chains are followed: a card is looked at once those it reads
+/// show what they will. Whether a node reuses results doesn't matter: this selects what is there
+/// already, and the result it replaces is out of date or was shown for something else.
+pub fn own_again(
+    project: &Project,
+    canvas_id: CanvasId,
+    kinds: &Registry,
+    nodes: BTreeSet<NodeId>,
+    shown: &Shown,
+) -> Result<Vec<(NodeId, GenerationId)>, Error> {
+    let mut wanted = nodes;
+    let mut found = Vec::new();
+    let mut tries = MAX_TRIES;
+    let mut scratch: Option<Project> = None;
+    while found.len() < MAX_HITS {
+        let Some(canvas) = scratch.as_ref().unwrap_or(project).canvases().get(&canvas_id) else { break };
+        // A bypassed card shows what it last made, and nothing reads it.
+        wanted.retain(|id| canvas.nodes().get(id).is_some_and(|node| !node.history.is_empty() && !nodecraft_nodes::bypass::is_on(canvas, kinds, node)));
+        let mut hasher = InputHasher::new(canvas, kinds, MAX_QUERY_BYTES)?;
+        let mut round: Vec<(NodeId, GenerationId)> = Vec::new();
+        for id in &wanted {
+            let Some(node) = canvas.nodes().get(id) else { continue };
+            let Some(now) = hasher.hash(canvas, kinds, *id, &BTreeMap::new())? else { continue };
+            let before = shown.iter().find(|(of, made_from, _)| (*of, *made_from) == (*id, now)).map(|(.., before)| *before);
+            let again = match before.and_then(|before| as_before(node, now, before)) {
+                Some(again) => Some(again),
+                None if node.history.iter().any(|g| Some(g.id) == node.active && g.input_hash == Some(now) && !g.is_partial()) => None,
+                // Failing all else, what it showed then.
+                None => best_of(canvas, kinds, node, now, &wanted, &mut tries)?
+                    .or_else(|| before.map(|[showed, _]| showed).filter(|showed| node.history.iter().any(|g| g.id == *showed))),
+            };
+            if let Some(again) = again.filter(|again| Some(*again) != node.active) {
+                round.push((*id, again));
+            }
+        }
+        // What follows another of these reads something else once that one is back.
+        let mut first = BTreeSet::new();
+        first.extend(round.iter().map(|(id, _)| *id));
+        let after = Links::of(canvas, kinds)?.after(&first);
+        round.retain(|(id, _)| !after.contains(id));
+        if round.is_empty() {
+            break;
+        }
+        let hits: Vec<Hit> = round.iter().map(|(node, generation)| Hit::Own { node: *node, generation: *generation }).collect();
+        let changes = Changeset::new(changes(canvas_id, canvas, &hits)?);
+        changes.apply(scratch.get_or_insert_with(|| project.clone()))?;
+        wanted.retain(|id| !first.contains(id) || after.contains(id));
+        found.extend(round);
+    }
+    found.truncate(MAX_HITS);
+    Ok(found)
+}
+
+/// Most results one [`own_again`] tries on the cards that read them.
+const MAX_TRIES: usize = 64;
+
+/// The result of `node` made from `now` that most of the cards reading it have one made from, so that
+/// as little as possible after it has to be made again; the newest of those that are alike in this. Without a
+/// whole one, the part it has.
+fn best_of(canvas: &Canvas, kinds: &Registry, node: &Node, now: Blake3, wanted: &BTreeSet<NodeId>, tries: &mut usize) -> Result<Option<GenerationId>, Error> {
+    let newest = made_from(node, now).next().or_else(|| part_from(node, now)).map(|g| g.id);
+    if made_from(node, now).nth(1).is_none() || *tries == 0 {
+        return Ok(newest);
+    }
+    let reads = nodecraft_exec::routing::reads(canvas, kinds);
+    let readers: Vec<&Node> =
+        reads.iter().filter(|(id, from)| wanted.contains(id) && from.contains(&node.id)).filter_map(|(id, _)| canvas.nodes().get(id)).collect();
+    let mut best = (0usize, newest);
+    for made in made_from(node, now).take(*tries) {
+        *tries = tries.saturating_sub(1);
+        let mut hasher = InputHasher::new(canvas, kinds, MAX_QUERY_BYTES)?;
+        let mut given = BTreeMap::new();
+        given.insert(node.id, made.outputs.clone());
+        let mut fit = 0usize;
+        for reader in &readers {
+            let hash = hasher.hash(canvas, kinds, reader.id, &given)?;
+            // A part is worth something, a whole one more.
+            let worth = |hash| if made_from(reader, hash).next().is_some() { 2 } else { usize::from(part_from(reader, hash).is_some()) };
+            fit = fit.saturating_add(hash.map_or(0, worth));
+        }
+        if fit > best.0 {
+            best = (fit, Some(made.id));
+        }
+    }
+    Ok(best.1)
 }
 
 fn timeline_sources(canvas: &Canvas, kinds: &Registry, node: NodeId) -> Option<Vec<nodecraft_graph::SourceVersion>> {

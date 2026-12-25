@@ -36,7 +36,7 @@ pub struct Interface {
     pub outputs: Vec<Exposed>,
     /// One per exposed parameter, in the version's order: the inner parameter's schema under the
     /// node's own parameter name, labelled with the technique's name for it, defaulting to the
-    /// value the version was published with.
+    /// value the version was published with, or to none if the parameter no longer takes that value.
     pub params: Vec<ParamSpec>,
 }
 
@@ -67,7 +67,7 @@ impl Interface {
     pub fn config(&self) -> Result<BTreeMap<String, Value>, Error> {
         let text = serde_json::to_string(self).map_err(|_| Error::new(ErrorKind::Internal, "a technique interface could not be stored"))?;
         if text.len() > MAX_INTERFACE_BYTES {
-            return Err(Error::new(ErrorKind::Overflow, "this technique exposes too much to place as a node"));
+            return Err(Error::new(ErrorKind::Overflow, "this technique exposes too much to place as a card"));
         }
         Ok([(CONFIG.to_owned(), Value::Text(text))].into_iter().collect())
     }
@@ -77,10 +77,10 @@ impl Interface {
 pub fn interface(node: &Node) -> Result<Interface, Error> {
     match node.config.get(CONFIG) {
         Some(Value::Text(text)) if text.len() <= MAX_INTERFACE_BYTES => {
-            serde_json::from_str(text).map_err(|_| invalid("a technique node's interface is malformed"))
+            serde_json::from_str(text).map_err(|_| invalid("a Technique card's interface is malformed"))
         }
-        Some(Value::Text(_)) => Err(invalid("a technique node's interface is too large")),
-        _ => Err(invalid("a technique node needs the version it runs")),
+        Some(Value::Text(_)) => Err(invalid("a Technique card's interface is too large")),
+        _ => Err(invalid("a Technique card needs the version it runs")),
     }
 }
 
@@ -109,6 +109,24 @@ pub(crate) fn slug(label: &str, taken: &mut BTreeSet<String>) -> String {
     name
 }
 
+/// What a node placed from a version calls each of its ports, or its parameters: the stored key, else
+/// one made from the name that no other of them has.
+pub fn keys<'a>(named: impl IntoIterator<Item = (&'a str, Option<&'a str>)> + Clone) -> Vec<String> {
+    // What is stored is taken before anything is made, so a new port never gets the key of another.
+    let mut taken: BTreeSet<String> = named.clone().into_iter().filter_map(|(_, key)| key.map(str::to_owned)).collect();
+    named.into_iter().map(|(name, key)| key.map_or_else(|| slug(name, &mut taken), str::to_owned)).collect()
+}
+
+/// [`keys`] of a version's inputs, or its outputs.
+pub fn port_keys(ports: &[nodecraft_graph::TechniquePort]) -> Vec<String> {
+    keys(ports.iter().map(|port| (port.name.as_str(), port.key.as_deref())))
+}
+
+/// [`keys`] of a version's parameters.
+pub fn param_keys(params: &[nodecraft_graph::TechniqueParam]) -> Vec<String> {
+    keys(params.iter().map(|param| (param.name.as_str(), param.key.as_deref())))
+}
+
 /// The interface the published version on `canvas` gives a node placed now. Its parameters are
 /// the inner nodes' own, as `kinds` describe them, defaulting to the values the version holds.
 pub fn interface_of(canvas: &Canvas, kinds: &Registry) -> Result<Interface, Error> {
@@ -117,22 +135,26 @@ pub fn interface_of(canvas: &Canvas, kinds: &Registry) -> Result<Interface, Erro
         return Err(Error::new(ErrorKind::NotFound, "that technique version was removed"));
     }
     let ports = |ports: &[nodecraft_graph::TechniquePort]| {
-        let mut taken = BTreeSet::new();
-        ports.iter().map(|port| Exposed { port: slug(&port.name, &mut taken), name: port.name.clone(), port_type: port.port_type }).collect()
+        ports.iter().zip(port_keys(ports)).map(|(port, key)| Exposed { port: key, name: port.name.clone(), port_type: port.port_type }).collect()
     };
-    let mut taken = BTreeSet::new();
     let mut params = Vec::with_capacity(info.params.len());
-    for exposed in &info.params {
+    for (exposed, key) in info.params.iter().zip(param_keys(&info.params)) {
         let node = canvas.nodes().get(&exposed.node).ok_or_else(|| invalid("a technique parameter's node is missing"))?;
         let schema = kinds.get(&node.kind)?.resolve_instance(node)?;
         let spec = schema.params.params.iter().find(|spec| spec.name == exposed.param).ok_or_else(|| invalid("a technique parameter is gone"))?;
         params.push(ParamSpec {
-            name: slug(&exposed.name, &mut taken),
+            name: key,
             label: exposed.name.clone(),
             description: if exposed.description.is_empty() { spec.description.clone() } else { Some(exposed.description.clone()) },
             control: spec.control.clone(),
             required: false,
-            default: node.params.get(&exposed.param).cloned().or_else(|| spec.default.clone()),
+            // A value the setting no longer takes (a version its provider switched off, #1221) is no
+            // default: the parameter starts unset, the version's node keeps the value, and a run says
+            // what is wrong with it until the person chooses another.
+            default: match node.params.get(&exposed.param) {
+                Some(value) => spec.control.validate_value(value).is_ok().then(|| value.clone()),
+                None => spec.default.clone(),
+            },
             // It names the inner node's other parameters, which the technique doesn't expose.
             visible_if: None,
         });
@@ -195,7 +217,7 @@ impl NodeKind for TechniqueKind {
                 .inputs
                 .iter()
                 .find(|input| input.port == port)
-                .ok_or_else(|| Error::new(ErrorKind::Unsupported, "a technique node runs only once its technique is inlined"))?;
+                .ok_or_else(|| Error::new(ErrorKind::Unsupported, "a Technique card runs only once its technique is inlined"))?;
             match (&input.value, output.port_type.many) {
                 (Value::List(values), true) => {
                     jobs.extend(values.iter().map(|value| JobSpec::Source { node: ctx.node.id, output: output.port.clone(), value: value.clone() }))

@@ -235,6 +235,10 @@ pub fn describe(id: &str, run: &Run) -> Value {
         .enumerate()
         .map(|(n, o)| {
             let mut shown = json!({"n": n, "name": o.name, "port": o.port});
+            if let Some(reason) = &o.held {
+                shown["port"] = Value::Null;
+                shown["held"] = json!(reason);
+            }
             if let Some(item) = o.item {
                 shown["item"] = json!(item);
             }
@@ -249,6 +253,13 @@ pub fn describe(id: &str, run: &Run) -> Value {
                     shown["bytes"] = json!(asset.byte_len());
                     shown["url"] = json!(format!("/runs/{id}/outputs/{n}"));
                 }
+                Body::Raw { mime, bytes } => {
+                    shown["type"] = json!("media");
+                    shown["mime"] = json!(mime);
+                    shown["bytes"] = json!(bytes.len());
+                    shown["url"] = json!(format!("/runs/{id}/outputs/{n}"));
+                }
+                Body::Missing(why) => shown["missing"] = json!(why),
                 Body::Value(value) => {
                     shown["type"] = json!("value");
                     shown["value"] = value.clone();
@@ -265,7 +276,7 @@ pub fn describe(id: &str, run: &Run) -> Value {
     let mut described =
         json!({"id": id, "status": run.status.name(), "technique": run.technique, "version": run.version, "steps": run.steps, "outputs": outputs});
     if let Some(quote) = &run.quote {
-        described["cost"] = json!({"totals": quote["totals"], "complete": quote["complete"]});
+        described["cost"] = json!({"totals": quote["totals"], "complete": quote["complete"], "up_to": crate::quote::up_to(quote)});
     }
     if run.expired {
         described["expired"] = json!(true);
@@ -286,7 +297,8 @@ impl State {
     fn output(&self, id: &str, n: &str) -> Response {
         let book = self.runs.lock();
         let Some(run) = book.runs.get(id) else { return error(404, "not_found", "no such run") };
-        if run.status != Status::Succeeded {
+        // What a failed run did make can be fetched too.
+        if run.status != Status::Succeeded && (run.status != Status::Failed || run.outputs.is_empty()) {
             return error(409, "not_ready", format!("the run is {}", run.status.name()));
         }
         let output = n.parse::<usize>().ok().and_then(|n| run.outputs.get(n));
@@ -300,6 +312,13 @@ impl State {
             Some(Body::Text(text)) => {
                 Response { status: 200, content_type: "text/plain; charset=utf-8", headers: Vec::new(), body: HttpBody::Bytes(text.clone().into_bytes()) }
             }
+            Some(Body::Raw { mime, bytes }) => Response {
+                status: 200,
+                content_type: "application/octet-stream",
+                headers: vec![("X-Content-Mime", mime.clone())],
+                body: HttpBody::Stream(Box::new(std::io::Cursor::new(std::sync::Arc::clone(bytes))), u64::try_from(bytes.len()).unwrap_or(u64::MAX)),
+            },
+            Some(Body::Missing(_)) => error(404, "not_found", "this item of the run didn't finish"),
             Some(Body::Value(value)) => Response::json(200, value),
             Some(Body::Expired { .. }) => error(410, "expired", "this run's files were let go to make room for newer runs"),
             None => error(404, "not_found", "the run has no such output"),

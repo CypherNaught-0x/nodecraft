@@ -23,11 +23,13 @@ fn model(id: &str, mode: &str, inputs: Vec<GenerationRole>) -> GenerationModel {
     .unwrap();
     GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: id.into(),
         provider: "mock".into(),
         remote: format!("mock-{id}"),
         parameters: Contract::from_schema(id, ParamOwner::Model, schema),
-        modes: vec![GenerationMode { id: ModeId::new(mode).unwrap(), inputs, params: None, audio: None, edit: None, document: None }],
+        modes: vec![GenerationMode { id: ModeId::new(mode).unwrap(), inputs, params: None, audio: None, edit: None, document: None, reads: None }],
     }
 }
 fn kind() -> GenerationKind {

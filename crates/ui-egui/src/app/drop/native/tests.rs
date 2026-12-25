@@ -633,7 +633,7 @@ fn public_persistent_open_cancels_but_save_with_unchanged_revision_accepts_fresh
             let scene = &h.state().session.document().canvases()[&canvas];
             assert_eq!(scene.nodes().len(), original.canvases()[&canvas].nodes().len() + 1);
             let id = *h.state().selection.nodes().iter().next().unwrap();
-            let rect = crate::app::payload_rect(&h.state().session, &scene.nodes()[&id], h.state().theme.tokens());
+            let rect = crate::app::payload_rect(&h.state().session, h.state().canvas, &scene.nodes()[&id], h.state().theme.tokens());
             assert_eq!(rect.center(), egui::pos2(captured.x, captured.y), "drop stays centered at its captured world target after camera changes");
             h.state_mut().session.dispatch("edit.undo", &serde_json::json!({})).unwrap();
             assert_eq!(h.state().session.document(), &original);
@@ -893,7 +893,7 @@ fn shortcut_fixture() -> egui_kittest::Harness<'static, crate::app::NodeCraftApp
     let mut h = crate::app::tests::harness();
     let canvas = h.state().canvas;
     let id = *h.state().session.document().canvases()[&canvas].nodes().keys().next().unwrap();
-    h.state_mut().create_node("source.text", egui::pos2(400.0, 0.0));
+    h.state_mut().create_node("source.text", egui::pos2(400.0, 0.0), false);
     for title in ["First title", "Redo title"] {
         h.state_mut().session.dispatch("node.title", &serde_json::json!({"canvas":canvas,"id":id,"title":title})).unwrap();
     }

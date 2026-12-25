@@ -30,7 +30,7 @@ pub const WINDOW_BYTES: u64 = 16 << 20;
 /// The largest frame of any kind.
 pub const MAX_FRAME_BYTES: usize = MAX_UPDATE_BYTES + 64;
 /// The most assets one request names.
-const MAX_ASKED: usize = 4096;
+pub(crate) const MAX_ASKED: usize = 4096;
 const HASH: usize = 32;
 
 const HELLO: u8 = 0;
@@ -40,6 +40,9 @@ const UPDATE: u8 = 3;
 const ASSET_PUT: u8 = 4;
 const ASSET_GET: u8 = 5;
 const REFUSED: u8 = 6;
+/// Ends the reason of a refusal that may pass ([`Frame::RefusedForNow`]). A control character:
+/// a peer that doesn't know it leaves it out of what it shows.
+const FOR_NOW: u8 = 0x11;
 const HELLO_LINK: u8 = 7;
 const WELCOME: u8 = 8;
 const LINK_PUT: u8 = 9;
@@ -135,6 +138,43 @@ impl fmt::Debug for LinkKey {
     }
 }
 
+/// What a relay may ask of whoever opens a project on it: a word its operator hands out. Kept
+/// out of logs, as a room id is.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccessToken(String);
+
+impl AccessToken {
+    /// What someone who opens a project says when they have none: the relay then tells them it
+    /// needs one, where someone joining is told to come back.
+    pub fn none() -> Self {
+        Self(String::new())
+    }
+    pub fn is_none(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// What a relay keeps of the token it asks for.
+    pub fn hash(&self) -> blake3::Hash {
+        blake3::hash(self.0.as_bytes())
+    }
+}
+
+impl FromStr for AccessToken {
+    type Err = Error;
+    fn from_str(value: &str) -> Result<Self, Error> {
+        if (16..=256).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_graphic()) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(Error::new(ErrorKind::InvalidInput, "an access token is 16 to 256 letters, digits and signs, without spaces"))
+        }
+    }
+}
+
+impl fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AccessToken(..)")
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HelloLink {
@@ -170,13 +210,26 @@ struct CommentPut {
 struct Hello {
     protocol: u32,
     room: String,
+    /// Not known to NodeCraft 0.6.0, whose relay passes over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    /// Passed over by relays from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Passed over by relays from before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    links: bool,
 }
 
 /// One message between a peer and the relay.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
-    /// A peer's first frame: which room, in which protocol.
-    Hello { protocol: u32, room: RoomId },
+    /// A peer's first frame: which room, in which protocol. Whoever opens the room says a
+    /// token, or [`AccessToken::none`]; whoever joins one that should be there says nothing.
+    /// `name` is what the peer wants to be called. Nobody checks it: a room id names no one.
+    /// `links`: it reads which link each person came by ([`Person::link`]), as NodeCraft 0.6.0
+    /// doesn't.
+    Hello { protocol: u32, room: RoomId, token: Option<AccessToken>, name: Option<String>, links: bool },
     /// "This is what I have": a state vector, answered with a `Step2`.
     Step1(Vec<u8>),
     /// What the asker lacks, as one update.
@@ -199,6 +252,9 @@ pub enum Frame {
     AssetBad([u8; HASH]),
     /// The relay won't go on, and why.
     Refused(String),
+    /// The relay can't take this peer now, and why, but may a little later: it comes back by
+    /// itself. NodeCraft 0.6.0 reads it as a [`Frame::Refused`] and stops there.
+    RefusedForNow(String),
     /// A peer's first frame when it comes in through a share link instead of the room id.
     HelloLink { protocol: u32, link: LinkKey },
     /// The relay to a peer that came in through a link: what the link lets it do, and the name
@@ -226,36 +282,57 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// The frame as one message.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let (mut frame, rest) = self.wire()?;
+        frame.extend_from_slice(rest);
+        Ok(frame)
+    }
+
+    /// The frame as it goes on the wire, in two pieces: its tag and what is small, then the bytes
+    /// it carries (an update or an asset), borrowed. Whoever sends one frame to many peers, or
+    /// keeps it waiting, then holds those bytes once.
+    pub fn wire(&self) -> Result<(Vec<u8>, &[u8]), Error> {
+        match self {
+            Self::Step2(update) => Ok((vec![STEP2], checked(update, MAX_UPDATE_BYTES, "update")?)),
+            Self::Update(update) => Ok((vec![UPDATE], checked(update, MAX_UPDATE_BYTES, "update")?)),
+            Self::AssetPut { hash, bytes } => {
+                let mut head = Vec::with_capacity(HASH + 1);
+                head.push(ASSET_PUT);
+                head.extend_from_slice(hash);
+                Ok((head, checked(bytes, MAX_ASSET_BYTES, "asset")?))
+            }
+            Self::AssetPart { hash, total, offset, bytes } => {
+                part(*total, *offset, bytes.len())?;
+                let mut head = Vec::with_capacity(PART_HEAD + 1);
+                head.push(ASSET_PART);
+                head.extend_from_slice(hash);
+                head.extend_from_slice(&total.to_le_bytes());
+                head.extend_from_slice(&offset.to_le_bytes());
+                Ok((head, bytes))
+            }
+            _ => Ok((self.small()?, &[])),
+        }
+    }
+
+    /// A frame that carries no bulk, whole.
+    fn small(&self) -> Result<Vec<u8>, Error> {
         let (tag, body) = match self {
-            Self::Hello { protocol, room } => {
-                let hello = Hello { protocol: *protocol, room: room.0.clone() };
+            Self::Hello { protocol, room, token, name, links } => {
+                let token = token.as_ref().map(|token| token.0.clone());
+                let hello = Hello { protocol: *protocol, room: room.0.clone(), token, name: name.clone(), links: *links };
                 let body = serde_json::to_vec(&hello).map_err(|_| Error::new(ErrorKind::Internal, "the hello can't be written"))?;
                 (HELLO, body)
             }
             Self::Step1(sv) => (STEP1, sv.clone()),
-            Self::Step2(update) => (STEP2, checked(update, MAX_UPDATE_BYTES, "update")?.to_vec()),
-            Self::Update(update) => (UPDATE, checked(update, MAX_UPDATE_BYTES, "update")?.to_vec()),
-            Self::AssetPut { hash, bytes } => {
-                let mut body = Vec::with_capacity(HASH.saturating_add(bytes.len()));
-                body.extend_from_slice(hash);
-                body.extend_from_slice(checked(bytes, MAX_ASSET_BYTES, "asset")?);
-                (ASSET_PUT, body)
+            Self::Step2(_) | Self::Update(_) | Self::AssetPut { .. } | Self::AssetPart { .. } => {
+                return Err(Error::new(ErrorKind::Internal, "the frame can't be written"));
             }
             Self::AssetGet(hashes) => {
                 if hashes.len() > MAX_ASKED {
                     return Err(Error::new(ErrorKind::Overflow, "too many assets asked for at once"));
                 }
                 (ASSET_GET, hashes.iter().flatten().copied().collect())
-            }
-            Self::AssetPart { hash, total, offset, bytes } => {
-                part(*total, *offset, bytes.len())?;
-                let mut body = Vec::with_capacity(PART_HEAD.saturating_add(bytes.len()));
-                body.extend_from_slice(hash);
-                body.extend_from_slice(&total.to_le_bytes());
-                body.extend_from_slice(&offset.to_le_bytes());
-                body.extend_from_slice(bytes);
-                (ASSET_PART, body)
             }
             Self::AssetFrom { hash, offset, len } => {
                 stretch(*offset, *len)?;
@@ -264,7 +341,12 @@ impl Frame {
                 body.extend_from_slice(&len.to_le_bytes());
                 (ASSET_FROM, body)
             }
-            Self::Refused(message) => (REFUSED, message.as_bytes().to_vec()),
+            Self::Refused(message) => (REFUSED, message.trim_end_matches(char::from(FOR_NOW)).as_bytes().to_vec()),
+            Self::RefusedForNow(message) => {
+                let mut body = message.as_bytes().to_vec();
+                body.push(FOR_NOW);
+                (REFUSED, body)
+            }
             Self::HelloLink { protocol, link } => (HELLO_LINK, body(&HelloLink { protocol: *protocol, link: link.0.clone() })?),
             Self::Welcome { role, name } => (WELCOME, body(&Welcome { role: *role, name: name.clone() })?),
             Self::LinkPut { hash, grant } => (LINK_PUT, body(&LinkPut { hash: hex(hash), grant: grant.clone() })?),
@@ -295,7 +377,14 @@ impl Frame {
         Ok(match tag {
             HELLO => {
                 let hello: Hello = serde_json::from_slice(body).map_err(|_| invalid("the hello isn't readable"))?;
-                Self::Hello { protocol: hello.protocol, room: hello.room.parse()? }
+                let token = match hello.token {
+                    Some(token) if token.is_empty() => Some(AccessToken::none()),
+                    Some(token) => Some(token.parse()?),
+                    None => None,
+                };
+                // A name that won't do keeps nobody out: they are called what the nameless are.
+                let name = hello.name.filter(|name| nodecraft_graph::validate_author(name).is_ok());
+                Self::Hello { protocol: hello.protocol, room: hello.room.parse()?, token, name, links: hello.links }
             }
             STEP1 => Self::Step1(body.to_vec()),
             STEP2 => Self::Step2(checked(body, MAX_UPDATE_BYTES, "update")?.to_vec()),
@@ -327,7 +416,13 @@ impl Frame {
                 stretch(offset, len)?;
                 Self::AssetFrom { hash, offset, len }
             }
-            REFUSED => Self::Refused(String::from_utf8_lossy(body).chars().take(512).collect()),
+            REFUSED => {
+                let said = |body| String::from_utf8_lossy(body).chars().take(512).collect();
+                match body.split_last() {
+                    Some((&FOR_NOW, reason)) => Self::RefusedForNow(said(reason)),
+                    _ => Self::Refused(said(body)),
+                }
+            }
             HELLO_LINK => {
                 let hello: HelloLink = small(body).and_then(|b| serde_json::from_slice(b).ok()).ok_or_else(|| invalid("the hello isn't readable"))?;
                 Self::HelloLink { protocol: hello.protocol, link: hello.link.parse()? }
@@ -371,6 +466,9 @@ impl Frame {
                 person.presence.validate()?;
                 if person.name.trim().is_empty() || person.name.chars().count() > MAX_NAME_CHARS {
                     return Err(invalid("the person's name isn't readable"));
+                }
+                if person.link.as_deref().is_some_and(|link| unhex(link).is_none()) {
+                    return Err(invalid("the person's link isn't readable"));
                 }
                 Self::Person(Box::new(person))
             }
@@ -465,7 +563,9 @@ mod tests {
         let bytes = b"pixels".to_vec();
         let hash = *blake3::hash(&bytes).as_bytes();
         for frame in [
-            Frame::Hello { protocol: PROTOCOL, room: room() },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None, links: false },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(AccessToken::none()), name: Some("Ana".into()), links: true },
+            Frame::Hello { protocol: PROTOCOL, room: room(), token: Some("a-word-of-sixteen".parse().unwrap()), name: None, links: false },
             Frame::Step1(vec![1, 2]),
             Frame::Step2(vec![3]),
             Frame::Update(Vec::new()),
@@ -474,6 +574,8 @@ mod tests {
             Frame::AssetPart { hash, total: 10, offset: 4, bytes: b"pixels".to_vec() },
             Frame::AssetFrom { hash, offset: 4, len: 6 },
             Frame::Refused("full".into()),
+            Frame::RefusedForNow("full".into()),
+            Frame::RefusedForNow("é".repeat(400)),
             Frame::HelloLink { protocol: PROTOCOL, link: LinkKey::from_bytes([0xcd; 32]) },
             Frame::Welcome { role: Role::Comment, name: Some("Ana".into()) },
             Frame::LinkPut { hash, grant: Grant { role: Role::View, name: "Bo".into(), expires: Some(9) } },
@@ -497,12 +599,23 @@ mod tests {
                     cursor: Some([1.5, -2.0]),
                     selection: vec![nodecraft_types::NodeId::from_bytes([2; 16]); crate::presence::MAX_SELECTION],
                 },
+                link: Some(hex(&hash)),
             })),
             Frame::Gone(3),
             Frame::AssetBad([5; 32]),
         ] {
             assert_eq!(Frame::decode(&frame.encode().unwrap()).unwrap(), frame);
         }
+    }
+
+    /// A peer of 0.6.0 knows one kind of refusal: a passing one still reads as one there, with
+    /// its reason and a control character it doesn't show.
+    #[test]
+    fn a_refusal_for_now_is_still_a_refusal_to_a_peer_that_knows_only_one_kind() {
+        let bytes = Frame::RefusedForNow("the relay is full".into()).encode().unwrap();
+        assert_eq!(bytes.first(), Some(&REFUSED));
+        let shown: String = String::from_utf8(bytes[1..].to_vec()).unwrap().chars().filter(|c| !c.is_control()).collect();
+        assert_eq!(shown, "the relay is full");
     }
 
     #[test]
@@ -546,6 +659,26 @@ mod tests {
     }
 
     #[test]
+    fn an_access_token_stays_out_of_debug_output_and_a_hello_without_one_is_as_before() {
+        let token: AccessToken = "a-word-of-sixteen".parse().unwrap();
+        let hello = Frame::Hello { protocol: PROTOCOL, room: room(), token: Some(token), name: None, links: false };
+        assert!(!format!("{hello:?}").contains("word"));
+        for bad in ["too short", "with a space in it", &"x".repeat(257), "sixteen-or-more\n"] {
+            assert!(bad.parse::<AccessToken>().is_err(), "{bad:?}");
+        }
+        let plain = Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None, links: false }.encode().unwrap();
+        assert_eq!(plain[1..], *serde_json::to_vec(&serde_json::json!({"protocol": PROTOCOL, "room": room().as_str()})).unwrap());
+    }
+
+    #[test]
+    fn a_name_that_will_not_do_is_left_out_of_the_hello_and_keeps_nobody_out() {
+        for bad in [String::new(), "  ".into(), "two\nlines".into(), "x".repeat(4096)] {
+            let frame = Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: Some(bad), links: false }.encode().unwrap();
+            assert_eq!(Frame::decode(&frame).unwrap(), Frame::Hello { protocol: PROTOCOL, room: room(), token: None, name: None, links: false });
+        }
+    }
+
+    #[test]
     fn a_link_is_hex_stays_out_of_debug_output_and_is_known_by_its_hash() {
         let link = LinkKey::from_bytes([0xcd; 32]);
         assert_eq!(link.to_string().parse::<LinkKey>().unwrap(), link);
@@ -566,10 +699,12 @@ mod tests {
             frame.extend_from_slice(body.as_bytes());
             assert!(Frame::decode(&frame).is_err(), "{body}");
         }
-        let person = Person { peer: 1, name: "  ".into(), role: Role::View, presence: Presence::default() };
-        let mut frame = vec![PERSON];
-        frame.extend(serde_json::to_vec(&person).unwrap());
-        assert!(Frame::decode(&frame).is_err());
+        let person = Person { peer: 1, name: "  ".into(), role: Role::View, presence: Presence::default(), link: None };
+        for bad in [person.clone(), Person { name: "Ana".into(), link: Some("not a link".into()), ..person }] {
+            let mut frame = vec![PERSON];
+            frame.extend(serde_json::to_vec(&bad).unwrap());
+            assert!(Frame::decode(&frame).is_err());
+        }
         assert!(Frame::decode(&[GONE, 1, 2]).is_err());
         assert!(Frame::decode(&[ASSET_BAD, 1, 2]).is_err());
     }

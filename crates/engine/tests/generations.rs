@@ -17,6 +17,7 @@ fn generation(n: u8) -> Generation {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     }
 }

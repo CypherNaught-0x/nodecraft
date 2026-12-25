@@ -2,7 +2,10 @@
 //! with its style (`style.card`), and "Use style" in a styleable card's menu lists the canvas's
 //! Train style cards and wires the chosen one in (`style.use`).
 use super::NodeCraftApp;
+use crate::icons::Icon;
 use crate::ids;
+use crate::stock::StockUi as _;
+use crate::theme::Tokens;
 use nodecraft_engine::generation_catalog::GenerationCatalog;
 use nodecraft_engine::style_cmds;
 use nodecraft_graph::{Canvas, Node};
@@ -23,41 +26,49 @@ pub(super) enum StyleAction {
 
 /// The style items of `node`'s context menu: "New image card with this style" on a trained Train
 /// style card, "Use style" on a card that takes styles, nothing otherwise.
-pub(super) fn menu(ui: &mut egui::Ui, canvas: &Canvas, catalog: Option<&GenerationCatalog>, node: &Node) -> Option<StyleAction> {
+pub(super) fn menu(
+    ui: &mut egui::Ui,
+    canvas: &Canvas,
+    catalog: Option<&GenerationCatalog>,
+    assets: &nodecraft_format::AssetStore,
+    node: &Node,
+    t: &Tokens,
+) -> Option<StyleAction> {
     if node.kind == nodecraft_nodes::generation::STYLE_KIND {
-        let r = ui
-            .add_enabled(style_cmds::trained(node), egui::Button::new("New image card with this style"))
-            .on_disabled_hover_text("Run this card to train its style first");
-        if r.clicked() {
+        let why = style_cmds::unready(assets, node).unwrap_or_else(|| "Run this card to train its style first".into());
+        let why_not = (!style_cmds::trained(assets, node)).then_some(why.as_str());
+        if ui.menu_row(Icon::Image, "New image card with this style", why_not).clicked() {
             ui.close();
             return Some(StyleAction::Card(node.id));
         }
         return None;
     }
-    use_menu(ui, canvas, catalog, node).map(|style| StyleAction::Use { target: node.id, style })
+    use_menu(ui, canvas, catalog, assets, node, t).map(|style| StyleAction::Use { target: node.id, style })
 }
 
 /// The "Use style" submenu of `node`'s context menu, for a card whose model can take a style;
 /// the chosen Train style card, if any.
-fn use_menu(ui: &mut egui::Ui, canvas: &Canvas, catalog: Option<&GenerationCatalog>, node: &Node) -> Option<NodeId> {
+fn use_menu(
+    ui: &mut egui::Ui,
+    canvas: &Canvas,
+    catalog: Option<&GenerationCatalog>,
+    assets: &nodecraft_format::AssetStore,
+    node: &Node,
+    t: &Tokens,
+) -> Option<NodeId> {
     if !style_cmds::takes_styles(node) {
         return None;
     }
     let mut chosen = None;
-    ui.menu_button("Use style", |ui| {
-        let offers = style_cmds::offers(canvas, catalog, node);
+    ui.submenu(Icon::Style, "Use style", t.file_menu_width, |ui| {
+        let offers = style_cmds::offers(canvas, catalog, assets, node);
         if offers.is_empty() {
-            ui.add_enabled(false, egui::Button::new("No Train style cards on this canvas"));
+            ui.menu_note(egui::RichText::new("No Train style cards on this canvas").color(t.text_muted));
         }
         for offer in offers {
-            // Highlighted rather than ticked: the UI font has no check mark.
-            let button = ui.add_enabled(offer.refusal.is_none() && !offer.wired, egui::Button::new(offer.label).selected(offer.wired));
-            let button = match &offer.refusal {
-                Some(why) => button.on_disabled_hover_text(why.as_str()),
-                None if offer.wired => button.on_disabled_hover_text("This card uses this style"),
-                None => button,
-            };
-            if button.clicked() {
+            let why_not = offer.refusal.as_deref().or(offer.wired.then_some("This card uses this style"));
+            let icon = if offer.wired { Icon::Check } else { Icon::Style };
+            if ui.menu_row(icon, &offer.label, why_not).clicked() {
                 chosen = Some(offer.style);
                 ui.close();
             }
@@ -80,7 +91,7 @@ impl NodeCraftApp {
         let Some(source) = document.canvases().get(&self.canvas).and_then(|canvas| canvas.nodes().get(&style)) else { return };
         let revision = self.session.revision();
         let (Some(id), Some(edge)) = (ids::node_id(document, ("style-card", revision)), ids::edge_id(document, ("style-card-wire", revision))) else {
-            self.notice = Some("Couldn't allocate node ids; try again.".into());
+            self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
             return;
         };
         let params = json!({"canvas": self.canvas, "style": style, "id": id, "edge": edge, "pos": {"x": source.pos.x + GAP, "y": source.pos.y}});
@@ -89,21 +100,21 @@ impl NodeCraftApp {
                 self.notice = None;
                 self.selection.only(id);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
     /// Wires the trained style of `style` into `target`'s style input, replacing the one there.
-    fn use_style(&mut self, target: NodeId, style: NodeId) {
+    pub(super) fn use_style(&mut self, target: NodeId, style: NodeId) {
         let document = self.session.document();
         let Some(edge) = ids::edge_id(document, ("style-wire", self.session.revision(), target)) else {
-            self.notice = Some("Couldn't allocate an edge id; try again.".into());
+            self.notice = self.notices.error("Couldn't allocate an edge id; try again.");
             return;
         };
         let params = json!({"canvas": self.canvas, "style": style, "target": target, "edge": edge});
         match self.session.dispatch("style.use", &params) {
             Ok(_) => self.notice = None,
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 }

@@ -9,6 +9,10 @@ fn actions(limit: u64) -> LocalActions {
     actions
 }
 
+fn quiet() -> Step<'static> {
+    Step::new(nodecraft_exec::run::Watch::quiet(&|| false))
+}
+
 fn value(hash: nodecraft_types::Blake3) -> Value {
     Value::Media(AssetRef { hash, mime: "video/webm".parse().unwrap(), meta: MediaMeta::default() })
 }
@@ -42,7 +46,7 @@ fn rollback806_later_successful_duplicate_survives_split_failure_or_cancel_for_h
         .unwrap_err();
         assert!(error.contains(if cancel { "cancelled" } else { "later part failure" }));
         let successful = successful.unwrap();
-        assert_eq!(actions.video_bytes(Some(&successful), false, "missing").unwrap().as_ref(), b"part", "the actual chain reader still resolves it");
+        assert_eq!(actions.video_bytes(Some(&successful), false, "missing", &quiet()).unwrap().as_ref(), b"part", "the actual chain reader still resolves it");
         assert_eq!(actions.staged_videos().len(), 1, "the host still imports the successful output");
         accepted(&actions, b"12345678");
         assert_eq!(actions.staged_videos().len(), 2, "the duplicate did not charge bytes twice");
@@ -67,7 +71,7 @@ fn rollback806_failed_or_cancelled_split_without_a_consumer_releases_its_parts_a
         .unwrap_err();
         assert!(error.contains(if cancel { "cancelled" } else { "later part failure" }));
         assert!(actions.staged_videos().is_empty());
-        assert!(actions.video_bytes(first.as_ref(), false, "missing").is_err());
+        assert!(actions.video_bytes(first.as_ref(), false, "missing", &quiet()).is_err());
         accepted(&actions, b"new-full");
         assert_eq!(actions.staged_videos().len(), 1, "all eight bytes are available again");
     }
@@ -89,7 +93,7 @@ fn rollback806_a_successful_split_shares_a_failed_siblings_part() {
         .is_err()
     );
     let Value::List(parts) = successful.unwrap() else { panic!("split parts") };
-    assert_eq!(actions.video_bytes(parts.first(), false, "missing").unwrap().as_ref(), b"part");
+    assert_eq!(actions.video_bytes(parts.first(), false, "missing", &quiet()).unwrap().as_ref(), b"part");
     assert_eq!(actions.staged_videos().len(), 1);
     accepted(&actions, b"12345678");
 }
@@ -108,7 +112,7 @@ fn rollback806_a_failed_split_cannot_remove_another_unpublished_split_part() {
     })
     .unwrap();
     let Value::List(parts) = output else { panic!("split parts") };
-    assert_eq!(actions.video_bytes(parts.first(), false, "missing").unwrap().as_ref(), b"part");
+    assert_eq!(actions.video_bytes(parts.first(), false, "missing", &quiet()).unwrap().as_ref(), b"part");
 }
 
 #[test]
@@ -122,7 +126,7 @@ fn rollback806_success_publishes_every_part_and_last_moment_cancel_publishes_non
     let Value::List(parts) = output else { panic!("split parts") };
     assert_eq!(actions.staged_videos().len(), 2);
     for part in &parts {
-        assert_eq!(actions.video_bytes(Some(part), false, "missing").unwrap().len(), 4);
+        assert_eq!(actions.video_bytes(Some(part), false, "missing", &quiet()).unwrap().len(), 4);
     }
 
     let cancelled = AtomicBool::new(false);
@@ -145,10 +149,8 @@ fn rollback806_real_split_and_extract_keep_their_published_results() {
     use crate::action_exec::timeline::native::{detach_test_service, service};
     use std::sync::Arc;
     use std::time::Duration;
-    let tools = (
-        std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-        std::path::PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
-    );
+    let tools =
+        (nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(), nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap());
     let open = service(&tools, &|| false).unwrap();
     let outcome = std::panic::catch_unwind(super::split_parts_add_up_and_extract_writes_the_sound);
     detach_test_service(&open);

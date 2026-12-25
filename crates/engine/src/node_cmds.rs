@@ -30,7 +30,7 @@ fn title(_: &Context<'_>, json: &Json) -> Result<Effect, Error> {
     let title = p.title.trim().lines().next().unwrap_or("").to_owned();
     Ok(edit(Change::SetNodeTitle { canvas: p.canvas, id: p.id, title }))
 }
-fn parameter(c: &Context<'_>, json: &Json) -> Result<Effect, Error> {
+pub(crate) fn parameter(c: &Context<'_>, json: &Json) -> Result<Effect, Error> {
     if json.get("value").and_then(|v| v.get("type")).and_then(Json::as_str) == Some("text")
         && json.get("value").and_then(|v| v.get("value")).and_then(Json::as_str).is_some_and(|text| text.len() > 1024 * 1024)
     {
@@ -52,8 +52,8 @@ fn parameter(c: &Context<'_>, json: &Json) -> Result<Effect, Error> {
         catalog.validate_instance_binding(kind, node)?;
         let contract = kind.instance_contract(node)?;
         // Shared borrowed validation admits aggregate values before the proposed map copy.
-        contract.resolve(&node.params, false)?;
-        Some(contract)
+        let stored = contract.resolve(&node.params, false)?.issues;
+        Some((contract, stored, catalog.retired_value(node).map(|retired| retired.param.clone())))
     } else {
         None
     };
@@ -78,9 +78,9 @@ fn parameter(c: &Context<'_>, json: &Json) -> Result<Effect, Error> {
             proposed.remove(&p.name);
         }
     }
-    if let Some(contract) = generation {
+    if let Some((contract, stored, retired)) = generation {
         let resolution = contract.resolve_with(&proposed, false, crate::option_cmds::lookup(c.resources))?;
-        if let Some(issue) = crate::option_cmds::refusing(&resolution.issues, p.value.as_ref().map(|_| p.name.as_str())) {
+        if let Some(issue) = crate::option_cmds::refusing(&resolution.issues, &stored, p.value.as_ref().map(|_| p.name.as_str()), retired.as_deref()) {
             return Err(Error::new(ErrorKind::InvalidInput, issue.message.clone()));
         }
         if p.value.is_some() && !resolution.get(&p.name).is_some_and(|state| state.enabled) {
@@ -131,7 +131,7 @@ pub fn specs() -> Vec<CommandSpec> {
             id: "node.title",
             alternate_shortcuts: &[],
             input_schema: crate::command_schemas::title_schema,
-            label: "Rename node",
+            label: "Rename card",
             shortcut: None,
             params_doc: "{canvas: CanvasId, id: NodeId, title: string}; empty title uses the prompt or kind label.",
             enabled: enabled_title,
@@ -141,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             id: "node.param_set",
             alternate_shortcuts: &[],
             input_schema: crate::command_schemas::parameter_schema,
-            label: "Set node parameter",
+            label: "Set card parameter",
             shortcut: None,
             params_doc: "{canvas: CanvasId, id: NodeId, name: string, value: Value | null}; null removes the override and restores the schema default.",
             enabled: enabled_parameter,

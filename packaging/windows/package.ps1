@@ -9,7 +9,8 @@
 
   The binaries link the C runtime statically (+crt-static), so neither the MSI nor the portable
   zip needs the Visual C++ redistributable. Signing is delegated to sign.ps1 (skipped with a
-  warning when no signing secrets are set).
+  warning when no signing secrets are set). The release workflow compiles with -BuildOnly first and
+  packages with -SkipBuild, so no dependency's build script runs in a step that has a signing secret.
 
   Needs: Rust (MSVC toolchain + the target), the Windows SDK (rc.exe, signtool.exe),
   and WiX v5: dotnet tool install --global wix --version 5.0.2
@@ -18,13 +19,16 @@
 .EXAMPLE
   pwsh packaging/windows/package.ps1 -Arch x64
   pwsh packaging/windows/package.ps1 -Arch x86 -SkipBuild
+  pwsh packaging/windows/package.ps1 -Arch x64 -BuildOnly   # compile only; package later with -SkipBuild
   pwsh packaging/windows/package.ps1 -Arch arm64     # cross-compiled; needs the MSVC ARM64 build tools
 #>
 param(
   [ValidateSet('x64', 'x86', 'arm64')] [string] $Arch = 'x64',
-  [switch] $SkipBuild
+  [switch] $SkipBuild,
+  [switch] $BuildOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($SkipBuild -and $BuildOnly) { throw '-BuildOnly and -SkipBuild exclude each other' }
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
 function Invoke-Native([string] $What, [scriptblock] $Block) {
@@ -65,6 +69,10 @@ if (-not $SkipBuild) {
   # Fail the build (rather than warn) if the icon/VERSIONINFO can't be embedded.
   $env:NODECRAFT_REQUIRE_WINRES = '1'
   Invoke-Native "cargo build ($Target)" { cargo build --release --locked -p nodecraft -p nodecraft-cli --target $Target }
+}
+if ($BuildOnly) {
+  Write-Output "built NodeCraft $Version for Windows $Arch; package it with -SkipBuild"
+  exit 0
 }
 
 $Bin = Join-Path $TargetDir "$Target\release"
@@ -163,12 +171,21 @@ $Zip = Join-Path $Dist "nodecraft-$Version-windows-$Arch-portable.zip"
 Remove-Item -Force $Zip -ErrorAction SilentlyContinue
 Compress-Archive -Path $Portable -DestinationPath $Zip
 
-# Smoke-test the CLI when this machine can run it. An ARM64 build made on an x64 runner can't run
-# here; .github/workflows/windows-arm64.yml installs and runs it on ARM64 instead.
+# Start both packaged binaries when this machine can run them. An ARM64 build made on an x64 runner
+# can't run here, so nothing in CI starts that one.
 $HostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
-  Invoke-Native 'nodecraft-cli --version' { & (Join-Path $Stage 'nodecraft-cli.exe') --version }
+  foreach ($Name in 'nodecraft-cli', 'nodecraft') {
+    # Start-Process, because PowerShell doesn't wait for a windowed program such as nodecraft.exe or
+    # read what it prints.
+    $Out = Join-Path $Stage "$Name-version.txt"
+    $Process = Start-Process -FilePath (Join-Path $Portable "$Name.exe") -ArgumentList '--version' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $Out
+    $Text = "$(Get-Content -LiteralPath $Out -Raw)".Trim()
+    Write-Output $Text
+    if ($Process.ExitCode -ne 0) { throw "$Name.exe --version exited with $($Process.ExitCode)" }
+    if (-not $Text.Contains("$Name $Version (")) { throw "$Name.exe --version did not report $Name $Version" }
+  }
 } else {
-  Write-Output "skipping nodecraft-cli --version: an $Arch build doesn't run on this $HostArch machine"
+  Write-Output "skipping --version: an $Arch build doesn't run on this $HostArch machine"
 }
 Get-Item $Msi, $Zip | Format-Table Name, Length

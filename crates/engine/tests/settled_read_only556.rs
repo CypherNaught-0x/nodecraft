@@ -24,7 +24,7 @@ impl ProjectStorage for ReadOnlyAfterSave {
     }
     fn save_with_access(&mut self, location: &StorageLocation, bytes: &[u8]) -> Result<ProjectAccess, Error> {
         self.0.borrow_mut().save(location, bytes)?;
-        Ok(ProjectAccess::ReadOnly)
+        Ok(ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::Unsaid))
     }
     fn checkpoint(&mut self, bytes: &[u8]) -> Result<(), Error> {
         self.0.borrow_mut().checkpoint(bytes)

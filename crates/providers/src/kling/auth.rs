@@ -39,7 +39,7 @@ impl<'k> Key<'k> {
             Self::Api(key) => &[key],
             Self::Signed { access, secret } => &[access, secret],
         };
-        parts.iter().any(|part| part.len() >= 8 && text.contains(part))
+        parts.iter().any(|part| part.len() >= 8 && crate::reason::repeats(text, part))
     }
 }
 

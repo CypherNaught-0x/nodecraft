@@ -23,7 +23,7 @@ pub fn stored(node: &Node) -> Result<&str, Error> {
     match node.config.get(CONFIG) {
         None => Ok(EMPTY),
         Some(Value::Text(json)) => Ok(json),
-        Some(_) => Err(invalid("the node's mask can't be read")),
+        Some(_) => Err(invalid("the card's mask can't be read")),
     }
 }
 

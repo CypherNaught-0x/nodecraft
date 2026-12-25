@@ -24,7 +24,7 @@ impl Default for Limits {
 }
 
 pub(crate) fn exceeded() -> ComfyError {
-    ComfyError::Malformed { what: "ComfyUI progress/output metadata", message: "metadata count or storage limit exceeded".into() }
+    ComfyError::OverLimit("the progress or output list")
 }
 
 pub(crate) fn sum(parts: &[usize]) -> usize {

@@ -583,6 +583,30 @@ fn rgba_at(image: &Raster, x: u32, y: u32) -> &[u8] {
     let offset = ((y * image.width() + x) * 4) as usize;
     image.pixels().get(offset..offset + 4).unwrap()
 }
+/// Only the pixels under an overlay are resampled, so a small one over a large image costs little
+/// more than the image, however large its own picture is.
+#[test]
+fn an_area_averaged_overlay_is_charged_for_the_pixels_it_covers() {
+    let source = flat(4000, 4000, [1, 2, 3, 255]);
+    let overlay = flat(4000, 1000, [9, 9, 9, 255]);
+    let request = |anchor, fraction| ImageRequest::Overlay {
+        options: Overlay { anchor, size: OverlaySize::RelativeWidth { fraction }, resampling: Resampling::Area, ..Overlay::default() },
+    };
+    let work = |request: ImageRequest| request.prepare(ImageInputs { source: &source, overlay: Some(&overlay) }, l()).unwrap().reference_work().unwrap();
+    // 40 x 10 pixels, each from 101 x 101 at most.
+    assert_eq!(work(request(Anchor::Center {}, 0.01)), 16_000_000 + 400 * 101 * 101);
+    // Half of it hangs over the edge.
+    let corner = ImageRequest::Overlay {
+        options: Overlay {
+            anchor: Anchor::TopLeft {},
+            offset_x: -20,
+            size: OverlaySize::RelativeWidth { fraction: 0.01 },
+            resampling: Resampling::Area,
+            ..Overlay::default()
+        },
+    };
+    assert_eq!(work(corner), 16_000_000 + 200 * 101 * 101);
+}
 #[test]
 fn motion_has_the_declared_horizontal_and_vertical_sample_support() {
     let mut pixels = vec![[0, 0, 0, 255]; 9];
@@ -702,4 +726,131 @@ fn conservative_decode_orientation_and_rgba_overlap_is_reserved() {
     let packed = nodecraft_media::ImageMeta { bits_per_channel: 1, ..meta };
     assert!(super::decode::reserve(packed, 8, ImageLimits { working_bytes: 4139, ..l() }).is_err());
     assert_eq!(super::decode::reserve(packed, 8, ImageLimits { working_bytes: 4140, ..l() }).unwrap(), 12);
+}
+
+/// Test pictures a wide blur must treat as the Gaussian itself does.
+fn wide_blur_sources(w: u32, h: u32) -> Vec<(&'static str, Raster)> {
+    let make = |paint: &dyn Fn(u32, u32) -> [u8; 4]| {
+        let pixels: Vec<[u8; 4]> = (0..w * h).map(|i| paint(i % w, i / w)).collect();
+        raster(w, h, &pixels)
+    };
+    let grey = |v: u8| [v, v, v, 255];
+    vec![
+        ("edge", make(&|x, _| grey(if x < w / 3 { 0 } else { 255 }))),
+        ("lines", make(&|x, y| grey(if (x + y) % 7 < 2 { 255 } else { 20 }))),
+        ("checks", make(&|x, y| grey(if (x / 5 + y / 5) % 2 == 0 { 230 } else { 0 }))),
+        ("dot", make(&|x, y| grey(if x.abs_diff(w / 2) < 3 && y.abs_diff(h / 2) < 3 { 255 } else { 0 }))),
+        (
+            "noise",
+            make(&|x, y| {
+                let n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761);
+                [(n >> 8) as u8, (n >> 16) as u8, (n >> 24) as u8, 255]
+            }),
+        ),
+        ("cut out", make(&|x, y| if (x / 9 + y / 9) % 2 == 0 { [250, 40, 10, 255] } else { [0, 0, 0, 0] })),
+    ]
+}
+
+#[test]
+fn a_wide_gaussian_matches_the_exact_one_within_two_levels() {
+    let mut worst = 0;
+    for (w, h) in [(97, 61), (40, 200)] {
+        for (name, src) in wide_blur_sources(w, h) {
+            for sigma in [4.01, 5.3, 6., 9.7, 16., 31., 64.] {
+                let exact = super::blur::exact(&src, sigma);
+                let quick = image(req(Blur::Gaussian { sigma }), &src);
+                for (i, (a, b)) in exact.pixels().iter().zip(quick.pixels()).enumerate() {
+                    worst = worst.max(a.abs_diff(*b));
+                    assert!(a.abs_diff(*b) <= 2, "{name} {w}x{h} sigma {sigma} byte {i}: exact {a}, wide {b}");
+                }
+            }
+        }
+    }
+    println!("worst difference {worst}");
+}
+
+#[test]
+fn a_wide_gaussian_keeps_flat_colour_and_works_on_the_smallest_images() {
+    for (w, h) in [(1, 1), (1, 9), (9, 1), (3, 2)] {
+        let src = flat(w, h, [23, 87, 190, 73]);
+        for sigma in [4.5, 64.] {
+            close(image(req(Blur::Gaussian { sigma }), &src).pixels(), src.pixels(), 1);
+        }
+    }
+    let clear = image(req(Blur::Gaussian { sigma: 20. }), &flat(12, 12, [90, 10, 200, 0]));
+    assert!(clear.pixels().iter().all(|v| *v == 0));
+}
+
+#[test]
+fn every_strength_is_admitted_on_the_largest_image() {
+    for sigma in [2., 4., 4.01, 6.3, 16., 40., 64.] {
+        for (w, h) in [(1920, 1080), (4000, 3000), (4096, 4096), (16384, 1024)] {
+            let bytes = u64::from(w) * u64::from(h) * 4;
+            for blur in [
+                Blur::Gaussian { sigma },
+                Blur::TiltShift { sigma, focus: Point::default(), angle: 0., band_width: 0.2, falloff: 0.1 },
+                Blur::TargetColor { sigma, matcher: Matcher::default(), selection: Selection::Matched },
+            ] {
+                let request = req(blur);
+                let plan = super::geometry::layout(&request, w, h, None).unwrap();
+                assert_eq!(super::validate::admit(&request, &plan, bytes, l()), Ok(()), "{request:?} on {w}x{h}");
+            }
+        }
+    }
+    // The stronger the blur, the less the reduced copy costs.
+    let work = |sigma| super::blur::cost(4000, 3000, &Blur::Gaussian { sigma }).unwrap().0;
+    assert!(work(64.) < work(8.) && work(8.) < work(4.), "{} {} {}", work(64.), work(8.), work(4.));
+}
+
+#[test]
+fn a_wide_gaussian_reserves_its_scratch_and_stops_when_asked() {
+    let src = flat(300, 200, [1, 2, 3, 255]);
+    let request = req(Blur::Gaussian { sigma: 20. });
+    let (_, scratch) = super::blur::cost(300, 200, &Blur::Gaussian { sigma: 20. }).unwrap();
+    let peak = 300 * 200 * 4 * 2 + 4096 + scratch;
+    let run = |working_bytes| request.execute(ImageInputs::single(&src), &mut CpuExecutor::serial(), ImageLimits { working_bytes, ..l() });
+    assert!(matches!(run(peak - 1), Err(ImageError::ScratchLimit)));
+    assert!(run(peak).is_ok());
+    let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = checks.clone();
+    let mut exec = CpuExecutor::serial().with_cancel_check(std::sync::Arc::new(move || seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 40));
+    assert!(matches!(request.execute(ImageInputs::single(&src), &mut exec, l()), Err(ImageError::Cancelled)));
+    assert!(checks.load(std::sync::atomic::Ordering::Relaxed) < 50, "it stops at the next row");
+}
+
+#[test]
+fn a_photo_of_48_megapixels_is_resized_cropped_and_graded_within_its_memory() {
+    let large = ImageLimits::large();
+    let all: Vec<ImageRequest> = [
+        r#"{"action":"image.resize","options":{"size":{"kind":"scale","factor":0.5},"resampling":"area"}}"#,
+        r#"{"action":"image.crop","options":{"kind":"normalized","x":0.1,"y":0.1,"width":0.5,"height":0.5}}"#,
+        r#"{"action":"image.grade","options":{"warmth":0.1,"contrast":1.1,"saturation":1.2,"brightness":0.1}}"#,
+        r#"{"action":"image.filter","options":{"preset":{"kind":"sepia"},"intensity":0.5}}"#,
+        r#"{"action":"image.flip","axis":"horizontal"}"#,
+        r##"{"action":"image.aspect","options":{"ratio":{"kind":"square"},"mode":{"kind":"crop"},"anchor":{"x":0.5,"y":0.5}}}"##,
+    ]
+    .into_iter()
+    .map(|json| ImageRequest::from_json_bytes(json.as_bytes()).unwrap())
+    .collect();
+    for request in &all {
+        for (w, h) in [(8064, 6048), (8192, 6144), (6000, 4000)] {
+            let bytes = u64::from(w) * u64::from(h) * 4;
+            let plan = super::geometry::layout(request, w, h, None).unwrap();
+            assert_eq!(super::validate::admit(request, &plan, bytes, large), Ok(()), "{request:?} on {w}x{h}");
+            // The result, the photo and nothing else of that size.
+            let (_, scratch) = super::validate::cost(request, &plan, plan.bytes).unwrap();
+            assert!(bytes + plan.bytes + scratch <= 400 * 1024 * 1024);
+        }
+        assert_eq!(large.for_request(request), Ok(()));
+        assert!(request.takes_large());
+    }
+    // One that needs room of its own keeps to the ordinary ceilings, whatever is asked.
+    for request in [req(Blur::Gaussian { sigma: 4. }), ImageRequest::Duplicate { count: 2 }] {
+        assert!(!request.takes_large());
+        let source = flat(8, 8, [1, 2, 3, 255]);
+        assert!(matches!(request.execute(ImageInputs::single(&source), &mut CpuExecutor::serial(), large), Err(ImageError::InvalidLimits)));
+    }
+    assert!(matches!(ImageLimits { pixels: large.pixels + 1, ..large }.validate(), Err(ImageError::InvalidLimits)));
+    assert!(matches!(ImageLimits { pixels: l().pixels + 1, ..l() }.validate(), Err(ImageError::InvalidLimits)), "not the greater of each");
+    assert!(ImageLimits::is_large(4097, 4096) && !ImageLimits::is_large(4096, 4096) && ImageLimits::is_large(u32::MAX, u32::MAX));
 }

@@ -1,10 +1,10 @@
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 
-const ACTION: NodeId = NodeId::from_bytes([69; 16]);
+pub(super) const ACTION: NodeId = NodeId::from_bytes([69; 16]);
 const SECOND: NodeId = NodeId::from_bytes([70; 16]);
 
-fn harness(kind: &str, template: &str, first: &str, second: Option<&str>) -> Harness<'static, NodeCraftApp> {
+pub(super) fn harness(kind: &str, template: &str, first: &str, second: Option<&str>) -> Harness<'static, NodeCraftApp> {
     let mut app = NodeCraftApp::headless().unwrap();
     let canvas = app.canvas;
     let source = *app.session.document().canvases().get(&canvas).unwrap().nodes().keys().next().unwrap();
@@ -23,7 +23,7 @@ fn harness(kind: &str, template: &str, first: &str, second: Option<&str>) -> Har
     Harness::builder().with_size(Vec2::new(1400.0, 1100.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app)
 }
 
-fn wait(h: &mut Harness<'static, NodeCraftApp>, done: impl Fn(&Harness<'static, NodeCraftApp>) -> bool) {
+pub(super) fn wait(h: &mut Harness<'static, NodeCraftApp>, done: impl Fn(&Harness<'static, NodeCraftApp>) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
         h.step();
@@ -36,18 +36,18 @@ fn wait(h: &mut Harness<'static, NodeCraftApp>, done: impl Fn(&Harness<'static, 
     panic!("local preview did not arrive");
 }
 
-fn has_result(h: &Harness<'static, NodeCraftApp>) -> bool {
+pub(super) fn has_result(h: &Harness<'static, NodeCraftApp>) -> bool {
     h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().get(&ACTION).unwrap().active.is_some()
 }
 
 #[test]
 fn join_and_template_show_ordered_inputs_and_the_computed_output_and_follow_edits() {
-    for (kind, expected, port) in [("text.concat", "alpha|beta", "texts"), ("text.template", "Hello alpha / beta", "values")] {
+    for (kind, expected) in [("text.concat", "alpha|beta"), ("text.template", "Hello alpha / beta")] {
         let mut h = harness(kind, "Hello {{1}} / {{2}}", "alpha", Some("beta"));
         wait(&mut h, has_result);
         h.get_by_label(expected);
-        h.get_by_label(&format!("Input {port} · 1 · Text"));
-        h.get_by_label(&format!("Input {port} · 2 · Text"));
+        h.get_by_label("Input 1 · Text");
+        h.get_by_label("Input 2 · Text");
         h.get_by_label("alpha");
         h.get_by_label("beta");
         let canvas = h.state().canvas;
@@ -68,19 +68,33 @@ fn empty_values_and_missing_inputs_are_visible_on_the_card() {
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("edge.disconnect", &json!({"canvas":canvas,"id":nodecraft_types::EdgeId::from_bytes([90;16])})).unwrap();
     h.run();
-    h.get_by_label("Input texts");
-    h.get_by_label("Connect an input first");
+    h.get_by_label("Input");
+    h.get_by_label("Connect a text first");
+    h.get_by_label("Result (updating)");
+}
+
+#[test]
+fn a_text_card_without_a_result_or_a_wire_says_only_what_to_begin_with() {
+    let mut app = NodeCraftApp::headless().unwrap();
+    let canvas = app.canvas;
+    app.session.dispatch("node.create", &json!({"canvas":canvas,"id":ACTION,"kind":"text.concat","pos":{"x":420,"y":0}})).unwrap();
+    let mut h = Harness::builder().with_size(Vec2::new(1400.0, 1100.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    h.run();
+    h.get_by_label("Connect a text first");
+    for heading in ["Input", "Result", "No result yet"] {
+        assert!(h.query_by_label(heading).is_none(), "{heading}");
+    }
 }
 
 #[test]
 fn template_errors_stay_on_their_card_and_disappear_when_fixed() {
     let mut h = harness("text.template", "{{3}}", "alpha", Some("beta"));
-    wait(&mut h, |h| h.query_by_label("Error (values):").is_some());
+    wait(&mut h, |h| h.query_by_label("Error").is_some());
     assert!(h.query_all_by_label_contains("template field is missing").next().is_some());
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("node.param_set", &json!({"canvas":canvas,"id":ACTION,"name":"template","value":Value::Text("Hi {{1}}".into())})).unwrap();
     wait(&mut h, |h| h.query_by_label("Hi alpha").is_some());
-    assert!(h.query_by_label("Error (values):").is_none());
+    assert!(h.query_by_label("Error").is_none());
 }
 
 #[test]
@@ -89,7 +103,7 @@ fn expand_shows_full_unicode_multiline_text_and_owns_canvas_shortcuts() {
     let mut h = harness("text.template", "{{1}}", &text, None);
     wait(&mut h, has_result);
     assert!(h.query_by_label(&text).is_none(), "the full large value isn't laid out in the card");
-    h.get_by_label("Expand Output out").click();
+    h.get_by_label("Expand Result").click();
     h.run();
     h.get_by_label(&text);
     let before = h.state().session.document().clone();
@@ -130,7 +144,7 @@ fn batch_items_include_their_upstream_values_and_own_text_in_both_actions() {
         }
         wait(&mut h, |h| h.query_by_label(expected).is_some());
         h.get_by_label("alpha\ngamma\ndelta");
-        h.get_by_label(&format!("Expand Input {port} · 1 · Batch")).click();
+        h.get_by_label("Expand Input 1 · Batch").click();
         h.run();
         h.get_by_label("Close text preview");
         assert!(h.query_all_by_label("alpha\ngamma\ndelta").count() >= 1);

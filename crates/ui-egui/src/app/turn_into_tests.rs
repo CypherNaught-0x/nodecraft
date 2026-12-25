@@ -72,7 +72,7 @@ fn one_keypress_with_the_menu_open_creates_the_picked_node_only() {
     // Move the pointer onto bare canvas, clear of the menu itself: over the menu, quick-add yields
     // to the floating Area (#267's other half) and the double-create can't be seen at all. Only a
     // press outside closes the menu, so this hover leaves it open.
-    let at = Pos2::new(520.0, 620.0);
+    let at = Pos2::new(440.0, 620.0);
     h.hover_at(at);
     h.step();
     assert_eq!(h.ctx.input(|i| i.pointer.hover_pos()), Some(at), "the pointer is over bare canvas");
@@ -180,7 +180,7 @@ fn only_empty_canvas_opens_it_not_a_card_or_an_overlay() {
         app.view.rect_to_screen(app.viewport.min, *app.painted.get(&node.id).unwrap()).center()
     };
     // The minimap, in the bottom-right corner.
-    let minimap = h.state().viewport.max - Vec2::new(120.0, 120.0);
+    let minimap = super::tests::opened_map(&mut h).center();
     for (to, place) in [(card, "a card"), (minimap, "the minimap")] {
         wire_drag(&mut h, from, to);
         h.run();

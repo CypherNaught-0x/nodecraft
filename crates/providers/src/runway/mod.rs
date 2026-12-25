@@ -68,11 +68,7 @@ fn task_id(id: &str, key: &Secret) -> Result<(), ProviderError> {
     Ok(())
 }
 fn transport(error: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: error.kind,
-        message: "Runway transport failed; an accepted task may still run and be billed".into(),
-        retry_after_ms: error.retry_after_ms.filter(|v| *v <= 3_600_000),
-    }
+    crate::reason::lost(error, "Runway", "an accepted task may still run and be billed")
 }
 
 /// Fixed-origin adapter. Construction reads no keychain and sends nothing.
@@ -108,7 +104,12 @@ impl Runway {
             context.paid();
         }
         let reply = self.send(request).await?;
-        response::check(&reply, self.limits)?;
+        if response::refused_create(&reply, self.limits)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        response::check(&reply, self.limits, &self.key, true)?;
         let id = response::created(&reply.body, &self.key)?;
         Ok(Submission::Queued(JobHandle { remote_id: id, data: serde_json::json!({"v":1,"model":job.model,"duration":duration}) }))
     }
@@ -126,7 +127,7 @@ impl Runway {
     async fn task(&self, handle: &JobHandle) -> Result<response::Status, ProviderError> {
         self.handle(handle)?;
         let reply = self.send(HttpRequest::get(format!("{API}/tasks/{}", handle.remote_id)).timeout_ms(30_000)).await?;
-        response::check(&reply, self.limits)?;
+        response::check(&reply, self.limits, &self.key, false)?;
         response::status(&reply.body, &handle.remote_id, &self.key)
     }
     async fn progress(&self, handle: &JobHandle) -> Result<JobProgress, ProviderError> {
@@ -135,12 +136,10 @@ impl Runway {
             response::Status::Done { url, usage } => {
                 // The API key and version header never go to the pre-signed storage URL.
                 let request = HttpRequest::get(url).header("User-Agent", crate::USER_AGENT).max_response_bytes(self.limits.output_bytes).timeout_ms(300_000);
-                let reply = self.http.send_no_redirect(request).await.map_err(transport)?;
-                if !reply.is_success() {
-                    return Err(ProviderError::new(ErrorKind::Server, "Runway video download failed; resume the task to fetch a fresh link"));
-                }
+                let failed = |_| "Runway video download failed; resume the task to fetch a fresh link".to_owned();
+                let reply = crate::common::download(self.http.as_ref(), request, transport, failed).await?;
                 let bytes = response::video(reply.body, self.limits)?;
-                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage }))
+                Ok(JobProgress::Done(Completed { outputs: vec![Output::Bytes { mime: "video/mp4".into(), bytes }], usage, notice: None, cut_short: None }))
             }
         }
     }
@@ -161,7 +160,7 @@ impl Runway {
         if reply.body.len() <= self.limits.response_bytes && matches!(reply.status, 204 | 404) {
             return Ok(());
         }
-        response::check(&reply, self.limits)?;
+        response::check(&reply, self.limits, &self.key, false)?;
         Err(malformed("Runway did not confirm cancellation"))
     }
 }

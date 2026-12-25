@@ -1,13 +1,16 @@
 //! Pure editing helpers: preserve hidden widget values and collect image previews as files.
 use super::*;
-use nodecraft_comfy::{InputKind, InputValue, NodeCatalog};
+use nodecraft_comfy::{InputKind, InputValue, Lookup, NodeCatalog};
 
 /// Bake the current exposed values before changing visibility. A hidden widget keeps its
 /// effective value in the embedded workflow, without retaining a hidden override parameter.
 pub fn bake_values(node: &Node, catalog: &NodeCatalog) -> Result<ApiWorkflow, Error> {
     let card = card(node)?;
     let mut workflow = ApiWorkflow::parse(card.workflow.as_bytes(), None).map_err(|_| invalid("the stored workflow is malformed"))?;
-    for parameter in &card.mapping.params {
+    // A choice goes before the inputs it brings (`resize_type`, then `resize_type.width`).
+    let mut parameters: Vec<_> = card.mapping.params.iter().collect();
+    parameters.sort_by_key(|p| p.input.matches('.').count());
+    for parameter in parameters {
         let Some(value) = node.params.get(&parameter.spec.name).or(parameter.spec.default.as_ref()) else { continue };
         parameter.spec.control.validate_value(value)?;
         let value = to_json(value)?;
@@ -15,10 +18,15 @@ pub fn bake_values(node: &Node, catalog: &NodeCatalog) -> Result<ApiWorkflow, Er
         if matches!(target.inputs.get(&parameter.input), Some(InputValue::Link { .. })) {
             return Err(invalid("a mapped widget is an internal connection"));
         }
-        let spec =
-            catalog.get(&target.class_type).and_then(|n| n.input(&parameter.input)).ok_or_else(|| invalid("the server no longer describes a mapped widget"))?;
-        spec.check(&value).map_err(|_| invalid("a current widget value does not match the server; correct it before editing the mapping"))?;
-        target.inputs.insert(parameter.input.clone(), InputValue::Value(value));
+        let info = catalog.get(&target.class_type).ok_or_else(|| invalid("the server no longer describes a mapped widget"))?;
+        match info.lookup(&target.inputs, &parameter.input) {
+            Lookup::Found(_) => {}
+            // It belongs to a choice the card has since changed away from.
+            Lookup::Inactive => continue,
+            Lookup::Unknown => return Err(invalid("the server no longer describes a mapped widget")),
+        }
+        info.set(&mut target.inputs, &parameter.input, value)
+            .map_err(|_| invalid("a current widget value does not match the server; correct it before editing the mapping"))?;
     }
     // Account for the resulting aggregate once, rather than re-walking it per widget.
     workflow.to_json().map_err(|_| invalid("the effective workflow exceeds its resource limit"))?;

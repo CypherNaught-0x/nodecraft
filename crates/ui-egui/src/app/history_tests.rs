@@ -1,7 +1,10 @@
 //! The history strip on a card with results (#81), driven through real pointer and key events.
 use super::tests::harness;
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use nodecraft_types::GenerationId;
 
 const NODE: NodeId = NodeId::from_bytes([3; 16]);
@@ -10,7 +13,16 @@ fn g(n: u8) -> GenerationId {
     GenerationId::from_bytes([0x40 + n; 16])
 }
 
-/// The headless app's text node with `n` results, the newest active.
+/// Opens the strip of a card's results from the chip called `chip`, unless it is open.
+pub(super) fn open_results(h: &mut Harness<'static, NodeCraftApp>, chip: &str) {
+    let at = h.get_by_label(chip);
+    if at.accesskit_node().toggled() != Some(egui::accesskit::Toggled::True) {
+        at.click();
+        h.run();
+    }
+}
+
+/// The headless app's text node with `n` results, the newest active, and its strip of them open.
 fn with_results(n: u8) -> Harness<'static, NodeCraftApp> {
     let mut h = harness();
     for i in 1..=n {
@@ -19,6 +31,7 @@ fn with_results(n: u8) -> Harness<'static, NodeCraftApp> {
         h.state_mut().session.dispatch("run.record", &json!({"canvas": canvas, "results": results})).unwrap();
     }
     h.run();
+    open_results(&mut h, &if n > 1 { format!("Results: {n} of {n}") } else { "Results".to_owned() });
     h
 }
 
@@ -29,14 +42,14 @@ fn card(app: &NodeCraftApp) -> &Node {
 #[test]
 fn the_strip_steps_through_results_with_buttons_chips_and_arrow_keys() {
     let mut h = with_results(3);
-    assert!(h.query_by_label("3 / 3").is_some());
+    assert!(h.query_by_label("Results: 3 of 3").is_some(), "the card says which one it shows");
     h.get_by_label("Previous result").click();
     h.run();
     assert_eq!(card(h.state()).active, Some(g(2)));
     h.get_by_label("Result 1 of 3").click();
     h.run();
     assert_eq!(card(h.state()).active, Some(g(1)));
-    assert!(h.query_by_label("1 / 3").is_some());
+    assert!(h.query_by_label("Results: 1 of 3").is_some());
     // The clicked chip keeps focus, and → / ← step from there.
     h.key_press(egui::Key::ArrowRight);
     h.run();
@@ -66,14 +79,16 @@ fn the_strip_steps_through_results_with_buttons_chips_and_arrow_keys() {
 }
 
 #[test]
-fn the_active_chip_stays_inside_the_card_however_many_results() {
+fn the_active_chip_stays_in_sight_however_many_results() {
     for n in [12u8, 40, 150] {
         let mut h = with_results(n);
         for _ in 0..3 {
             let card_rect = screen_rect(h.state());
             let active = card(h.state()).active.and_then(|id| card(h.state()).history.iter().position(|g| g.id == id)).unwrap();
             let chip = h.get_by_label(&format!("Result {} of {n}, active", active + 1)).rect();
-            assert!(card_rect.contains_rect(chip), "{n} results: chip {chip:?} outside card {card_rect:?}");
+            assert!(h.ctx.content_rect().contains_rect(chip), "{n} results: chip {chip:?} outside the window");
+            let number = h.get_by_label(&format!("Results: {} of {n}", active + 1)).rect();
+            assert!(card_rect.contains_rect(number), "{n} results: {number:?} outside card {card_rect:?}");
             h.get_by_label("Previous result").click();
             h.run();
         }
@@ -81,7 +96,7 @@ fn the_active_chip_stays_inside_the_card_however_many_results() {
 }
 
 fn screen_rect(app: &NodeCraftApp) -> Rect {
-    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, card(app), app.theme.tokens()))
+    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, card(app), app.theme.tokens()))
 }
 
 #[test]
@@ -95,7 +110,8 @@ fn clicking_elsewhere_after_a_chip_takes_focus_and_arrows_back() {
     h.run();
     assert_eq!(card(h.state()).active, Some(g(1)), "the chip steps");
     // Now the card's text field: it gets focus, and ← moves its cursor, not the history.
-    let field = screen_rect(h.state()).min + Vec2::new(50.0, 55.0);
+    // It reaches lower than the results, which hang under the row with their chip.
+    let field = screen_rect(h.state()).left_bottom() + Vec2::new(50.0, -20.0);
     h.hover_at(field);
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton { pos: field, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
@@ -137,7 +153,7 @@ fn the_context_menu_deletes_and_extracts_and_clear_is_undoable() {
     h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
     h.run();
     assert_eq!(card(h.state()).active, Some(g(2)));
-    assert!(h.query_by_label("2 / 2").is_some());
+    open_results(&mut h, "Results: 2 of 2");
 
     h.get_by_label("Result 1 of 2").click_secondary();
     h.run();
@@ -160,12 +176,52 @@ fn the_context_menu_deletes_and_extracts_and_clear_is_undoable() {
 }
 
 #[test]
-fn a_card_grows_by_the_strip_only_when_it_has_results() {
+fn the_chip_for_results_makes_no_card_taller() {
     let empty = harness();
     let t = *empty.state().theme.tokens();
-    let before = payload_rect(&empty.state().session, card(empty.state()), &t).height();
+    let before = payload_rect(&empty.state().session, empty.state().canvas, card(empty.state()), &t).height();
     let h = with_results(1);
-    let after = payload_rect(&h.state().session, card(h.state()), &t).height();
-    let two_native_rows = crate::history::ROWS as f32 * (t.body_size + t.control_gap);
-    assert_eq!(after - before, two_native_rows + t.control_gap * 2.0);
+    let after = payload_rect(&h.state().session, h.state().canvas, card(h.state()), &t).height();
+    assert_eq!(after, before, "it has a place on the row of the card's port");
+    let (chip, card) = (h.get_by_label("Results").rect(), screen_rect(h.state()));
+    let port = card.top() + crate::noodle::anchor(Rect::from_min_size(Pos2::ZERO, card.size()), Side::Output, 0, 1).y;
+    assert!((chip.center().y - port).abs() < 0.5 && chip.right() < card.right() - 18.0, "{chip:?} {card:?}");
+}
+
+#[test]
+fn the_only_result_offers_all_that_can_be_done_with_it_at_once() {
+    let mut h = with_results(1);
+    for name in ["Use this result", "Extract to canvas", "Export…", "Copy", "Delete result", "Clear results"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    assert!(h.query_by_label("Result 1 of 1, active").is_none(), "there is nothing to choose from");
+    h.get_by_label("Clear results").click();
+    h.run();
+    assert!(card(h.state()).history.is_empty());
+    assert!(h.query_by_label("Results").is_none());
+    h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
+    h.run();
+    // From the keyboard too.
+    h.get_by_label("Results").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("Extract to canvas").click();
+    h.run();
+    assert_eq!(h.state().session.document().canvases()[&h.state().canvas].nodes().len(), 2);
+}
+
+#[test]
+fn the_results_hang_under_what_they_are_of_and_say_nothing_twice() {
+    let h = with_results(3);
+    let card = screen_rect(h.state()).shrink(8.0);
+    let clear = h.get_by_label("Clear results").rect();
+    let one = h.get_by_label("Result 1 of 3").rect();
+    let areas = h.ctx.memory(|memory| memory.layer_ids().filter_map(|layer| memory.area_rect(layer.id)).collect::<Vec<_>>());
+    let popover = areas.into_iter().filter(|area| area.contains_rect(one)).min_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+    assert!((popover.left() - card.left()).abs() <= 1.0 && (popover.right() - card.right()).abs() <= 1.0, "{popover:?} under {card:?}");
+    assert!((clear.center().y - one.center().y).abs() < 0.5, "one row");
+    let chip = h.get_by_label("Results: 3 of 3").rect();
+    assert!((4.0..=8.0).contains(&(popover.top() - chip.bottom())), "{popover:?} {chip:?}");
+    assert_eq!(h.query_all_by_label("Previous result").count(), 1);
 }

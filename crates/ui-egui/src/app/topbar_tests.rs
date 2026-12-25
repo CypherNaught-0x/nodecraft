@@ -1,4 +1,6 @@
-//! Top-bar pointer, accessibility and real GPU evidence (#956).
+//! The bars' and the rail's entries: their names, icons, order and focus, wherever each stands (#956).
+use super::shell::entries::{Entry, Place};
+use super::shell::project_menu::{COPIES, HELP};
 use super::*;
 use egui::accesskit::Role;
 use egui_kittest::{
@@ -6,47 +8,76 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 
+/// The Search entry's name as the harness spells it: kittest reports Linux on every host, so the
+/// shortcut reads Ctrl+F even on macOS (`shortcut::format_shortcut` follows `ctx.os()`).
 fn search_label() -> &'static str {
-    if cfg!(target_os = "macos") { "Search (⌘F)" } else { "Search (Ctrl+F)" }
+    "Search (Ctrl+F)"
 }
 
+/// Opens the panel, menu or question of one entry of the bars, by its name, the way a person
+/// does. Tests about what an entry opens use this and never say where the entry sits, so an entry
+/// can move without them. The caller runs the frames it needs.
+pub(super) fn open_entry(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    reveal(h, label);
+    h.get_by_role_and_label(Role::Button, label).click();
+}
+
+/// Brings an entry into view without clicking it: through the project menu when it is in no bar, and
+/// through the menus of that when it isn't in that either.
 pub(super) fn reveal(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
-    if (matches!(
-        label,
-        "API keys" | "Techniques" | "Elements" | "ComfyUI" | "Providers" | "Share" | "Queue" | "Budgets" | "Sheets" | "Comments" | "Open as app"
-    ) || label.starts_with("Search ("))
-        && h.query_by_role_and_label(Role::Button, label).is_none()
-        && h.query_by_role_and_label(Role::Button, "More").is_some()
-    {
-        h.get_by_role_and_label(Role::Button, "More").click();
-        h.run();
+    if h.query_all_by_label(label).any(|node| matches!(node.accesskit_node().role(), Role::Button | Role::Link)) {
+        return;
     }
-    if egui::Popup::is_id_open(&h.ctx, topbar::popup_id()) {
-        if let Some(node) = h.query_by_role_and_label(Role::Button, label) {
-            node.scroll_to_me();
-        }
-        h.run();
+    // "File (storage 83% full)" while that matters.
+    let Some(button) =
+        h.query_all_by_role(Role::Button).find(|node| node.accesskit_node().label().is_some_and(|name| name == "File" || name.starts_with("File (")))
+    else {
+        return;
+    };
+    button.click();
+    h.run_steps(4);
+    if h.query_by_role_and_label(Role::Button, label).is_none() {
+        let menu = if matches!(label, "Keyboard shortcuts" | "Copy diagnostics…" | "Open log folder") { HELP } else { COPIES };
+        let Some(row) = h.query_by_role_and_label(Role::Button, menu) else { return };
+        row.scroll_to_me();
+        h.run_steps(30);
+        h.get_by_role_and_label(Role::Button, menu).click();
+        h.run_steps(4);
+    }
+    if let Some(node) = h.query_by_role_and_label(Role::Button, label)
+        && !egui::AreaState::load(&h.ctx, shell::project_menu::file_popup_id())
+            .is_some_and(|menu| menu.rect().shrink(12.0).y_range().contains(node.rect().center().y))
+    {
+        node.scroll_to_me();
+        // The list glides there.
+        h.run_steps(30);
     }
 }
 
-fn expected() -> Vec<(topbar::Entry, &'static str)> {
-    use topbar::Entry::*;
+/// The entries that stand in the bars and the rail of a wide window, in the order Tab takes.
+fn expected() -> Vec<(Entry, &'static str)> {
+    use Entry::*;
     vec![
-        (Sheets, "Sheets"),
+        (File, "File"),
+        (Add, "+ Add card"),
+        (Search, search_label()),
         (Techniques, "Techniques"),
         (Elements, "Elements"),
+        (Sheets, "Canvases"),
+        (Comments, "Comments"),
         (Queue, "Queue"),
         (Share, "Share"),
-        (Budgets, "Budgets"),
-        (Keys, "API keys"),
-        (Comfy, "ComfyUI"),
-        (Plugins, "Plugins"),
-        (Search, search_label()),
-        (Comments, "Comments"),
+        (Run, "Run changed (Ctrl+Enter)"),
     ]
 }
 
-fn check_icon(h: &Harness<'static, NodeCraftApp>, entry: topbar::Entry, rect: Rect) {
+/// Those the run bar has no room for in the smallest windows, where they are in the project menu.
+const ACTIONS: [(Entry, &str); 2] = [(Entry::Queue, "Queue"), (Entry::Share, "Share")];
+
+/// Too narrow for them beside the project bar.
+const NARROW: f32 = 320.0;
+
+fn check_icon(h: &Harness<'static, NodeCraftApp>, entry: Entry, rect: Rect) {
     let images: Vec<_> = h
         .output()
         .shapes
@@ -59,7 +90,9 @@ fn check_icon(h: &Harness<'static, NodeCraftApp>, entry: topbar::Entry, rect: Re
         .collect();
     assert_eq!(images.len(), 1, "one visible image inside {entry:?}");
     let (texture_id, _) = images[0];
-    let image = entry.icon().image(&h.ctx, h.state().theme.tokens().icon_size, h.state().theme.tokens());
+    let t = h.state().theme.tokens();
+    let side = if Rect::from_min_size(rect.min, Vec2::splat(t.rail_height)) == rect { t.icon_rail_size } else { t.icon_size };
+    let image = entry.icon().image(&h.ctx, side, t);
     let source = image.source(&h.ctx);
     let manager = h.ctx.tex_manager();
     let textures = manager.read();
@@ -80,60 +113,71 @@ fn harness(width: f32, kind: crate::theme::ThemeKind) -> Harness<'static, NodeCr
 }
 
 #[test]
-fn all_topbar_entries_are_labelled_and_ordered() {
+fn all_entries_are_labelled_and_ordered() {
     for kind in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
         let mut h = harness(1600.0, kind);
         h.run();
-        let mut right = 0.0;
+        let (frame, ctx) = (h.state().shell_frame(), h.ctx.clone());
+        let mut before = Rect::from_min_max(Pos2::ZERO, Pos2::ZERO);
         for (entry, label) in expected() {
             let rect = h.get_by_role_and_label(Role::Button, label).rect();
-            assert!(rect.left() >= right, "{label} follows the previous entry");
-            assert!(h.state().topbar_rect().contains_rect(rect));
-            assert!((rect.height() - kind.tokens().navigation_toolbar_height).abs() < 1.0);
-            check_icon(&h, entry, rect);
-            right = rect.right();
+            let place = match h.state_mut().shell_entries(&ctx).iter().find(|control| control.entry == entry).unwrap().place(frame.room, frame.fold) {
+                Place::Project => frame.project,
+                Place::Rail => frame.rail.unwrap(),
+                Place::Actions => frame.actions,
+                Place::Menu(_) => panic!("{label} is in a menu"),
+            };
+            assert!(place.contains_rect(rect), "{label} {rect:?} in {place:?}");
+            assert!(rect.left() >= before.right() || rect.top() >= before.bottom(), "{label} follows the previous entry");
+            // The project bar has the app's mark and an arrow, and this wide the two say it in words.
+            if !matches!(entry, Entry::File | Entry::Share) {
+                check_icon(&h, entry, rect);
+            }
+            before = rect;
         }
     }
 }
 
+/// What the run bar has no room for is in the project menu, with its icon, its state and its order.
 #[test]
-fn overflow_preserves_icons_order_disabled_states_and_escape() {
+fn a_tiny_window_keeps_every_entry_in_the_project_menu() {
     for kind in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
-        let mut h = harness(480.0, kind);
+        let mut h = harness(NARROW, kind);
         let document = h.state().session.document().clone();
-        assert!(h.query_by_role_and_label(Role::Button, "Sheets").is_none());
-        assert!(h.state().viewport.contains_rect(h.get_by_role_and_label(Role::Button, "More").rect()));
-        reveal(&mut h, "Sheets");
+        assert!(ACTIONS.iter().all(|(_, label)| h.query_by_role_and_label(Role::Button, label).is_none()));
+        let run = h.get_by_role_and_label(Role::Button, "Run changed (Ctrl+Enter)").rect();
+        assert!(h.state().viewport.contains_rect(run) && h.state().shell_frame().actions.contains_rect(run));
         let mut bottom = 0.0;
-        for (entry, label) in expected() {
+        for (entry, label) in ACTIONS {
+            reveal(&mut h, label);
             let node = h.get_by_role_and_label(Role::Button, label);
             let rect = node.rect();
             assert!(rect.top() >= bottom, "{label} follows the previous menu row");
-            assert!(h.state().viewport.contains_rect(rect));
+            assert!(h.ctx.content_rect().contains_rect(rect));
             check_icon(&h, entry, rect);
-            if matches!(entry, topbar::Entry::Queue | topbar::Entry::Share | topbar::Entry::Comfy | topbar::Entry::Plugins) {
-                assert!(node.accesskit_node().is_disabled(), "unavailable {entry:?} is visibly disabled");
-            }
+            assert!(node.accesskit_node().is_disabled(), "unavailable {entry:?} is visibly disabled");
             bottom = rect.bottom();
         }
         h.key_press(egui::Key::Escape);
         h.run();
-        assert!(!egui::Popup::is_id_open(&h.ctx, topbar::popup_id()));
+        assert!(!h.state().files.menu_open());
         assert_eq!(h.state().session.document(), &document);
         assert!(!h.state().session.can_undo());
     }
 }
 
+/// From the project menu, which holds them in a window with no room for the rail.
 #[test]
-fn overflow_search_and_comments_dispatch_and_keep_their_first_frame_focus() {
+fn search_and_comments_in_the_menu_dispatch_and_keep_their_first_frame_focus() {
     for label in [search_label(), "Comments"] {
-        let mut h = harness(480.0, crate::theme::ThemeKind::Dark);
+        let mut h = harness(400.0, crate::theme::ThemeKind::Dark);
         let document = h.state().session.document().clone();
         let view = h.state().view;
+        assert!(h.query_by_role_and_label(Role::Button, label).is_none());
         reveal(&mut h, label);
         h.get_by_role_and_label(Role::Button, label).click();
         h.run();
-        assert!(!egui::Popup::is_id_open(&h.ctx, topbar::popup_id()));
+        assert!(!h.state().files.menu_open());
         if label == "Comments" {
             assert!(h.state().comments.open, "notice={:?}", h.state().notice);
         } else {
@@ -159,32 +203,17 @@ fn tab_focus_follows_the_wide_visual_order_and_skips_disabled_entries() {
     }
 }
 
+/// Tab goes through the project menu's rows in the order they stand in.
 #[test]
-fn overflow_cannot_blur_an_uncommitted_editor() {
-    let mut h = harness(480.0, crate::theme::ThemeKind::Dark);
-    let document = h.state().session.document().clone();
-    h.get_by_role_and_label(Role::TextInput, "Text").click();
-    h.run();
-    h.event(egui::Event::Text("Still editing".into()));
-    h.run();
-    let focus = h.ctx.memory(|m| m.focused());
-    assert!(h.get_by_role_and_label(Role::Button, "More").accesskit_node().is_disabled());
-    h.get_by_role_and_label(Role::Button, "More").click();
-    h.run();
-    assert_eq!(h.ctx.memory(|m| m.focused()), focus);
-    assert!(!egui::Popup::is_id_open(&h.ctx, topbar::popup_id()));
-    assert_eq!(h.state().session.document(), &document);
-}
-
-#[test]
-fn overflow_keyboard_focus_follows_its_visible_row_order() {
-    let mut h = harness(480.0, crate::theme::ThemeKind::Dark);
-    reveal(&mut h, "Sheets");
-    let labels: Vec<_> = expected()
+fn keyboard_focus_follows_the_menus_visible_order() {
+    let mut h = harness(1600.0, crate::theme::ThemeKind::Dark);
+    reveal(&mut h, "Budgets");
+    let labels: Vec<_> = ["Budgets", "Spending", "API keys", "ComfyUI", "Plugins", "Settings (Ctrl+,)", "Tag filter", "Appearance", HELP]
         .into_iter()
-        .filter_map(|(_, label)| (!h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled()).then_some(label))
+        .filter(|label| !h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled())
         .collect();
-    h.get_by_role_and_label(Role::Button, "Sheets").focus();
+    assert!(labels.len() >= 5, "{labels:?}");
+    h.get_by_role_and_label(Role::Button, "Budgets").focus();
     h.run();
     for label in labels.into_iter().skip(1) {
         h.key_press(egui::Key::Tab);
@@ -192,35 +221,4 @@ fn overflow_keyboard_focus_follows_its_visible_row_order() {
         assert!(h.get_by_role_and_label(Role::Button, label).accesskit_node().is_focused(), "menu Tab focuses {label}");
     }
     assert!(!h.state().session.can_undo());
-}
-
-#[test]
-fn growing_the_viewport_closes_the_overflow_without_editing() {
-    let mut h = harness(480.0, crate::theme::ThemeKind::Dark);
-    let document = h.state().session.document().clone();
-    reveal(&mut h, "Sheets");
-    h.set_size(Vec2::new(1600.0, 700.0));
-    h.run();
-    assert!(h.query_by_role_and_label(Role::Button, "More").is_none());
-    assert!(!egui::Popup::is_id_open(&h.ctx, topbar::popup_id()));
-    assert_eq!(h.state().session.document(), &document);
-}
-
-#[test]
-#[ignore = "manual native GPU capture; requires NODECRAFT_TOPBAR956_RENDER_ROOT"]
-fn render_topbar() {
-    let root = std::path::PathBuf::from(std::env::var_os("NODECRAFT_TOPBAR956_RENDER_ROOT").unwrap());
-    std::fs::create_dir_all(&root).unwrap();
-    for kind in [crate::theme::ThemeKind::Dark, crate::theme::ThemeKind::Light] {
-        for width in [1280.0, 480.0] {
-            let mut h = harness(width, kind);
-            h.run();
-            h.render().unwrap().save(root.join(format!("{kind:?}-{width}.png"))).unwrap();
-            if let Some(more) = h.query_by_role_and_label(Role::Button, "More") {
-                more.click();
-                h.run();
-                h.render().unwrap().save(root.join(format!("{kind:?}-{width}-menu.png"))).unwrap();
-            }
-        }
-    }
 }

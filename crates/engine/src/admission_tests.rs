@@ -207,6 +207,7 @@ fn all_forward_asset_roles_fail_before_append_and_do_not_invalidate_a_valid_prep
                     items: Vec::new(),
                     settings: Vec::new(),
                     source_versions: Vec::new(),
+                    job_keys: None,
                     incomplete: None,
                 },
             },

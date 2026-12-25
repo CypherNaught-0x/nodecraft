@@ -56,16 +56,15 @@ fn negative_prompt(j: &ProviderJob) -> Result<&str, ProviderError> {
 }
 
 /// Count placeholders and every complete data URI before any codec or base64 allocation.
-fn extent(body: &impl Serialize, images: &[(&str, &[u8])], l: Limits) -> Result<(usize, Vec<usize>), ProviderError> {
+fn extent(body: &impl Serialize, images: &[(&str, &[u8])], l: Limits) -> Result<usize, ProviderError> {
     let mut counter = Count { n: 0, cap: l.request_bytes };
     serde_json::to_writer(&mut counter, body).map_err(|_| invalid("Alibaba escaped request exceeds limit"))?;
     let lengths: Vec<usize> = images.iter().map(|(mime, bytes)| encoded(mime, bytes)).collect::<Result<_, _>>()?;
-    let size = lengths
+    lengths
         .iter()
         .try_fold(counter.n, |n, size| n.checked_add(*size))
         .filter(|n| *n <= l.request_bytes)
-        .ok_or_else(|| invalid("Alibaba encoded request exceeds limit"))?;
-    Ok((size, lengths))
+        .ok_or_else(|| invalid("Alibaba encoded request exceeds limit"))
 }
 
 fn verify_images(images: &[(&str, &[u8])], qwen_edit: bool, l: Limits) -> Result<(), ProviderError> {
@@ -191,9 +190,9 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits, model: Model) -> Result<(Recor
             seed,
             image_urls: edit.then(|| vec![""; images.len()]),
         };
-        let (size, lengths) = extent(&body, &images, l)?;
+        let size = extent(&body, &images, l)?;
         verify_images(&images, edit, l)?;
-        let uris: Vec<String> = images.iter().zip(lengths).map(|((mime, bytes), size)| uri(mime, bytes, size)).collect::<Result<_, _>>()?;
+        let uris: Vec<String> = images.iter().map(|(mime, bytes)| uri(mime, bytes)).collect::<Result<_, _>>()?;
         body.image_urls = edit.then(|| uris.iter().map(String::as_str).collect());
         let requested = u8::try_from(count).map_err(|_| invalid("Qwen image count refused"))?;
         Ok((Record { model, requested, width: 0, height: 0, duration_ms: 0 }, encode(&body, size)?))
@@ -213,9 +212,9 @@ pub(super) fn prepare(j: &ProviderJob, l: Limits, model: Model) -> Result<(Recor
             start_image_url: first.map(|_| ""),
             end_image_url: last.map(|_| ""),
         };
-        let (size, lengths) = extent(&body, &images, l)?;
+        let size = extent(&body, &images, l)?;
         verify_images(&images, false, l)?;
-        let uris: Vec<String> = images.iter().zip(lengths).map(|((mime, bytes), size)| uri(mime, bytes, size)).collect::<Result<_, _>>()?;
+        let uris: Vec<String> = images.iter().map(|(mime, bytes)| uri(mime, bytes)).collect::<Result<_, _>>()?;
         body.start_image_url = first.and_then(|_| uris.first().map(String::as_str));
         body.end_image_url = last.and_then(|_| uris.get(1).map(String::as_str));
         Ok((Record { model, requested: 1, width: 0, height: 0, duration_ms: 0 }, encode(&body, size)?))

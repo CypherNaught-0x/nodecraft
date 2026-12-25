@@ -1,5 +1,8 @@
 ## 2026-10-20 · A batch keeps the items that finished, and running again completes it (#480)
 
+Amended by [Batch items return after a restart](2026-12-22-batch-items-return-after-restart.md): items that finish around a restart make or
+complete a partial result.
+
 - **Partial results.** When some items of a fanned step fail or are cancelled and others finish,
   the step records one generation with every finished item and an empty list in each missing
   item's place, and marks it `incomplete` with the missing items and why (failed or cancelled).
@@ -40,9 +43,13 @@
   - **Only provider-side failures.** A job that finished but whose outputs can't be converted or
     fit here is held as a paid result instead (#369), and technique nodes' inlined steps always
     run under fresh keys: the technique node has no jobs of its own to key them.
-  - A recovered item's recorded settings and seed are the new run's. Older builds ignore the field
-    and use fresh keys, so the format version is unchanged. Keys are validated on load: only a
-    failed item's, in job order, each a visible-ASCII `nodecraft:` key of at most 64 bytes.
+  - The numbers the run chose for the job's seeds are kept with its key (`seeds`, omitted when
+    empty; revised 2026-12-22) and sent and recorded again: the provider may answer with the
+    result they made. The recovered item's other recorded settings are the new run's, which has
+    the same inputs. Older builds ignore the fields and use fresh keys, so the format version is
+    unchanged. Keys are validated on load: only a failed item's, in job order, each a
+    visible-ASCII `nodecraft:` key of at most 64 bytes, with whole numbers as seeds. A result too
+    large to record drops these numbers last, and keeps the keys.
 - **Inputs made in the same run are compared once they are made** (#518, revised 2026-10-21). A
   fanned step fed by this run is hashed when its upstream has finished, and when the hash is the
   one its partial result was made from, only the missing items run, as above. The comparison is of

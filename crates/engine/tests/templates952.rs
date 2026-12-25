@@ -15,10 +15,7 @@ use nodecraft_providers::{
 };
 use nodecraft_types::{AssetRef, CanvasId, Modality, ProjectId, ProviderTarget, TargetSelection, Value};
 use serde_json::json;
-use std::{
-    collections::{BTreeSet, VecDeque},
-    path::PathBuf,
-};
+use std::collections::{BTreeSet, VecDeque};
 
 fn image() -> Vec<u8> {
     nodecraft_media::encode_png(64, 64, &[150; 64 * 64 * 4], &Default::default()).unwrap()
@@ -45,6 +42,13 @@ fn run(entry: &templates::Entry, real_native: bool) -> Snapshot {
     let generation = GenerationCatalog::builtin().unwrap();
     let kinds = generation.registry().unwrap();
     let catalog = generation.run_catalog().catalog().clone();
+    if crate::templates952_author::needs_an_update(&snapshot, &generation) {
+        // As its person would, from the card's own button.
+        let canvas = snapshot.project.canvases().get(&entry.canvas).unwrap();
+        let updated = canvas.nodes().values().filter_map(|node| kinds.get(&node.kind).ok()?.prepare_migration(node).unwrap());
+        let changes = updated.map(|updated| nodecraft_graph::Change::SetNode { canvas: entry.canvas, node: updated.node }).collect();
+        Changeset::new(changes).apply(&mut snapshot.project).unwrap();
+    }
     let canvas = snapshot.project.canvases().get(&entry.canvas).unwrap();
     let expanded = nodecraft_exec::technique::expand(snapshot.project.canvases(), canvas, &kinds).unwrap();
     assert!(expanded.blockers.is_empty(), "{}: {:?}", entry.id, expanded.blockers);
@@ -95,8 +99,8 @@ fn run(entry: &templates::Entry, real_native: bool) -> Snapshot {
                 } else {
                     let tools = if real_native {
                         Some((
-                            PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-                            PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
+                            nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(),
+                            nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap(),
                         ))
                     } else {
                         None
@@ -217,7 +221,10 @@ fn templates952_inventory_covers_every_reachable_builtin_node_kind_and_all_named
         }
         assert!(snapshot.project.canvases().values().flat_map(|c| c.nodes().values()).any(|node| node.kind == "structure.note"));
     }
-    for d in kinds.descriptors() {
+    // The Export to folder card (#746) and Convert for editing are newer than the pinned offline
+    // template set; their starters belong in nodecraft-templates and land with the next pin bump.
+    let newer = [nodecraft_nodes::export::ID, nodecraft_nodes::video_convert::ID];
+    for d in kinds.descriptors().filter(|d| !newer.contains(&d.id.as_str())) {
         assert!(covered.contains(&d.id), "reachable node kind {} needs its own small template", d.id);
     }
     for required in [
@@ -246,6 +253,40 @@ fn templates952_inventory_covers_every_reachable_builtin_node_kind_and_all_named
         assert!(features.contains(required), "missing {required}");
     }
 }
+/// The bundled archives are published from the external templates repository, so these move with
+/// its next version and this pin. They must before 14 January 2027, when their text model ends;
+/// then this list becomes empty and stays so.
+#[test]
+fn templates952_only_the_starters_known_to_need_a_new_version_use_a_model_that_is_ending() {
+    let catalog = nodecraft_catalog::Catalog::builtin().unwrap();
+    let ending: BTreeSet<String> = templates::entries()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| !crate::templates952_author::ending_models(&templates::load(&entry.id).unwrap(), &catalog).is_empty())
+        .map(|entry| entry.id)
+        .collect();
+    let known = ["batch-cross", "batch-zip", "csv-batch", "document-prompt", "folder", "generate-text", "prompt-helper", "prompt-list"];
+    assert_eq!(ending.iter().map(String::as_str).collect::<Vec<_>>(), known);
+}
+/// Its Tripo card was published with v2.5 (#1221): it opens and offers the update. Its version 2
+/// belongs to the same external repository; then this list becomes empty and stays so.
+#[test]
+fn templates952_only_the_3d_starter_holds_a_switched_off_choice_and_no_authored_one_does() {
+    let catalog = GenerationCatalog::builtin().unwrap();
+    let kinds = catalog.registry().unwrap();
+    let mut old = Vec::new();
+    for entry in templates::entries().unwrap() {
+        let snapshot = templates::load(&entry.id).unwrap();
+        templates::validate_nodes(&snapshot, &kinds).unwrap_or_else(|error| panic!("{} still opens: {}", entry.id, error.message));
+        if crate::templates952_author::needs_an_update(&snapshot, &catalog) {
+            old.push(entry.id);
+        }
+    }
+    assert_eq!(old, ["generate-3d"]);
+    for example in crate::templates952_author::examples() {
+        assert!(!crate::templates952_author::needs_an_update(&example.snapshot, &catalog), "{}", example.id);
+    }
+}
 #[test]
 fn templates952_add_is_atomic_undoable_rejects_repeats_and_preserves_unsaved_work_and_assets() {
     let mut project = Project::new(ProjectId::from_bytes([95; 16]), "Unsaved work").unwrap();
@@ -272,6 +313,28 @@ fn templates952_add_is_atomic_undoable_rejects_repeats_and_preserves_unsaved_wor
     let before = session.document().clone();
     assert!(session.dispatch("template.add", &json!({"id":"../private"})).is_err());
     assert_eq!(session.document(), &before);
+}
+/// Every listed title is words, never a node kind's id, and the added canvas carries the same one.
+#[test]
+fn templates952_titles_are_for_people_in_the_list_and_on_the_canvas() {
+    let mut session = Session::new(Project::new(ProjectId::from_bytes([3; 16]), "titles").unwrap()).unwrap();
+    let listed = session.dispatch("template.list", &json!({})).unwrap();
+    let kinds: BTreeSet<String> = session.kinds().descriptors().map(|kind| kind.id.clone()).collect();
+    let mut titles = BTreeSet::new();
+    for entry in listed["templates"].as_array().unwrap() {
+        let title = entry["title"].as_str().unwrap();
+        assert!(!kinds.contains(title) && title.starts_with(char::is_uppercase), "{title:?} is not a title");
+        assert!(titles.insert(title.to_owned()), "{title:?} names two templates");
+    }
+    for id in ["action-mesh-photo", "action-mesh-views", "action-mesh-turntable"] {
+        let entry = listed["templates"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+        // Pinning the version and digest from the list still selects it.
+        let added = session.dispatch("template.add", &json!({"id": id, "version": entry["version"], "blake3": entry["blake3"]})).unwrap();
+        let canvas: CanvasId = serde_json::from_value(added["canvas"].clone()).unwrap();
+        assert_eq!(session.document().canvases()[&canvas].title(), entry["title"].as_str().unwrap());
+    }
+    session.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(session.document().canvases().len(), 2, "adding and naming a template is one undo step");
 }
 #[test]
 fn templates952_pdf_creation_and_storyboard_export_generate_valid_complete_documents() {
@@ -338,8 +401,8 @@ fn marker_frames(snapshot: &Snapshot, asset: AssetRef, count: u64) -> Vec<f64> {
     let node = kind.instantiate_instance(nodecraft_types::NodeId::from_bytes([95; 16]), Default::default(), &params).unwrap();
     let params = kind.validate_instance(&node, true).unwrap().into_visible_values();
     let actions = LocalActions::new(snapshot.assets.clone()).with_video_tools(Some((
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()),
-        PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap()),
+        nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap(),
+        nodecraft_media::video_test_tool("NODECRAFT_VIDEO_TEST_FFPROBE").unwrap(),
     )));
     let Value::List(frames) = actions.execute("video.frames", &params, &[Value::Media(asset)]).unwrap() else { panic!("decoded frames") };
     let staged = actions.staged();

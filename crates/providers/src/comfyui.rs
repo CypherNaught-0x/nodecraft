@@ -19,17 +19,22 @@
 //! `/prompt` reply can't be detected).
 //!
 //! **Outputs** are the `output`-type files of the finished prompt, downloaded with the server's
-//! auth, capped per file and in total, and sniffed; preview-only workflows fail with a clear
-//! message.
+//! auth, capped per file and in total, and sniffed. A file over the cap stays on the server and
+//! the result says so; preview-only workflows fail with a clear message.
 //!
 //! **Progress.** Polling reports queue position and completion. With [`progress::Feeds`] set
 //! ([`ComfyProvider::with_progress`]), the server's WebSocket is opened before a prompt is queued
-//! and a running prompt also reports how far it is and which node runs ([`progress`]).
+//! and a running prompt also reports how far it is, which node runs and, when the run shows
+//! them, a preview picture of what it is making ([`progress`]).
+//!
+//! **Partner nodes** spend a Comfy account's credits. With [`ComfyProvider::with_partner_nodes`]
+//! the account's key goes along with a workflow that holds one ([`partner`]).
 
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub(crate) mod output_selection;
+pub mod partner;
 pub mod progress;
 pub(crate) mod template;
 pub(crate) mod upload;
@@ -41,6 +46,7 @@ use nodecraft_comfy::{
 };
 
 use crate::http::{Http, HttpMethod, HttpRequest, HttpResponse};
+use crate::oversize::LeftBehind;
 use crate::provider::{BoxFuture, Completed, JobHandle, JobInput, JobProgress, Output, Provider, ProviderJob, Submission};
 use crate::{ErrorKind, ProviderError};
 
@@ -50,7 +56,7 @@ use crate::{ErrorKind, ProviderError};
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 /// Cap on all output files of one prompt together.
 pub const DEFAULT_MAX_TOTAL_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
-/// Cap on output files of one prompt.
+/// Most output files of one prompt that are fetched; the rest stay on the server.
 pub const MAX_OUTPUT_FILES: usize = 512;
 /// How long a fetched `/object_info` is reused before fetching it again.
 const CATALOG_TTL_MS: u64 = 5 * 60 * 1000;
@@ -60,6 +66,8 @@ const MAX_ATTEMPT_IDS: u32 = 16;
 const DOWNLOAD_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 /// `/queue` lists every pending prompt's workflow; on a busy server it is large.
 const MAX_QUEUE_BYTES: usize = 64 * 1024 * 1024;
+/// Validation errors list every node.
+const MAX_PROMPT_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// `/system_stats` is a few lines per device.
 const MAX_STATS_BYTES: usize = 4 * 1024 * 1024;
 
@@ -76,6 +84,7 @@ pub struct ComfyProvider {
     now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     catalog: Mutex<Option<(u64, Arc<NodeCatalog>)>>,
     live: Option<progress::Live>,
+    partners: partner::PartnerNodes,
 }
 
 impl std::fmt::Debug for ComfyProvider {
@@ -90,7 +99,8 @@ fn comfy_error(e: ComfyError) -> ProviderError {
             400 => ErrorKind::UnsupportedInput,
             s => ProviderError::from_status(*s, b"").kind,
         },
-        ComfyError::TooLarge { .. } | ComfyError::Malformed { .. } => ErrorKind::Malformed,
+        ComfyError::TooLarge { .. } | ComfyError::OverLimit(_) => ErrorKind::TooLarge,
+        ComfyError::Malformed { .. } => ErrorKind::Malformed,
         // Bad URLs, settings, workflows, inputs, missing nodes, and anything added later: the
         // request itself is the problem, so retrying won't help.
         _ => ErrorKind::UnsupportedInput,
@@ -152,6 +162,7 @@ impl ComfyProvider {
             now_ms,
             catalog: Mutex::new(None),
             live: None,
+            partners: partner::PartnerNodes::Off,
         })
     }
 
@@ -167,6 +178,12 @@ impl ComfyProvider {
         self
     }
 
+    /// Whether a workflow's partner nodes are paid for with the person's Comfy key ([`partner`]).
+    pub fn with_partner_nodes(mut self, partners: partner::PartnerNodes) -> Self {
+        self.partners = partners;
+        self
+    }
+
     /// Opens the progress socket if there is none. Best effort: a failure only means no fraction.
     async fn connect_progress(&self) {
         let Some(live) = &self.live else { return };
@@ -174,8 +191,14 @@ impl ComfyProvider {
         live.connect(url.to_string(), self.server.websocket_headers(), (self.now_ms)()).await;
     }
 
-    /// Sends a comfy-crate request. Its headers are sent as given, the auth header as a secret.
+    /// Sends a comfy-crate request.
     async fn send(&self, request: comfy::Request, max_bytes: usize, timeout_ms: Option<u64>) -> Result<HttpResponse, ProviderError> {
+        self.http.send(self.http_request(request, max_bytes, timeout_ms)).await
+    }
+
+    /// A comfy-crate request as the transport takes it: its headers as given, the auth header as
+    /// a secret.
+    fn http_request(&self, request: comfy::Request, max_bytes: usize, timeout_ms: Option<u64>) -> HttpRequest {
         let method = match request.method {
             comfy::Method::Get => HttpMethod::Get,
             comfy::Method::Post => HttpMethod::Post,
@@ -200,11 +223,14 @@ impl ComfyProvider {
                 http = http.header(name, value);
             }
         }
-        self.http.send(http).await
+        http
     }
 
     async fn send_ok(&self, request: comfy::Request, max_bytes: usize) -> Result<HttpResponse, ProviderError> {
-        self.send(request, max_bytes, None).await?.error_for_status()
+        let mut response = self.send(request, max_bytes, None).await?;
+        // Some servers list the Comfy key in their queue and history, and an error quotes the reply.
+        response.body = self.partners.scrub_body(response.body);
+        response.error_for_status()
     }
 
     /// The server's node catalog, cached for a few minutes.
@@ -231,7 +257,8 @@ impl ComfyProvider {
     /// against the server *before* anything is uploaded; then media inputs are uploaded and set.
     /// Errors that a fresher catalog could fix (missing nodes, values not available) are marked
     /// `true`, so the caller refetches `/object_info` only for those.
-    async fn prepare(&self, job: &ProviderJob, catalog: &NodeCatalog) -> Result<ApiWorkflow, (ProviderError, bool)> {
+    /// `charged`: the person was told that the run costs money.
+    async fn prepare(&self, job: &ProviderJob, catalog: &NodeCatalog, charged: bool) -> Result<ApiWorkflow, (ProviderError, bool)> {
         let plain = |e: ProviderError| (e, false);
         let from_catalog = |e: ComfyError| {
             let stale = matches!(e, ComfyError::MissingNodes(_) | ComfyError::InvalidInput { .. } | ComfyError::InvalidWorkflow(_));
@@ -272,21 +299,16 @@ impl ComfyProvider {
             (Some(_), Some(_)) => return Err(plain(ProviderError::new(ErrorKind::UnsupportedInput, "the job carries two ComfyUI workflows"))),
             (None, None) => return Err(plain(ProviderError::new(ErrorKind::UnsupportedInput, "the job has no ComfyUI workflow"))),
         };
-        for (target, value) in values {
-            let (node, input) = split_target(target).map_err(plain)?;
-            workflow.set_input(catalog, node, input, value.clone()).map_err(from_catalog)?;
-        }
+        let values = values.iter().map(|(target, value)| split_target(target).map(|(node, input)| (node, input, value.clone())));
+        workflow.set_inputs(catalog, values.collect::<Result<Vec<_>, _>>().map_err(plain)?).map_err(from_catalog)?;
         // Every media input must target an upload input of a node in the workflow.
         let mut uploads = Vec::new();
         for input in &job.inputs {
             let JobInput::Media { role, bytes, .. } = input else { continue };
             let (node, name) = split_target(role).map_err(plain)?;
-            let class = workflow
-                .nodes
-                .get(node)
-                .map(|n| n.class_type.clone())
-                .ok_or_else(|| plain(ProviderError::new(ErrorKind::UnsupportedInput, format!("no node {node} in the workflow"))))?;
-            let loader = catalog.get(&class).and_then(|i| i.input(name)).and_then(|spec| match spec.kind {
+            let found =
+                workflow.nodes.get(node).ok_or_else(|| plain(ProviderError::new(ErrorKind::UnsupportedInput, format!("no node {node} in the workflow"))))?;
+            let loader = catalog.get(&found.class_type).and_then(|i| i.active_input(&found.inputs, name)).and_then(|spec| match spec.kind {
                 InputKind::Combo { upload, .. } => upload,
                 _ => None,
             });
@@ -296,6 +318,7 @@ impl ComfyProvider {
             uploads.push((node, name, loader, bytes));
         }
         workflow.check(catalog).into_result().map_err(from_catalog)?;
+        self.partners.check(&workflow, catalog, charged).map_err(plain)?;
         // Every input is checked before any is uploaded: a refused run leaves nothing on the server.
         let mut checked_uploads = Vec::with_capacity(uploads.len());
         for (node, name, loader, bytes) in uploads {
@@ -327,9 +350,20 @@ impl ComfyProvider {
         Ok(workflow)
     }
 
-    async fn history(&self, prompt_id: &str) -> Result<Option<HistoryEntry>, ProviderError> {
-        let response = self.send_ok(self.server.history(prompt_id).map_err(comfy_error)?, 64 * 1024 * 1024).await?;
-        HistoryEntry::parse(&response.body, prompt_id).map_err(comfy_error)
+    /// The server's record of a prompt that ended. `paid` as for [`Self::queued`].
+    async fn history(&self, prompt_id: &str, paid: bool) -> Result<Option<HistoryEntry>, ProviderError> {
+        let read = async {
+            let response = self.send_ok(self.server.history(prompt_id).map_err(comfy_error)?, 64 * 1024 * 1024).await?;
+            HistoryEntry::parse(&response.body, prompt_id).map_err(comfy_error)
+        };
+        read.await.map_err(|e| if paid { partner::unheard(e) } else { e })
+    }
+
+    /// The server's queue, to look for a prompt in. `paid` is for one that may have spent credits:
+    /// only a queue and a history that were read can say where that one is, or that it is gone, not
+    /// whatever else answers at the server's address ([`partner::unheard`]).
+    async fn queued(&self, paid: bool) -> Result<QueueState, ProviderError> {
+        self.queue_state().await.map_err(|e| if paid { partner::unheard(e) } else { e })
     }
 
     /// The server's health check (#9): its versions, devices and free VRAM.
@@ -342,7 +376,7 @@ impl ComfyProvider {
     pub async fn queue_state(&self) -> Result<QueueState, ProviderError> {
         let response = self.send_ok(self.server.queue().map_err(comfy_error)?, MAX_QUEUE_BYTES).await.map_err(|e| {
             // A huge queue on a busy shared server is a passing condition, not a broken reply.
-            if e.kind == ErrorKind::Malformed {
+            if matches!(e.kind, ErrorKind::Malformed | ErrorKind::TooLarge) {
                 ProviderError::new(ErrorKind::Busy, format!("the server's queue is too large to read: {}", e.message))
             } else {
                 e
@@ -353,45 +387,65 @@ impl ComfyProvider {
 
     /// Where a prompt is. The queue is read before the history: a prompt leaves the queue only once
     /// it is in history, so a run finishing between the two reads is found there, never lost.
-    async fn locate(&self, prompt_id: &str) -> Result<Known, ProviderError> {
-        let queue = self.queue_state().await?;
+    /// `paid` as for [`Self::queued`].
+    async fn locate(&self, prompt_id: &str, paid: bool) -> Result<Known, ProviderError> {
+        let queue = self.queued(paid).await?;
         if queue.running.iter().any(|p| p == prompt_id) {
             return Ok(Known::Running);
         }
         if let Some(i) = queue.pending.iter().position(|p| p == prompt_id) {
             return Ok(Known::Pending(i));
         }
-        match self.history(prompt_id).await? {
+        match self.history(prompt_id, paid).await? {
             Some(entry) => Ok(Known::Finished(entry)),
             None => Ok(Known::Unknown),
         }
     }
 
-    /// Downloads a finished prompt's output files with the server's auth, within the caps.
-    async fn download(&self, files: &[FileRef]) -> Result<Vec<Output>, ProviderError> {
-        if files.len() > MAX_OUTPUT_FILES {
-            return Err(ProviderError::new(
-                ErrorKind::UnsupportedInput,
-                format!("the prompt saved {} files; at most {MAX_OUTPUT_FILES} are fetched", files.len()),
-            ));
-        }
+    /// Downloads a finished prompt's output files with the server's auth, within the caps. A file
+    /// that is too large, or past [`MAX_OUTPUT_FILES`], is left on the server, and the result's
+    /// notice says so.
+    async fn download(&self, files: &[FileRef]) -> Result<Completed, ProviderError> {
         let mut outputs = Vec::new();
         let mut skipped = Vec::new();
+        let mut left = LeftBehind::new(self.max_output_bytes.min(self.max_total_output_bytes), MAX_OUTPUT_FILES, "the ComfyUI server's output folder");
         let mut total = 0usize;
-        for file in files {
+        for (index, file) in files.iter().enumerate() {
+            if index >= MAX_OUTPUT_FILES {
+                left.add_extra(&file.filename);
+                continue;
+            }
             let remaining = self.max_total_output_bytes.saturating_sub(total);
             let cap = self.max_output_bytes.min(remaining);
-            let response = self.send(self.server.view(file).map_err(comfy_error)?, cap, Some(DOWNLOAD_TIMEOUT_MS)).await?.error_for_status()?;
+            let response = match self.send(self.server.view(file).map_err(comfy_error)?, cap, Some(DOWNLOAD_TIMEOUT_MS)).await {
+                // A smaller file after it may still fit.
+                Err(error) if error.kind == ErrorKind::TooLarge => {
+                    left.add(&file.filename);
+                    continue;
+                }
+                Ok(mut refused) if !refused.is_success() => {
+                    refused.body = self.partners.scrub_body(refused.body);
+                    refused.error_for_status()?
+                }
+                other => other?,
+            };
             if let Some(announced) = response.header("content-length").and_then(|v| v.trim().parse::<usize>().ok())
                 && response.header("content-encoding").is_none()
                 && announced != response.body.len()
             {
                 return Err(ProviderError::new(ErrorKind::Network, format!("the download of {} was cut short", file.filename)));
             }
+            let sniffed = nodecraft_media::sniff(&response.body);
+            let page = sniffed.as_ref().is_some_and(|s| s.kind == nodecraft_media::MediaKind::Text) && !looks_textual(&file.filename);
+            // The transport holds the cap; one that didn't changes nothing.
+            if response.body.len() > cap && !page {
+                left.add(&file.filename);
+                continue;
+            }
             total = total.saturating_add(response.body.len());
             // Files NodeCraft can't show (latents, model files) are skipped, not fatal; a text or
             // HTML body for a file output is a proxy or error page, not a result.
-            match nodecraft_media::sniff(&response.body) {
+            match sniffed {
                 // An HDR image is recognised (#394) but has no decoder, so it is skipped like a
                 // latent rather than kept as a result the engine then refuses: one EXR saved next to
                 // the PNG must not cost the user the whole paid run.
@@ -399,7 +453,7 @@ impl ComfyProvider {
                 Some(s) if s.kind != nodecraft_media::MediaKind::Text => {
                     outputs.push(Output::Bytes { mime: s.mime.to_owned(), bytes: Arc::from(response.body) });
                 }
-                Some(_) if !looks_textual(&file.filename) => {
+                Some(_) if page => {
                     return Err(ProviderError::new(
                         ErrorKind::Malformed,
                         format!("{} came back as a text page, not a file (check the server's auth)", file.filename),
@@ -409,23 +463,27 @@ impl ComfyProvider {
             }
         }
         if outputs.is_empty() {
+            if let Some(error) = left.error() {
+                return Err(error);
+            }
             let names: Vec<String> = skipped.iter().take(5).cloned().collect();
             return Err(ProviderError::new(ErrorKind::JobFailed, format!("the workflow saved no files NodeCraft can use (skipped: {})", names.join(", "))));
         }
-        Ok(outputs)
+        Ok(Completed { notice: left.notice(), ..Completed::new(outputs) })
     }
 
     /// Picks the prompt id for a submit: an id the server already has queued, running or finished
     /// successfully is reused (no second run); one whose prompt failed moves on to a new attempt.
-    /// The queue is read once (it can be large); history is checked per attempt id.
-    async fn choose_prompt_id(&self, key: &str) -> Result<(String, bool), ProviderError> {
-        let queue = self.queue_state().await?;
+    /// The queue is read once (it can be large); history is checked per attempt id. `paid` as for
+    /// [`Self::queued`].
+    async fn choose_prompt_id(&self, key: &str, paid: bool) -> Result<(String, bool), ProviderError> {
+        let queue = self.queued(paid).await?;
         for attempt in 0..MAX_ATTEMPT_IDS {
             let id = prompt_id_for(&self.salt, key, attempt);
             if queue.contains(&id) {
                 return Ok((id, true));
             }
-            match self.history(&id).await? {
+            match self.history(&id, paid).await? {
                 None => return Ok((id, false)),
                 Some(entry) if entry.completed && entry.error.is_none() && !entry.interrupted => return Ok((id, true)),
                 Some(_) => {}
@@ -433,7 +491,130 @@ impl ComfyProvider {
         }
         Err(ProviderError::new(ErrorKind::UnsupportedInput, "this job failed on the server too many times"))
     }
+
+    /// Queues `job` once (see the module's notes). `context` says whether pictures are wanted while
+    /// it runs and whether the person was told it costs money, and hears what a failure proves:
+    /// where partner nodes can't be paid for by accident, nothing sent means nothing spent.
+    async fn queue(&self, job: &ProviderJob, context: &crate::SubmitContext) -> Result<Submission, ProviderError> {
+        if matches!(self.partners, partner::PartnerNodes::Off) {
+            context.unknown();
+        } else {
+            context.arm();
+        }
+        let charged = context.charge_accepted();
+        if charged {
+            // Said before anything can fail: an earlier run of this job may have sent it.
+            context.may_bill_again();
+        }
+        // An earlier run may have paid for this job, even if the key was removed or can't be read now.
+        let may_have_paid = charged || self.partners.key().is_some();
+        let data = output_selection::save(Value::Null, job)?;
+        let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key, may_have_paid).await?;
+        if already {
+            // What it holds isn't read again here.
+            let data = if may_have_paid { partner::mark(data) } else { data };
+            return Ok(Submission::Queued(JobHandle { data, ..handle_for(&prompt_id) }));
+        }
+        let mut catalog = self.catalog().await?;
+        let workflow = match self.prepare(job, &catalog, charged).await {
+            Ok(w) => w,
+            // Maybe nodes or models were installed since the catalog was fetched: refetch once.
+            Err((_, true)) => {
+                self.invalidate_catalog();
+                catalog = self.catalog().await?;
+                self.prepare(job, &catalog, charged).await.map_err(|(e, _)| e)?
+            }
+            Err((e, false)) => return Err(e),
+        };
+        // Opened before queueing: the server sends a prompt's progress only to a socket that
+        // is already open.
+        let _submitting = self.live.as_ref().map(progress::Live::submitting);
+        self.connect_progress().await;
+        let mut request = PromptRequest::new(workflow, self.client_id.clone());
+        request.prompt_id = Some(prompt_id.clone());
+        let pictures = context.wants_previews() && self.live.as_ref().is_some_and(progress::Live::pictures);
+        if pictures {
+            // Servers make no previews unless they were started with a method or are asked here.
+            request.extra_data.insert(PREVIEW_METHOD.into(), Value::String("auto".into()));
+        }
+        let (queued_id, data) = if partner::first(&request.workflow, &catalog).is_some() {
+            (self.send_partners(&mut request, &prompt_id, context).await?, partner::mark(data))
+        } else {
+            context.unknown();
+            let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, MAX_PROMPT_REPLY_BYTES, None).await?;
+            (comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?.prompt_id, data)
+        };
+        if let Some(live) = &self.live {
+            live.track(&queued_id, &request.workflow, pictures);
+        }
+        // Older servers ignore a client-chosen id: follow the one they assigned.
+        Ok(Submission::Queued(JobHandle { data, ..handle_for(&queued_id) }))
+    }
+
+    /// Queues a workflow with partner nodes and returns its prompt id. The Comfy key goes along when
+    /// it is turned on for this server, and follows no redirect; without it the server may still pay
+    /// with a key of its own. An answer that doesn't say whether the prompt was queued isn't tried
+    /// again, which could pay twice: the server is asked whether it has the prompt. If it can't be
+    /// reached for that either, the prompt is followed as if it had been queued, so polling finds it
+    /// once the server is back.
+    async fn send_partners(&self, request: &mut PromptRequest, prompt_id: &str, context: &crate::SubmitContext) -> Result<String, ProviderError> {
+        let key = self.partners.key();
+        if let Some(key) = key {
+            request.extra_data.insert(partner::KEY_FIELD.into(), Value::String(key.expose().to_owned()));
+        }
+        let http = self.server.prompt(request).map(|prompt| self.http_request(prompt, MAX_PROMPT_REPLY_BYTES, None)).map_err(comfy_error);
+        request.extra_data.remove(partner::KEY_FIELD);
+        let http = http?;
+        context.may_bill_again();
+        context.paid();
+        let sent = if key.is_some() { self.http.send_no_redirect(http).await } else { self.http.send(http).await };
+        let unclear = match sent {
+            Ok(reply) => {
+                let body = self.partners.scrub_body(reply.body);
+                let answer = comfy::parse_prompt_response(reply.status, &body);
+                if matches!(&answer, Err(ComfyError::Server { status: 400, kind: Some(_), .. })) {
+                    // ComfyUI's own verdict on a workflow it checked and didn't queue.
+                    context.refused();
+                }
+                match answer.map_err(comfy_error) {
+                    Ok(queued) => return Ok(queued.prompt_id),
+                    Err(_) if key.is_some() && (300..400).contains(&reply.status) => {
+                        return Err(ProviderError::new(
+                            ErrorKind::UnsupportedInput,
+                            "the server answered with another address, and your Comfy key isn't sent on to one. Use the address it redirects to",
+                        ));
+                    }
+                    // ComfyUI has this address, so the answer is from something in front of it, and
+                    // says nothing about the prompt.
+                    Err(error) if matches!(reply.status, 404 | 410) => error,
+                    // Turned away, by the server or something in front of it.
+                    Err(error) if (400..500).contains(&reply.status) => return Err(error),
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        match self.locate(prompt_id, true).await {
+            Ok(Known::Pending(_) | Known::Running | Known::Finished(_)) => Ok(prompt_id.to_owned()),
+            Err(error) if error.is_transient() => Ok(prompt_id.to_owned()),
+            Ok(Known::Unknown) | Err(_) => Err(partner::lost(&unclear)),
+        }
+    }
+
+    /// A finished prompt's failure as the job reports it: never tried again when it may have
+    /// spent credits, and saying how to pay when a partner node had no key.
+    fn failure(&self, error: ProviderError, entry: &HistoryEntry, spent: bool) -> ProviderError {
+        let error = if spent { partner::final_failure(error) } else { error };
+        let catalog = self.catalog.lock().unwrap_or_else(PoisonError::into_inner);
+        let partner = entry.error.is_some()
+            && entry.error_node.as_ref().zip(catalog.as_ref()).is_some_and(|((_, class), (_, list))| list.get(class).is_some_and(|info| info.api_node));
+        if partner && matches!(self.partners, partner::PartnerNodes::Off) { partner::hint(error) } else { error }
+    }
 }
+
+/// The `extra_data` entry naming how a prompt's previews are made: `auto` picks the best one the
+/// server has.
+const PREVIEW_METHOD: &str = "preview_method";
 
 /// File names whose text content is a legitimate output (`.txt`, `.json`, `.srt`, …).
 fn looks_textual(name: &str) -> bool {
@@ -542,51 +723,38 @@ fn finished(entry: &HistoryEntry) -> Result<Vec<FileRef>, ProviderError> {
     Ok(files)
 }
 
-// Deliberately uses Provider's conservative evidence default: submission can query history,
-// fetch catalogs, upload inputs and dispatch a prompt. A local later error proves no absence.
+// Deliberately uses the conservative evidence of Provider's default, except where the Comfy key can
+// go along: submission can query history, fetch catalogs, upload inputs and dispatch a prompt. A
+// local later error proves no absence.
 impl Provider for ComfyProvider {
     fn id(&self) -> &str {
         "comfyui"
     }
 
+    /// None: a long render on the user's own machine is wanted, and stopping it only loses work.
+    /// Cancelling still works, and a server that went away or forgot the prompt ends the job.
+    fn job_deadline_ms(&self, _host_limit_ms: u64) -> Option<u64> {
+        None
+    }
+
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        Box::pin(async move {
-            let data = output_selection::save(Value::Null, job)?;
-            let (prompt_id, already) = self.choose_prompt_id(&job.idempotency_key).await?;
-            if already {
-                return Ok(Submission::Queued(JobHandle { data, ..handle_for(&prompt_id) }));
-            }
-            let mut catalog = self.catalog().await?;
-            let workflow = match self.prepare(job, &catalog).await {
-                Ok(w) => w,
-                // Maybe nodes or models were installed since the catalog was fetched: refetch once.
-                Err((_, true)) => {
-                    self.invalidate_catalog();
-                    catalog = self.catalog().await?;
-                    self.prepare(job, &catalog).await.map_err(|(e, _)| e)?
-                }
-                Err((e, false)) => return Err(e),
-            };
-            // Opened before queueing: the server sends a prompt's progress only to a socket that
-            // is already open.
-            self.connect_progress().await;
-            let mut request = PromptRequest::new(workflow, self.client_id.clone());
-            request.prompt_id = Some(prompt_id.clone());
-            let response = self.send(self.server.prompt(&request).map_err(comfy_error)?, 4 * 1024 * 1024, None).await?;
-            let queued = comfy::parse_prompt_response(response.status, &response.body).map_err(comfy_error)?;
-            if let Some(live) = &self.live {
-                live.track(&queued.prompt_id, &request.workflow);
-            }
-            // Older servers ignore a client-chosen id: follow the one they assigned.
-            Ok(Submission::Queued(JobHandle { data, ..handle_for(&queued.prompt_id) }))
-        })
+        Box::pin(async move { self.queue(job, &crate::SubmitContext::new()).await.map_err(|e| self.partners.scrub(e)) })
+    }
+
+    fn submit_with_delivery<'a>(&'a self, job: &'a ProviderJob, context: &'a crate::SubmitContext) -> BoxFuture<'a, Result<Submission, ProviderError>> {
+        Box::pin(async move { self.queue(job, context).await.map_err(|e| self.partners.scrub(e)) })
+    }
+
+    fn may_bill_again(&self, handle: &JobHandle) -> bool {
+        partner::marked(&handle.data)
     }
 
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
         Box::pin(async move {
             let order = output_selection::read(&handle.data)?;
             let id = &handle.remote_id;
-            let known = self.locate(id).await?;
+            let paid = partner::marked(&handle.data);
+            let known = self.locate(id, paid).await?;
             let live = self.live.as_ref();
             if matches!(known, Known::Pending(_) | Known::Running) && live.is_some_and(progress::Live::wanted) {
                 // The socket was lost: open another (with the same client id the server routes by).
@@ -602,17 +770,21 @@ impl Provider for ComfyProvider {
             match known {
                 Known::Pending(i) => Ok(JobProgress::Queued { position: u32::try_from(i.saturating_add(1)).ok() }),
                 Known::Running => {
-                    let (fraction, message) = now.map_or((None, None), |(fraction, node)| (Some(fraction), node));
-                    Ok(JobProgress::Running { fraction, message, partial: None })
+                    let (fraction, message, partial) = now.map_or((None, None, None), |now| (Some(now.fraction), now.node, now.picture));
+                    Ok(JobProgress::Running { fraction, message, partial })
                 }
                 Known::Finished(mut entry) => {
                     output_selection::arrange(&mut entry.outputs, order.as_deref(), |(id, _)| id.as_str());
                     match finished(&entry) {
-                        Ok(files) => Ok(JobProgress::Done(Completed::new(self.download(&files).await?))),
-                        Err(e) => Ok(JobProgress::Failed(e)),
+                        Ok(files) => {
+                            let done = self.download(&files).await;
+                            Ok(JobProgress::Done(if paid { done.map_err(partner::unfetched)? } else { done? }))
+                        }
+                        Err(e) => Ok(JobProgress::Failed(self.partners.scrub(self.failure(e, &entry, paid)))),
                     }
                 }
                 // Not queued, running or in history: the server restarted (history is in memory).
+                Known::Unknown if paid => Err(partner::gone()),
                 Known::Unknown => Err(ProviderError::new(ErrorKind::NotFound, "the server no longer knows this prompt (was it restarted?)")),
             }
         })
@@ -624,16 +796,19 @@ impl Provider for ComfyProvider {
             if let Some(live) = &self.live {
                 live.forget(&id);
             }
-            if let Known::Pending(_) = self.locate(&id).await? {
+            let paid = partner::marked(&handle.data);
+            if let Known::Pending(_) = self.locate(&id, paid).await? {
                 self.send_ok(self.server.delete_from_queue(std::slice::from_ref(&id)).map_err(comfy_error)?, 64 * 1024).await?;
             }
             // Re-check: it may have started between reading the queue and deleting it. Interrupt
             // by prompt id, so another user's prompt on a shared server is never stopped (servers
             // too old for prompt-scoped interrupts stop whatever runs; see docs/providers.md).
-            if let Known::Running = self.locate(&id).await? {
+            if let Known::Running = self.locate(&id, paid).await? {
                 self.send_ok(self.server.interrupt(Some(&id)).map_err(comfy_error)?, 64 * 1024).await?;
             }
-            // Finished or unknown: nothing left to stop.
+            // Finished or unknown: nothing left to stop. What became of the prompt, a paid one too, is
+            // for the runner to ask, as for every provider: ComfyUI stops only between two steps, so
+            // it may still finish.
             Ok(())
         })
     }
@@ -713,13 +888,13 @@ mod tests {
             *script.lock().unwrap() = answers.iter().map(|a| (*a).to_owned()).collect();
         }
         fn paths(&self) -> Vec<String> {
-            self.seen.lock().unwrap().iter().map(|r| r.url.split("8188").nth(1).unwrap_or_default().to_owned()).collect()
+            self.seen.lock().unwrap().iter().map(|r| r.url.split_once("8188").unwrap_or_default().1.to_owned()).collect()
         }
     }
 
     impl Http for FakeServer {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/object_info" => {
                     let earlier = self.object_info_calls.fetch_add(1, Ordering::SeqCst);
@@ -1061,7 +1236,7 @@ mod tests {
         use progress::tests::{Scripted, text};
         let server = FakeServer::new();
         let messages = Arc::new(Mutex::new(VecDeque::new()));
-        let feeds = Scripted { messages: messages.clone(), opens: Arc::default(), refuse: false };
+        let feeds = Scripted { messages: messages.clone(), opens: Arc::default(), refuse: false, pictures: false };
         let opens = feeds.opens.clone();
         let p = provider(server.clone()).with_progress(Arc::new(feeds));
         let Submission::Queued(handle) = block_on(p.submit(&job())).unwrap() else { panic!("not queued") };
@@ -1089,9 +1264,94 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_shows_pictures_asks_for_them_and_reports_the_newest() {
+        use progress::tests::{Scripted, jpeg, named_picture};
+        /// The `extra_data` of the prompt sent when the host's feeds and the run want pictures.
+        fn sent(feeds_show: bool, run_shows: bool) -> (Value, JobProgress) {
+            let server = FakeServer::new();
+            let messages = Arc::new(Mutex::new(VecDeque::new()));
+            let feeds = Scripted { messages: messages.clone(), opens: Arc::default(), refuse: false, pictures: feeds_show };
+            let p = provider(server.clone()).with_progress(Arc::new(feeds));
+            let context = crate::SubmitContext::new().with_previews(run_shows);
+            let request = job();
+            let Submission::Queued(handle) = block_on(p.submit_with_delivery(&request, &context)).unwrap() else { panic!("not queued") };
+            let id = handle.remote_id.clone();
+            messages.lock().unwrap().extend([
+                progress::tests::text(&format!(r#"{{"type":"execution_start","data":{{"prompt_id":"{id}"}}}}"#)),
+                named_picture(&id, &jpeg(8)),
+                named_picture(&id, &jpeg(16)),
+            ]);
+            FakeServer::set(&server.queue, &[&format!(r#"{{"queue_running":[[0,"{id}"]],"queue_pending":[]}}"#)]);
+            let now = block_on(p.poll(&handle)).unwrap();
+            let seen = server.seen.lock().unwrap();
+            let prompt = seen.iter().find(|r| r.url.ends_with("/prompt")).unwrap();
+            (serde_json::from_slice::<Value>(&prompt.body).unwrap().get("extra_data").cloned().unwrap_or_default(), now)
+        }
+        let (extra, now) = sent(true, true);
+        assert_eq!(extra, serde_json::json!({"preview_method": "auto"}));
+        let JobProgress::Running { partial: Some(Output::Bytes { mime, bytes }), .. } = now else { panic!("no picture: {now:?}") };
+        assert_eq!((mime.as_str(), bytes.to_vec()), ("image/jpeg", jpeg(16)));
+        for (feeds_show, run_shows) in [(false, true), (true, false)] {
+            let (extra, now) = sent(feeds_show, run_shows);
+            assert_eq!(extra, Value::Null, "the server isn't asked for what nobody looks at");
+            assert!(matches!(now, JobProgress::Running { partial: None, .. }), "{now:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_or_dropped_submit_closes_the_progress_socket() {
+        use std::sync::atomic::AtomicBool;
+        /// `/prompt` refuses while `refuse` is set, and never answers while `hang` is.
+        struct Refuses {
+            server: Arc<FakeServer>,
+            refuse: AtomicBool,
+            hang: AtomicBool,
+        }
+        impl Http for Refuses {
+            fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+                if request.url.ends_with("/prompt") {
+                    if self.hang.load(Ordering::SeqCst) {
+                        return Box::pin(futures::future::pending());
+                    }
+                    if self.refuse.load(Ordering::SeqCst) {
+                        let body = br#"{"error":{"type":"x","message":"refused","details":""},"node_errors":{}}"#.to_vec();
+                        return Box::pin(async move { Ok(HttpResponse { status: 400, headers: vec![], body }) });
+                    }
+                }
+                self.server.send(request)
+            }
+        }
+        let http = Arc::new(Refuses { server: FakeServer::new(), refuse: AtomicBool::new(true), hang: AtomicBool::new(false) });
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false, pictures: false };
+        let opens = feeds.opens.clone();
+        let p = ComfyProvider::new("http://gpu-box:8188", None, SALT, http.clone(), Arc::new(|| 0)).unwrap().with_progress(Arc::new(feeds));
+        let live = p.live.as_ref().unwrap();
+        block_on(p.submit(&job())).unwrap_err();
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (1, false), "a refused prompt leaves no socket behind");
+
+        // Cancelled while the server is still thinking about it.
+        http.hang.store(true, Ordering::SeqCst);
+        let request = job();
+        let mut submit = p.submit(&request);
+        assert!(futures::FutureExt::now_or_never(&mut submit).is_none());
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (2, true));
+        // Another prompt refused meanwhile must not close the socket this one waits with.
+        http.hang.store(false, Ordering::SeqCst);
+        let other = ProviderJob { idempotency_key: "other".into(), ..job() };
+        block_on(p.submit(&other)).unwrap_err();
+        assert!(live.is_open(), "a submit in flight keeps it");
+        drop(submit);
+        assert!(!live.is_open());
+
+        http.refuse.store(false, Ordering::SeqCst);
+        block_on(p.submit(&job())).unwrap();
+        assert_eq!((*opens.lock().unwrap(), live.is_open()), (3, true), "a queued prompt keeps it for its progress");
+    }
+
+    #[test]
     fn without_a_socket_runs_still_finish_by_polling() {
         let server = FakeServer::new();
-        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: true };
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: true, pictures: false };
         let opens = feeds.opens.clone();
         let p = provider(server.clone()).with_progress(Arc::new(feeds));
         let Submission::Queued(handle) = block_on(p.submit(&job())).unwrap() else { panic!("not queued") };
@@ -1104,7 +1364,7 @@ mod tests {
     #[test]
     fn a_cancelled_prompt_is_no_longer_tracked() {
         let server = FakeServer::new();
-        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false };
+        let feeds = progress::tests::Scripted { messages: Arc::default(), opens: Arc::default(), refuse: false, pictures: false };
         let p = provider(server.clone()).with_progress(Arc::new(feeds));
         let Submission::Queued(handle) = block_on(p.submit(&job())).unwrap() else { panic!("not queued") };
         assert!(p.live.as_ref().unwrap().wanted());
@@ -1226,9 +1486,6 @@ mod tests {
         *server.view.lock().unwrap() = b"<html>Please sign in</html>".to_vec();
         let png = [FileRef { filename: "x.png".into(), subfolder: String::new(), kind: "output".into() }];
         assert_eq!(block_on(p.download(&png)).unwrap_err().kind, ErrorKind::Malformed);
-        let many: Vec<FileRef> =
-            (0..=MAX_OUTPUT_FILES).map(|i| FileRef { filename: format!("{i}.png"), subfolder: String::new(), kind: "output".into() }).collect();
-        assert!(block_on(p.download(&many)).is_err());
         let seen = server.seen.lock().unwrap();
         let view = seen.iter().find(|r| r.url.contains("/view")).unwrap();
         assert_eq!((view.max_response_bytes, view.timeout_ms), (20, DOWNLOAD_TIMEOUT_MS), "capped by the remaining total");
@@ -1240,7 +1497,7 @@ mod tests {
 
     impl Http for SavesPngAndExr {
         fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
-            let path = request.url.split("8188").nth(1).unwrap_or_default().to_owned();
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
             let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
                 "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
                 "/view" if request.url.contains("filename=out.exr") => EXR_BYTES.to_vec(),
@@ -1264,6 +1521,75 @@ mod tests {
         let JobProgress::Done(Completed { outputs, .. }) = block_on(p.poll(&handle_for("abc"))).unwrap() else { panic!("not done") };
         assert_eq!(outputs.len(), 1, "the EXR must be skipped, not kept: {outputs:?}");
         assert!(matches!(&outputs[0], Output::Bytes { mime, .. } if mime == "image/png"), "{outputs:?}");
+    }
+
+    /// Serves files by name, honouring the cap like the real transport.
+    struct Capped(Vec<(&'static str, Vec<u8>)>);
+
+    impl Http for Capped {
+        fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            let path = request.url.split_once("8188").unwrap_or_default().1.to_owned();
+            let body: Vec<u8> = match path.split('?').next().unwrap_or_default() {
+                "/queue" => EMPTY_QUEUE.as_bytes().to_vec(),
+                "/view" => self.0.iter().find(|(name, _)| path.contains(&format!("filename={name}"))).unwrap().1.clone(),
+                p if p.starts_with("/history/") => {
+                    let files: Vec<Value> = self.0.iter().map(|(name, _)| serde_json::json!({"filename": name, "subfolder": "", "type": "output"})).collect();
+                    history_ok("abc", &serde_json::to_string(&files).unwrap()).into_bytes()
+                }
+                _ => b"{}".to_vec(),
+            };
+            Box::pin(async move {
+                if body.len() > request.max_response_bytes {
+                    return Err(ProviderError::new(ErrorKind::TooLarge, "the reply is larger than the cap"));
+                }
+                Ok(HttpResponse { status: 200, headers: vec![], body })
+            })
+        }
+    }
+
+    #[test]
+    fn a_file_too_large_to_fetch_does_not_cost_the_ones_that_fit() {
+        let poll = |files: Vec<(&'static str, Vec<u8>)>, total: usize| {
+            let p = ComfyProvider::new("http://gpu-box:8188", None, SALT, Arc::new(Capped(files)), Arc::new(|| 0)).unwrap().with_output_limits(100, total);
+            block_on(p.poll(&handle_for("abc")))
+        };
+        let big = |len: usize| [PNG_BYTES, &vec![0; len]].concat();
+        let files = vec![("first.png", PNG_BYTES.to_vec()), ("video.mp4", big(200)), ("last.png", PNG_BYTES.to_vec())];
+        let Ok(JobProgress::Done(done)) = poll(files, 1000) else { panic!("not done") };
+        assert_eq!(done.outputs.len(), 2, "the files on both sides of the large one are kept");
+        let notice = done.notice.unwrap();
+        assert!(notice.contains("video.mp4") && notice.contains("100 bytes") && notice.contains("the ComfyUI server's output folder"), "{notice}");
+
+        // Two files that each fit but not together: the first is kept, nothing says "0 bytes".
+        let Ok(JobProgress::Done(done)) = poll(vec![("a.png", big(80)), ("b.png", big(80))], 100) else { panic!("not done") };
+        assert_eq!(done.outputs.len(), 1);
+        assert!(
+            done.notice.unwrap().contains("1 file was left in the ComfyUI server's output folder. Too large to fetch (one run keeps at most 100 bytes): b.png")
+        );
+
+        let error = poll(vec![("a.png", big(200))], 1000).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::TooLarge);
+        assert!(!error.is_transient() && error.message.contains("a.png") && error.message.contains("left in the ComfyUI server's output folder"), "{error}");
+        let Ok(JobProgress::Done(done)) = poll(vec![("a.png", PNG_BYTES.to_vec())], 1000) else { panic!("not done") };
+        assert_eq!(done.notice, None);
+    }
+
+    #[test]
+    fn more_files_than_are_fetched_do_not_cost_the_first_ones() {
+        let server = FakeServer::new();
+        let p = provider(server.clone());
+        *server.view.lock().unwrap() = PNG_BYTES.to_vec();
+        let many: Vec<FileRef> =
+            (0..MAX_OUTPUT_FILES + 2).map(|i| FileRef { filename: format!("f{i}.png"), subfolder: String::new(), kind: "output".into() }).collect();
+        let done = block_on(p.download(&many)).unwrap();
+        assert_eq!(done.outputs.len(), MAX_OUTPUT_FILES);
+        let views = server.seen.lock().unwrap().iter().filter(|r| r.url.contains("/view")).count();
+        assert_eq!(views, MAX_OUTPUT_FILES, "the rest aren't asked for");
+        assert_eq!(
+            done.notice.unwrap(),
+            "2 files were left in the ComfyUI server's output folder. Too many to fetch (one run takes at most 512 files): f512.png, f513.png"
+        );
+        assert_eq!(block_on(p.download(&many[..MAX_OUTPUT_FILES])).unwrap().notice, None);
     }
 
     /// The same boundary on the way in: an HDR input is refused before `/upload/image`, exactly as

@@ -65,10 +65,8 @@ fn typing_at_lists_text_cards_and_enter_inserts_the_mention() {
     let (mut h, story) = editing();
     type_text(&mut h, "Retell @st");
     let (row, field) = (h.get_by_label("@Story").rect(), prompt_field(&h).rect());
-    // AccessKit exposes TextEdit's complete scrollable content bounds. The picker belongs below
-    // its visible fixed-height viewport, not below text clipped inside that viewport.
-    let t = h.state().theme.tokens();
-    let height = t.body_size * t.text_rows as f32 * h.state().view.zoom;
+    // Under the one line that is written, not under all the room there is for the prompt.
+    let height = crate::type_roles::Role::Body.line_height() * h.state().view.zoom;
     let visible = field.intersect(Rect::from_min_size(field.min, Vec2::new(field.width(), height))).intersect(h.state().viewport);
     assert!(visible.is_positive());
     assert!(
@@ -84,7 +82,7 @@ fn typing_at_lists_text_cards_and_enter_inserts_the_mention() {
         h.run();
     }
     assert!(h.query_by_label("Reads @Story").is_some(), "the hint names what the prompt reads");
-    assert!(h.query_by_label_contains("Retell @Story briefly").is_some(), "the preview shows the title, not the id");
+    assert_eq!(super::tests::named_outside_wiring(&h, "Retell @Story briefly"), 1, "the preview shows the title, not the id");
 }
 
 #[test]
@@ -278,4 +276,18 @@ fn a_selection_reaching_into_a_chip_takes_all_of_it() {
     type_text(&mut h, "Z");
     click_away(&mut h);
     assert_eq!(prompt(&h), "a Z");
+}
+
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_list() {
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS").map(std::path::PathBuf::from) else { return };
+    let (mut h, story) = editing();
+    stage(&mut h, story);
+    let mut h = super::appearance::look_tests::shell(h.into_state(), Vec2::new(1000.0, 700.0), crate::theme::ThemeKind::Dark);
+    prompt_field(&h).focus();
+    h.run_steps(3);
+    type_text(&mut h, "Fog over @");
+    h.run_steps(8);
+    super::appearance::look_tests::save_both(&mut h, &folder, "mention");
 }

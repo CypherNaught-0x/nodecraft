@@ -25,13 +25,21 @@ pub enum StepKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolStep {
-    /// What the call is, in a few words (the command id for a command).
+    /// What the call is, in a few words (for a command, what the menus call it).
     pub label: String,
-    /// The call's arguments as compact JSON, cut to [`crate::MAX_SUMMARY_CHARS`].
+    /// The call's arguments as JSON: whole while the call waits, so a person asked to approve it
+    /// can read all of it; cut to [`crate::MAX_SUMMARY_CHARS`] once it is over.
     pub input: String,
     /// What the call would do, once known.
     pub impact: Option<Impact>,
     pub status: ToolStatus,
+}
+
+impl ToolStatus {
+    /// Whether the call has run, or never will.
+    pub fn is_over(&self) -> bool {
+        !matches!(self, Self::Queued | Self::Planned)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

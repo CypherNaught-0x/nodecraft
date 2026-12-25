@@ -9,12 +9,14 @@ use std::collections::BTreeMap;
 const USD: Currency = Currency::USD;
 
 /// `look` reads, `change` edits (and makes `connect` possible), `host` asks the host, `spend`
-/// runs at `{usd, partial, unpriced}`, `broken` can't be judged.
+/// runs at `{usd, partial, unpriced, again}`, `broken` can't be judged.
 #[derive(Default)]
 struct Fake {
     calls: Vec<(String, Value)>,
     judged: Vec<String>,
     added: bool,
+    /// What `change` would do.
+    effects: Effects,
 }
 
 impl Toolbox for Fake {
@@ -31,18 +33,24 @@ impl Toolbox for Fake {
         self.judged.push(name.into());
         match name {
             "look" | "big" => Ok(Impact::Read),
-            "change" => Ok(Impact::Edit),
-            "host" => Ok(Impact::Host),
+            "change" => Ok(Impact::Edit(self.effects.clone())),
+            "host" => Ok(Impact::Host(Effects::default())),
             "spend" => Ok(Impact::Run(RunImpact {
                 ceiling: BTreeMap::from([(USD, input["usd"].as_u64().unwrap_or(0))]),
                 partial: input["partial"].as_bool().unwrap_or(false),
                 unpriced_jobs: input["unpriced"].as_u64().unwrap_or(0),
+                pays_again: input["again"].as_u64().unwrap_or(0),
+                effects: Effects::default(),
             })),
-            "connect" if self.added => Ok(Impact::Edit),
+            "connect" if self.added => Ok(Impact::Edit(Effects::default())),
             // A run that can only be priced once `change` has run.
-            "late" if self.added => {
-                Ok(Impact::Run(RunImpact { ceiling: BTreeMap::from([(USD, input["usd"].as_u64().unwrap_or(0))]), partial: false, unpriced_jobs: 0 }))
-            }
+            "late" if self.added => Ok(Impact::Run(RunImpact {
+                ceiling: BTreeMap::from([(USD, input["usd"].as_u64().unwrap_or(0))]),
+                partial: false,
+                unpriced_jobs: 0,
+                pays_again: 0,
+                effects: Effects::default(),
+            })),
             "late" => Err(Error::new(ErrorKind::Conflict, "the run changed since its quote; quote again")),
             "connect" => Err(Error::new(ErrorKind::NotFound, "node does not exist")),
             _ => Err(Error::new(ErrorKind::InvalidInput, "no such tool")),
@@ -152,7 +160,7 @@ fn assist_reads_at_once_and_waits_before_a_change() {
         StepKind::Tool(t) if t.status == ToolStatus::Planned => t.impact.clone(),
         _ => None,
     });
-    assert_eq!(planned, Some(Impact::Edit), "the plan says what the step would do");
+    assert_eq!(planned, Some(Impact::Edit(Effects::default())), "the plan says what the step would do");
 
     let (ticket, request) = sent(a.approve(&mut tools));
     assert_eq!(tools.calls.len(), 2);
@@ -161,6 +169,69 @@ fn assist_reads_at_once_and_waits_before_a_change() {
     assert_eq!(a.on_reply(ticket, say("Renamed."), &mut tools), Next::Idle);
     assert_eq!(a.status(), Status::Idle);
     assert_eq!(a.tokens(), (20, 10));
+}
+
+fn effect(text: &str) -> Effects {
+    let mut effects = Effects::default();
+    effects.lines.push(Line { text: text.into(), removes: false });
+    effects
+}
+
+/// The person agreed to what the step said it would do; when it would do something else by the
+/// time it runs, it asks again.
+#[test]
+fn a_step_that_would_do_something_else_than_was_approved_asks_again() {
+    let mut tools = Fake { effects: effect("Renames “Sea” to “Storm”"), ..Fake::default() };
+    let mut a = agent(Mode::Assist);
+    let (ticket, _) = ask(&mut a, &tools, "change it");
+    assert_eq!(a.on_reply(ticket, reply(vec![call("1", "change", json!({}))]), &mut tools), Next::Approval);
+    tools.effects = effect("Renames “Coast” to “Storm”");
+    assert_eq!(a.approve(&mut tools), Next::Approval);
+    assert!(tools.calls.is_empty(), "nothing ran on an approval for something else");
+    let shown = a.timeline().find_map(|s| match &s.kind {
+        StepKind::Tool(t) => t.impact.clone(),
+        _ => None,
+    });
+    assert_eq!(shown, Some(Impact::Edit(tools.effects.clone())), "it now says what it would do");
+    sent(a.approve(&mut tools));
+    assert_eq!(tools.calls.len(), 1);
+}
+
+#[test]
+fn approving_the_next_step_runs_that_one_and_the_rest_asks_for_itself() {
+    let mut tools = Fake::default();
+    let mut a = agent(Mode::Assist);
+    let (ticket, _) = ask(&mut a, &tools, "change it twice");
+    let twice = vec![call("1", "change", json!({"n": 1})), call("2", "change", json!({"n": 2}))];
+    assert_eq!(a.on_reply(ticket, reply(twice), &mut tools), Next::Approval);
+    assert_eq!(a.approve_next(&mut tools), Next::Approval);
+    assert_eq!(tools.calls, [("change".to_owned(), json!({"n": 1}))]);
+    assert_eq!(statuses(&a)[1].1, ToolStatus::Planned);
+    let (_, request) = sent(a.approve_next(&mut tools));
+    assert_eq!(tools.calls.len(), 2);
+    assert_eq!(results(&request).len(), 2, "every call is answered once");
+    assert_eq!(a.approve_next(&mut tools), Next::Stale);
+}
+
+/// All of a waiting step's parameters can be read; once it is over they are kept short.
+#[test]
+fn a_waiting_steps_parameters_are_whole() {
+    let mut tools = Fake::default();
+    let mut a = agent(Mode::Assist);
+    let (ticket, _) = ask(&mut a, &tools, "change it");
+    let long = format!("{}END", "a".repeat(MAX_SUMMARY_CHARS * 2));
+    a.on_reply(ticket, reply(vec![call("1", "change", json!({"text": long}))]), &mut tools);
+    let input = |a: &Agent| {
+        a.timeline()
+            .find_map(|s| match &s.kind {
+                StepKind::Tool(t) => Some(t.input.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(input(&a).contains("END"));
+    a.approve(&mut tools);
+    assert!(input(&a).chars().count() <= MAX_SUMMARY_CHARS + 1);
 }
 
 #[test]
@@ -204,7 +275,7 @@ fn a_step_unknown_when_approved_is_asked_about_when_it_is_known() {
             _ => None,
         })
         .collect();
-    assert_eq!(shown, vec![Some(Impact::Edit), None, None], "nothing is claimed for what can't be known");
+    assert_eq!(shown, vec![Some(Impact::Edit(Effects::default())), None, None], "nothing is claimed for what can't be known");
     assert_eq!(a.approve(&mut tools), Next::Approval, "connect is asked about once it is known");
     assert_eq!(tools.calls.len(), 1);
     assert_eq!(statuses(&a)[1].1, ToolStatus::Planned);
@@ -300,7 +371,7 @@ fn auto_runs_within_the_budget_and_asks_beyond_it() {
 
 #[test]
 fn auto_asks_for_runs_of_unknown_price_or_without_a_budget() {
-    for input in [json!({"usd": 1, "partial": true}), json!({"usd": 0, "unpriced": 1})] {
+    for input in [json!({"usd": 1, "partial": true}), json!({"usd": 0, "unpriced": 1}), json!({"usd": 1, "again": 1})] {
         let mut tools = Fake::default();
         let mut a = agent(Mode::Auto);
         let (ticket, _) = ask(&mut a, &tools, "run");

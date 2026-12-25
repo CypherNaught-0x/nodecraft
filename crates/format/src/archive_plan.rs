@@ -65,20 +65,20 @@ impl ArchivePlan {
             // Storage capability and wire compatibility are independent: keep the native
             // sealed plan even when its exact stored-ZIP bytes fit the frozen reader.
             let candidate = crate::archive::bounded_json(
-                &Manifest { version: crate::archive::VERSION, epoch: snapshot.epoch, project: &snapshot.project },
+                &Manifest { version: crate::archive::wire_of(&snapshot.project, true), epoch: snapshot.epoch, project: &snapshot.project },
                 crate::MAX_MANIFEST_BYTES,
             )?;
             let candidate_layout = layout(candidate.len() as u64, assets.values().copied())?;
             let (version, json, layout) = if small_wire_eligible(&candidate_layout, assets.values().copied())? {
-                (crate::archive::VERSION, candidate, candidate_layout)
+                (crate::archive::wire_of(&snapshot.project, true), candidate, candidate_layout)
             } else {
                 drop(candidate);
                 let json = crate::archive::bounded_json(
-                    &Manifest { version: crate::archive::STREAMING_V4, epoch: snapshot.epoch, project: &snapshot.project },
+                    &Manifest { version: crate::archive::wire_of(&snapshot.project, false), epoch: snapshot.epoch, project: &snapshot.project },
                     crate::MAX_MANIFEST_BYTES,
                 )?;
                 let layout = layout(json.len() as u64, assets.values().copied())?;
-                (crate::archive::STREAMING_V4, json, layout)
+                (crate::archive::wire_of(&snapshot.project, false), json, layout)
             };
             let workspace = snapshot.assets.context().0.workspace.as_ref().ok_or_else(unsupported)?;
             let sealed = workspace.generate_archive(layout.bytes, cancel, metrics, |output| {
@@ -126,6 +126,49 @@ impl ArchivePlan {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = metrics;
+            Err(unsupported())
+        }
+    }
+    /// The byte length [`Self::prepare`] would produce for this snapshot, from the asset
+    /// descriptors and the manifest's encoded length, without reading or writing any asset
+    /// (#367). The manifest is measured with the version the streaming container would have; all are
+    /// single digits today, so the estimate equals the prepared archive's length, and a test
+    /// checks it never falls short of it.
+    pub fn estimate_bytes(project: &nodecraft_graph::Project, assets: &crate::AssetStore, epoch: u64, capability: StorageCapability) -> Result<u64, Error> {
+        if capability == StorageCapability::SmallV1 {
+            let snapshot = Snapshot { project: project.clone(), assets: assets.clone(), epoch };
+            return Ok(crate::encode(&snapshot)?.len() as u64);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            #[derive(serde::Serialize)]
+            struct Manifest<'a> {
+                version: u32,
+                epoch: u64,
+                project: &'a nodecraft_graph::Project,
+            }
+            struct Counted(u64);
+            impl Write for Counted {
+                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                    self.0 = self.0.saturating_add(bytes.len() as u64);
+                    if self.0 > crate::MAX_MANIFEST_BYTES as u64 {
+                        return Err(std::io::Error::other("JSON limit exceeded"));
+                    }
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            let version = crate::archive::wire_of(project, false);
+            let mut counted = Counted(0);
+            serde_json::to_writer(&mut counted, &Manifest { version, epoch, project }).map_err(|_| invalid("project manifest exceeds its size limit"))?;
+            let assets = lengths(assets, &crate::assets::project_hashes(project))?;
+            Ok(layout(counted.0, assets.values().copied())?.bytes)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (project, assets, epoch);
             Err(unsupported())
         }
     }

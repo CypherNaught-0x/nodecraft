@@ -16,11 +16,13 @@ fn role(role: &str, modality: Modality, min: u16, max: u16, inline: bool) -> Gen
 fn model(id: &str, mode: &str, inputs: Vec<GenerationRole>) -> GenerationModel {
     GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: id.into(),
         provider: "tripo".into(),
         remote: id.into(),
         parameters: Contract::from_schema(id, ParamOwner::Model, ParamSchema::default()),
-        modes: vec![GenerationMode { id: ModeId::new(mode).unwrap(), inputs, params: None, audio: None, edit: None, document: None }],
+        modes: vec![GenerationMode { id: ModeId::new(mode).unwrap(), inputs, params: None, audio: None, edit: None, document: None, reads: None }],
     }
 }
 fn kind() -> GenerationKind {
@@ -101,6 +103,8 @@ fn the_image_card_plans_an_image_only_mode_too() {
     // An upscaler (fal's ESRGAN) has no prompt role: the image card plans it with just its image.
     let upscale = GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         modes: vec![GenerationMode {
             id: ModeId::new("upscale").unwrap(),
             inputs: vec![role("image", Modality::Image, 1, 1, false)],
@@ -108,6 +112,7 @@ fn the_image_card_plans_an_image_only_mode_too() {
             audio: None,
             edit: None,
             document: None,
+            reads: None,
         }],
         ..model("esrgan", "upscale", vec![])
     };
@@ -139,4 +144,21 @@ fn mesh928_model_changes_keep_the_saved_view_in_the_node_owned_contract() {
     assert!(contract.owned_groups.iter().all(|group| group.schema.params.iter().all(|p| !NAMES.contains(&p.name.as_str()))));
     let resolved = kind.validate_instance(&changed, false).unwrap();
     assert!(resolved.identity_values().all(|(name, _)| !NAMES.contains(&name.as_str())));
+}
+
+#[test]
+fn a_models_catalog_version_follows_its_definition() {
+    let entry = |kind: &GenerationKind, id: &str| kind.entry(id).unwrap();
+    // The same definition has the same version in every build of the kind.
+    let first = entry(&kind(), "image");
+    assert_eq!(first, entry(&kind(), "image"));
+    assert_eq!((first.model.as_str(), first.version.len()), ("image", 32));
+    assert_ne!(first.version, entry(&kind(), "views").version);
+    // A role that changed behind the same id is another version.
+    let changed = GenerationKind::mesh(vec![model("image", "image-to-mesh", vec![role("image", Modality::Image, 1, 4, false)])], [22; 32]).unwrap();
+    assert_ne!(first.version, entry(&changed, "image").version);
+    assert_eq!(kind().entry("missing"), None);
+    // A node names the entry of the model it selects.
+    let node = kind().instantiate_instance(ID, Default::default(), &[("model".into(), Value::Text("image".into()))].into()).unwrap();
+    assert_eq!(kind().catalog_entry(&node), Some(first));
 }

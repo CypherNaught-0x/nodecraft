@@ -70,8 +70,27 @@ pub(super) fn kinds() -> Registry {
     };
     kinds.register(Box::new(Split(split.clone()))).unwrap();
     let upper = NodeDescriptor { id: "test.upper".into(), label: "Upper".into(), outputs: vec![Port { name: "out".into(), port_type: TEXT }], ..split };
-    kinds.register(Box::new(Upper(upper))).unwrap();
+    kinds.register(Box::new(Upper(upper.clone()))).unwrap();
+    kinds.register(Box::new(Fixed(NodeDescriptor { id: "test.fixed".into(), label: "Fixed".into(), ..upper }))).unwrap();
     kinds
+}
+
+/// Text in, text out: it says it always plans one job, and plans one per character.
+struct Fixed(NodeDescriptor);
+impl NodeKind for Fixed {
+    fn descriptor(&self) -> &NodeDescriptor {
+        &self.0
+    }
+    fn mode(&self, _: &[PortType]) -> Option<ModeId> {
+        ModeId::new("fixed").ok()
+    }
+    fn fixed_jobs(&self, _: &Node) -> Option<usize> {
+        Some(1)
+    }
+    fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
+        let text = ctx.inputs.first().map(|i| text_of(&i.value)).unwrap_or_default();
+        Ok(text.chars().map(|c| JobSpec::Source { node: ctx.node.id, output: "out".into(), value: Value::Text(c.to_string()) }).collect())
+    }
 }
 
 /// Text in, text out: upper case.
@@ -181,6 +200,24 @@ fn a_chain_runs_deferred_steps_on_upstream_outputs_and_leaves_nothing_stale() {
 }
 
 #[test]
+fn a_step_never_runs_another_number_of_jobs_than_its_price_was_given_for() {
+    let kinds = kinds();
+    let ran = |text: &str| {
+        let p = project(&[(1, "source.text", text), (2, "test.upper", ""), (3, "test.fixed", "")], &[(1, "out", 2, 0), (2, "out", 3, 0)]);
+        let plan = plan_of(&p, &[2, 3]);
+        let step = plan.steps.iter().find(|step| step.node == id(3)).unwrap();
+        assert_eq!((step.jobs.is_none(), step.jobs_each), (true, Some(1)), "counted before its input is known");
+        let (mut run, first) = Run::start(&plan, C, p.canvases().get(&C).unwrap(), &kinds, opts(RUN, 1, RunLimits::default())).unwrap();
+        drive(&mut run, &kinds, first, &BTreeSet::new())
+    };
+    let (finished, failed, _) = ran("a");
+    assert_eq!((output(&finished, 3).as_str(), failed.len()), ("A", 0));
+    let (finished, failed, jobs) = ran("ab");
+    assert_eq!((finished.len(), failed.len(), jobs.len()), (1, 1, 1), "nothing of it was sent");
+    assert!(failed[0].reason.contains("another number of jobs"), "{}", failed[0].reason);
+}
+
+#[test]
 fn fan_in_keeps_noodle_order_and_list_outputs_are_spliced() {
     // 1 "ab" → split 2 → (list) join 4; 3 "c" → join 4 after it.
     let p = project(
@@ -244,6 +281,18 @@ fn keys_and_generation_ids_are_deterministic_per_run() {
     assert_ne!(start([1; 16]).1, generation);
     assert_eq!(key, format!("nodecraft:{}:7", "ab".repeat(16)));
     assert!(key.len() < 64 && key.is_ascii());
+
+    // A charge's key leads back to the result its run made, and to no other card's or run's.
+    for form in [key.clone(), format!("{key}:retry2"), format!("{key}#3")] {
+        assert_eq!(job_behind(&form, id(2), generation), Some((RUN, 7)), "{form}");
+    }
+    assert_eq!(job_behind(&key, id(2), result_id(&RUN, id(2), 3)), Some((RUN, 7)), "a variation's too");
+    assert_eq!((job_behind(&key, id(1), generation), job_behind(&key, id(2), start([1; 16]).1)), (None, None));
+    for hostile in
+        ["", "nodecraft:", "nodecraft:ab:1", "other:key", &format!("nodecraft:{}:x", "ab".repeat(16)), &format!("nodecraft:{}:1", "\u{e9}".repeat(16))]
+    {
+        assert_eq!(job_behind(hostile, id(2), generation), None, "{hostile}");
+    }
 }
 
 #[test]
@@ -530,11 +579,14 @@ fn inputs_are_dropped_before_the_parameters_so_a_drawn_seed_survives() {
         provider: "mock".into(),
         instance: None,
         model: "remote".into(),
+        catalog: None,
         params: [("seed".into(), Value::Unsigned(Unsigned(42)))].into(),
         inputs: vec![nodecraft_graph::JobInput { role: "prompt".into(), value: Value::Text(format!("{n}{}", "x".repeat(1_000_000))) }],
         item: None,
         billable_units: None,
         execution_ms: None,
+        cut_short: false,
+        drawn: None,
     };
     let large = Generation { settings: (0..9).map(job).collect(), ..Generation::new(GenerationId::from_bytes([1; 16]), vec![Value::Text("made".into())]) };
     let kept = super::recordable(large.clone()).unwrap();
@@ -560,19 +612,45 @@ fn a_result_that_fits_beside_the_active_one_only_without_its_settings_is_recorde
         provider: "mock".into(),
         instance: None,
         model: "remote".into(),
+        catalog: None,
         params: [("prompt".into(), text(n))].into(),
         inputs: Vec::new(),
         item: None,
         billable_units: None,
         execution_ms: None,
+        cut_short: false,
+        drawn: None,
     };
-    let result = Generation { settings: (0..3).map(job).collect(), ..Generation::new(GenerationId::from_bytes([2; 16]), vec![text(9)]) };
+    let job_keys = Some(vec![format!("nodecraft:{}:1", "07".repeat(16))]);
+    let result = Generation { settings: (0..3).map(job).collect(), job_keys, ..Generation::new(GenerationId::from_bytes([2; 16]), vec![text(9)]) };
     let changes = record_changes(C, &node, result.clone()).unwrap();
     let recorded = changes.iter().find_map(|c| if let Change::AddGeneration { generation, .. } = c { Some(generation) } else { None }).unwrap();
-    assert!(recorded.settings.is_empty() && recorded.outputs == result.outputs, "the paid result is kept, its settings dropped");
+    assert!(recorded.settings.is_empty() && recorded.job_keys.is_none() && recorded.outputs == result.outputs, "the paid result is kept, its settings dropped");
     // A result that doesn't fit even without them still fails.
     let outputs = (0..4).map(text).collect();
     assert!(record_changes(C, &node, Generation { outputs, ..result }).is_err());
+}
+
+#[test]
+fn a_partial_result_too_large_with_its_lost_jobs_seeds_is_recorded_with_their_keys_alone() {
+    let seeds: ParamValues = (0..MAX_SENT_SEEDS).map(|n| (format!("{n:0>256}"), Value::Unsigned(Unsigned(7)))).collect();
+    let missing = (1..200).map(|item| {
+        let keys = vec![SentKey { job: 0, key: format!("nodecraft:{item}"), seeds: seeds.clone() }];
+        MissingItem { keys, ..MissingItem::new(item, Missing::Failed) }
+    });
+    let item = |n: u8| nodecraft_graph::ItemKey { batch: id(9), item: nodecraft_types::ItemId::from_bytes([n; 16]) };
+    let made = Value::List(std::iter::once(Value::Text("paid for".into())).chain((1..200).map(|_| Value::List(Vec::new()))).collect());
+    let large = Generation {
+        items: (0..200).map(|n| vec![item(n)]).collect(),
+        incomplete: Some(Incomplete { missing: missing.collect() }),
+        ..Generation::new(GenerationId::from_bytes([1; 16]), vec![made])
+    };
+    assert!(large.validate().is_err(), "too large as it is");
+    let kept = super::recordable(large.clone()).unwrap();
+    assert_eq!(kept.outputs, large.outputs, "the paid item is kept");
+    let keys: Vec<_> = kept.incomplete.iter().flat_map(|incomplete| &incomplete.missing).flat_map(|item| &item.keys).collect();
+    assert_eq!(keys.len(), 199);
+    assert!(keys.iter().all(|sent| sent.seeds.is_empty() && sent.key.starts_with("nodecraft:")));
 }
 
 /// List in, list out: one job per item (so an empty list plans no jobs).
@@ -725,7 +803,7 @@ fn failed_materialization_siblings_cannot_copy_past_the_shared_budget() {
                 _ => panic!(),
             }
         }
-        let limits = RunLimits { list_items: if late == "bytes" { 3 } else { 2 }, step_bytes: cap, run_bytes: cap };
+        let limits = RunLimits { list_items: if late == "bytes" { 3 } else { 2 }, step_bytes: cap, run_bytes: cap, ..RunLimits::default() };
         let (mut run, first) = Run::start(&plan, C, p.canvases().get(&C).unwrap(), &kinds, opts(RUN, 1, limits)).unwrap();
         let (finished, failed, jobs) = drive(&mut run, &kinds, first, &BTreeSet::new());
         assert_eq!(finished.iter().map(|s| s.node).collect::<Vec<_>>(), vec![id(2), id(6)], "{late}");
@@ -755,10 +833,10 @@ fn materialization_exact_and_one_over_limits_admit_only_copied_values() {
     let plan = plan_of(&p, &[2, 3]);
     let cap = 2 * value_bytes(&Value::Text("a".into()));
     for limits in [
-        RunLimits { list_items: 2, step_bytes: cap, run_bytes: cap },
-        RunLimits { list_items: 1, step_bytes: cap, run_bytes: cap },
-        RunLimits { list_items: 2, step_bytes: cap - 1, run_bytes: cap },
-        RunLimits { list_items: 2, step_bytes: cap, run_bytes: cap - 1 },
+        RunLimits { list_items: 2, step_bytes: cap, run_bytes: cap, ..RunLimits::default() },
+        RunLimits { list_items: 1, step_bytes: cap, run_bytes: cap, ..RunLimits::default() },
+        RunLimits { list_items: 2, step_bytes: cap - 1, run_bytes: cap, ..RunLimits::default() },
+        RunLimits { list_items: 2, step_bytes: cap, run_bytes: cap - 1, ..RunLimits::default() },
     ] {
         let (mut run, first) = Run::start(&plan, C, p.canvases().get(&C).unwrap(), &kinds, opts(RUN, 1, limits)).unwrap();
         let (finished, failed, _) = drive(&mut run, &kinds, first, &BTreeSet::new());
@@ -804,7 +882,7 @@ fn copies_stay_charged_when_kind_planning_fails_and_remaining_budget_is_usable()
     // The independent sibling needs just one value of the remaining allowance.
     plan.steps.iter_mut().find(|s| s.node == id(4)).unwrap().inputs[0].from = vec![InputSource::Value(Value::Text("z".into()))];
     let each = value_bytes(&Value::Text("a".into()));
-    let limits = RunLimits { list_items: 2, step_bytes: 2 * each, run_bytes: 3 * each };
+    let limits = RunLimits { list_items: 2, step_bytes: 2 * each, run_bytes: 3 * each, ..RunLimits::default() };
     let (mut run, first) = Run::start(&plan, C, canvas, &kinds, opts(RUN, 1, limits)).unwrap();
     let (finished, failed, jobs) = drive(&mut run, &kinds, first, &BTreeSet::new());
     assert_eq!(finished.iter().map(|r| r.node).collect::<Vec<_>>(), vec![id(2), id(4)]);
@@ -844,7 +922,7 @@ fn runtime_size_preflight_matches_all_values_and_has_depth_bounded_scratch() {
         let mut plan = plan_of(&p, &[2, 3]);
         plan.steps.iter_mut().find(|s| s.node == id(3)).unwrap().inputs[0].from = vec![InputSource::Value(value.clone())];
         for budget in [required, required - 1] {
-            let limits = RunLimits { list_items: 1, step_bytes: budget, run_bytes: budget };
+            let limits = RunLimits { list_items: 1, step_bytes: budget, run_bytes: budget, ..RunLimits::default() };
             let (mut run, first) = Run::start(&plan, C, p.canvases().get(&C).unwrap(), &kinds, opts(RUN, 1, limits)).unwrap();
             let (finished, failed, _) = drive(&mut run, &kinds, first, &BTreeSet::new());
             assert_eq!(failed.is_empty(), budget == required);
@@ -945,6 +1023,29 @@ pub(super) fn admitted_calls(p: &Project, kinds: &Registry, nodes: &[u16]) -> (R
     let catalog = crate::admission::tests::free_catalog("m", "mock", "m");
     let (admitted, _) = crate::admission::admit_default_fixture(plan, C, canvas.clone(), kinds, &catalog, Default::default()).unwrap();
     Run::start_admitted(admitted, kinds, opts(RUN, 1, RunLimits::default())).unwrap()
+}
+
+/// Work that may wait for the project's storage has its own lane, wherever it holds its file.
+#[test]
+fn actions_given_media_have_a_lane_of_their_own() {
+    let file = Value::Media(nodecraft_types::AssetRef {
+        hash: nodecraft_types::Blake3::from_bytes([1; 32]),
+        mime: "font/ttf".parse().unwrap(),
+        meta: Default::default(),
+    });
+    let text = || Value::Text("a".into());
+    let action = |held: Value, input: Value| JobSpec::Action {
+        node: id(1),
+        output: "out".into(),
+        action: "a".into(),
+        params: [("p".into(), held)].into(),
+        inputs: vec![input],
+    };
+    let nested = |value: Value| Value::List(vec![Value::List(vec![text(), value])]);
+    assert_eq!(local_lane(&action(text(), file.clone())), LOCAL_MEDIA_LANE);
+    assert_eq!(local_lane(&action(nested(file.clone()), text())), LOCAL_MEDIA_LANE);
+    assert_eq!(local_lane(&action(nested(text()), text())), LOCAL_LANE);
+    assert_eq!(local_lane(&JobSpec::Source { node: id(1), output: "out".into(), value: file }), LOCAL_LANE, "it is only passed on");
 }
 
 #[test]
@@ -1065,11 +1166,14 @@ fn settings_too_large_to_keep_are_dropped_but_a_result_too_large_still_fails() {
         provider: "mock".into(),
         instance: None,
         model: "remote".into(),
+        catalog: None,
         params: [("prompt".into(), Value::Text(format!("{n}{}", "x".repeat(1_000_000))))].into(),
         inputs: Vec::new(),
         item: None,
         billable_units: None,
         execution_ms: None,
+        cut_short: false,
+        drawn: None,
     };
     let small = Generation { settings: vec![job(0)], ..Generation::new(GenerationId::from_bytes([1; 16]), vec![Value::Text("made".into())]) };
     assert_eq!(super::recordable(small.clone()).unwrap(), small);
@@ -1092,6 +1196,47 @@ impl ActionExecutor for Threads {
     fn long_running(&self, action: &str) -> bool {
         action != "quick"
     }
+}
+
+/// Says how it is doing, then fails.
+struct Talker;
+impl ActionExecutor for Talker {
+    fn execute(&self, _: &str, _: &nodecraft_types::ParamValues, _: &[Value]) -> Result<Value, String> {
+        Err("it needs someone watching".into())
+    }
+    fn execute_watched(&self, action: &str, _: &nodecraft_types::ParamValues, _: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        assert!(!(watch.cancelled)());
+        (watch.report)(Report::Progress { fraction: Some(0.5), message: "Half way".into() });
+        (watch.report)(Report::Detail(format!("{action} said why")));
+        Err("it failed".into())
+    }
+    fn long_running(&self, action: &str) -> bool {
+        action == "slow"
+    }
+}
+
+#[test]
+fn what_an_action_says_while_it_works_reaches_the_host_with_its_job() {
+    use crate::driver::JobRunner;
+    let heard: Arc<Mutex<Vec<(JobId, Report)>>> = Arc::default();
+    let sink = Arc::clone(&heard);
+    let listening = SourceRunner::default().with_actions(Arc::new(Talker)).with_reports(Arc::new(move |job, report| sink.lock().unwrap().push((job, report))));
+    // Without anyone listening it runs just the same.
+    for runner in [listening, SourceRunner::default().with_actions(Arc::new(Talker))] {
+        for (job, action) in [(JobId(1), "slow"), (JobId(2), "quick")] {
+            let node = NodeId::from_bytes([1; 16]);
+            runner.register(job, JobSpec::Action { node, action: action.into(), params: Default::default(), inputs: vec![], output: "out".into() });
+            let start = scheduler::Start { job, lane: scheduler::Lane("local".into()), attempt: 1, idempotency_key: String::new() };
+            let outcome = futures::executor::block_on(runner.run(start, crate::driver::CancelToken::default()));
+            assert_eq!(outcome, Outcome::Failed { error: "it failed".into(), transient: false });
+        }
+    }
+    let half = Report::Progress { fraction: Some(0.5), message: "Half way".into() };
+    let expected: Vec<_> = [(JobId(1), "slow"), (JobId(2), "quick")]
+        .into_iter()
+        .flat_map(|(job, action)| [(job, half.clone()), (job, Report::Detail(format!("{action} said why")))])
+        .collect();
+    assert_eq!(*heard.lock().unwrap(), expected);
 }
 
 #[test]

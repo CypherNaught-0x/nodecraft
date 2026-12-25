@@ -116,6 +116,34 @@ fn canvas_frame_times() {
     }
 }
 
+/// What a frame costs while jobs run: 500 cards, none, several or all of those in sight at work, with the
+/// light moving along the wires into them and with less motion. A running job is followed 20 times a
+/// second whether anything moves or not, so the difference is what the light costs.
+#[test]
+#[ignore = "release-mode frame-time benchmark; run with --release -- --ignored --nocapture"]
+fn running_cards_frame_times() {
+    use crate::card::states::{Kind, Mark, Status};
+    let mark = Mark { kind: Kind::Running(Some(0.4)), word: "40 %".into(), said: "40 %".into(), about: "".into(), act: None };
+    let says = Status { marks: vec![mark], ..Default::default() };
+    for zoom in [0.55, 1.0] {
+        let mut h = graph(500, 2.0);
+        settle(&mut h, zoom);
+        let seen: Vec<NodeId> = h.state().painted.keys().copied().collect();
+        // Interleaved, so that a busy machine slows all of them alike.
+        for round in 1..=2 {
+            for (what, running) in [("none", 0), ("8", 8), ("all", seen.len())] {
+                for motion in ["full", "less"] {
+                    h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
+                    h.state_mut().card_states.posed = seen.iter().take(running).map(|id| (*id, says.clone())).collect();
+                    settle(&mut h, zoom);
+                    let stats = frames(&mut h, 300, |_, _| {});
+                    eprintln!("500 nodes at {zoom}, {} in sight, {what:>4} running, {motion} motion, round {round}: {stats}", seen.len());
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_graph_built_like_a_user_would_undoes_to_empty() {
     let mut h = super::tests::harness();
@@ -159,3 +187,6 @@ mod regression152;
 // The app's live recompute, and so its look counter, is native-only.
 #[cfg(not(target_arch = "wasm32"))]
 mod param556;
+// A Batch Generate sheet's table and grid at 1,000 rows (#163); its fixture is native-only.
+#[cfg(not(target_arch = "wasm32"))]
+mod sheet163;

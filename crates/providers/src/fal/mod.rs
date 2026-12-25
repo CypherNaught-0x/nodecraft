@@ -77,6 +77,9 @@ pub const MINIMAX_SPEECH: &str = "fal-ai/minimax/speech-2.8-hd";
 pub const MINIMAX_MUSIC: &str = "minimax/music-3";
 /// Current Pika2.5 image-to-video through fal (#29).
 pub const PIKA_I2V: &str = "fal-ai/pika/v2.5/image-to-video";
+/// Current Pika 2.5 keyframes (Pikaframes) through fal (#1061): 2 to 5 frames, a transition
+/// between each pair.
+pub const PIKA_FRAMES: &str = "fal-ai/pika/v2.5/pikaframes";
 /// HeyGen supplied-audio Photo Avatar4 and video lip sync through fal (#43).
 pub const HEYGEN_AVATAR: &str = "fal-ai/heygen/avatar4/image-to-video";
 pub const HEYGEN_SPEED: &str = "fal-ai/heygen/v3/lipsync/speed";
@@ -112,12 +115,8 @@ fn invalid(s: &'static str) -> ProviderError {
 fn malformed(s: &'static str) -> ProviderError {
     ProviderError::new(ErrorKind::Malformed, s)
 }
-fn transport(e: ProviderError) -> ProviderError {
-    ProviderError {
-        kind: e.kind,
-        message: "fal transport failed; prior processing or billing may be uncertain".into(),
-        retry_after_ms: e.retry_after_ms.filter(|n| *n <= 3_600_000),
-    }
+fn transport(error: ProviderError) -> ProviderError {
+    crate::reason::lost(error, "fal", "prior processing or billing may be uncertain")
 }
 fn response_bounds(r: &HttpResponse, cap: usize) -> Result<(), ProviderError> {
     if r.body.len() > cap {
@@ -152,13 +151,8 @@ fn status(r: &HttpResponse, cap: usize) -> Result<(), ProviderError> {
         return Ok(());
     }
     let kind = crate::ProviderError::from_status(r.status, b"").kind;
-    let mut error = ProviderError::new(kind, "fal request failed; processing or billing may remain uncertain");
-    error.retry_after_ms = r
-        .header("retry-after")
-        .filter(|value| value.len() <= 16)
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .and_then(|seconds| seconds.checked_mul(1000))
-        .filter(|millis| *millis <= 3_600_000);
+    let mut error = ProviderError::new(kind, format!("the fal request failed (HTTP {}); it may have been billed", r.status));
+    error.retry_after_ms = crate::common::retry_after(r);
     Err(error)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +186,7 @@ enum Model {
     Ideogram,
     Topaz,
     Pika,
+    PikaFrames,
     HeygenAvatar,
     HeygenSpeed,
     HeygenPrecision,
@@ -242,6 +237,7 @@ impl Model {
             IDEOGRAM => Ok(Self::Ideogram),
             TOPAZ_IMAGE => Ok(Self::Topaz),
             PIKA_I2V => Ok(Self::Pika),
+            PIKA_FRAMES => Ok(Self::PikaFrames),
             HEYGEN_AVATAR => Ok(Self::HeygenAvatar),
             HEYGEN_SPEED => Ok(Self::HeygenSpeed),
             HEYGEN_PRECISION => Ok(Self::HeygenPrecision),
@@ -289,6 +285,7 @@ impl Model {
             Self::Ideogram => IDEOGRAM,
             Self::Topaz => TOPAZ_IMAGE,
             Self::Pika => PIKA_I2V,
+            Self::PikaFrames => PIKA_FRAMES,
             Self::HeygenAvatar => HEYGEN_AVATAR,
             Self::HeygenSpeed => HEYGEN_SPEED,
             Self::HeygenPrecision => HEYGEN_PRECISION,
@@ -314,6 +311,7 @@ impl Model {
                 | Self::MiniMaxText
                 | Self::MiniMaxFrames
                 | Self::Pika
+                | Self::PikaFrames
                 | Self::Wan3Text
                 | Self::Wan3Frames
                 | Self::GrokText
@@ -326,6 +324,10 @@ impl Model {
                 | Self::LtxText
                 | Self::LtxFrames
         )
+    }
+    /// Pika's models, which share its delivery bucket and result policy.
+    fn pika(self) -> bool {
+        matches!(self, Self::Pika | Self::PikaFrames)
     }
     fn heygen(self) -> bool {
         matches!(self, Self::HeygenAvatar | Self::HeygenSpeed | Self::HeygenPrecision)
@@ -365,7 +367,7 @@ impl Model {
             Self::Photon => LUMA_PHOTON,
             Self::Ideogram => "fal-ai/ideogram",
             Self::Topaz => "topaz/upscale",
-            Self::Pika => "fal-ai/pika",
+            Self::Pika | Self::PikaFrames => "fal-ai/pika",
             Self::HeygenAvatar | Self::HeygenSpeed | Self::HeygenPrecision => "fal-ai/heygen",
             Self::Image => "fal-ai/flux",
             Self::Video | Self::Frames | Self::Speech => "fal-ai/wan",
@@ -538,6 +540,22 @@ impl Fal {
     fn auth(&self, r: HttpRequest) -> HttpRequest {
         r.secret_header("Authorization", format!("Key {}", self.key.expose()))
     }
+    /// [`status`] with fal's own reason, when its error body gives one. `create` is whether the
+    /// reply answers the paid request.
+    fn check(&self, r: &HttpResponse, create: bool) -> Result<(), ProviderError> {
+        let Err(mut error) = status(r, self.limits.response_bytes) else { return Ok(()) };
+        if r.is_success() || r.body.len() > self.limits.response_bytes {
+            return Err(error);
+        }
+        if let Some(reason) = response::reason(r, &self.key) {
+            error.kind = reason.kind.unwrap_or(error.kind);
+            error.message = crate::reason::because(&format!("fal refused the request (HTTP {})", r.status), &reason.text);
+        }
+        if !(create && response::refused_create(r)) && !error.message.ends_with("billed") {
+            error.message.push_str("; it may have been billed");
+        }
+        Err(error)
+    }
     async fn cancel_route(&self, url: &str) -> Result<CancelDisposition, ProviderError> {
         let r = self
             .http
@@ -578,10 +596,15 @@ impl Fal {
         // All local preparation is complete. The transport constructor itself may have
         // effects, so uncertainty must precede invocation, not merely future polling.
         if let Some(context) = context {
-            context.unknown();
+            context.paid();
         }
         let r = self.http.send_no_redirect(request).await.map_err(transport)?;
-        status(&r, self.limits.response_bytes)?;
+        if response::refused_create(&r)
+            && let Some(context) = context
+        {
+            context.refused();
+        }
+        self.check(&r, true)?;
         // A second bounded receipt pass can recover cleanup authority after a LOWER application
         // metadata cap fails. It still validates complete JSON and the same hard representation cap.
         let receipt = json::parse(&r.body, Limits { metadata_bytes: Limits::HARD.metadata_bytes, ..self.limits }).and_then(|o| {
@@ -610,6 +633,10 @@ impl Fal {
         match (receipt, admitted) {
             (Ok(i), Ok(urls)) => Ok(Submission::Queued(record.handle(&i, &urls, trigger))),
             (Ok(i), Err(mut e)) => {
+                // fal took the request, and the cleanup below is another one this scope sends.
+                if let Some(context) = context {
+                    context.unknown();
+                }
                 let cancel = format!("{ORIGIN}/{}/requests/{i}/cancel", record.model.root());
                 let outcome = match self.cancel_route(&cancel).await {
                     Ok(disposition) => disposition.label(),
@@ -617,7 +644,7 @@ impl Fal {
                         ErrorKind::Auth => "failed_auth",
                         ErrorKind::RateLimited | ErrorKind::Busy => "failed_busy",
                         ErrorKind::Network | ErrorKind::Timeout => "failed_transport",
-                        ErrorKind::Malformed => "failed_response_validation",
+                        ErrorKind::Malformed | ErrorKind::TooLarge => "failed_response_validation",
                         _ => "failed_remote",
                     },
                 };
@@ -634,7 +661,7 @@ impl Fal {
             .send_no_redirect(self.auth(HttpRequest::get(urls.status.as_ref()).max_response_bytes(self.limits.response_bytes)))
             .await
             .map_err(transport)?;
-        status(&r, self.limits.response_bytes)?;
+        self.check(&r, false)?;
         let o = json::parse(&r.body, self.limits)?;
         if o.optional_text("request_id")?.is_some_and(|s| s != h.remote_id) {
             return Err(malformed("fal status identity mismatch"));
@@ -651,14 +678,15 @@ impl Fal {
                 let error = o.optional_text("error")?;
                 let kind = o.optional_text("error_type")?;
                 if error.as_ref().is_some_and(|s| !s.is_empty()) || kind.as_ref().is_some_and(|s| !s.is_empty()) {
-                    return Ok(JobProgress::Failed(ProviderError::new(
-                        ErrorKind::JobFailed,
-                        "fal reported terminal generation failure; prior billing remains uncertain",
-                    )));
+                    return Ok(JobProgress::Failed(response::failed(error.as_deref().unwrap_or_default(), kind.as_deref().unwrap_or_default(), &self.key)));
                 }
                 drop(o);
                 drop(r);
-                self.download(record, &urls.result, trigger).await.map(JobProgress::Done)
+                match self.download(record, &urls.result, trigger).await {
+                    // The content filter's verdict is the job's end, not a poll worth repeating.
+                    Err(error) if error.kind == ErrorKind::BlockedContent => Ok(JobProgress::Failed(error)),
+                    result => result.map(JobProgress::Done),
+                }
             }
             _ => Err(malformed("fal unknown queue status")),
         }
@@ -667,7 +695,7 @@ impl Fal {
         // Derive from the admitted handle too, so resuming a paid Ray task has the same cap.
         let limits = self.limits.for_model(record.model);
         let r = self.http.send_no_redirect(self.auth(HttpRequest::get(url).max_response_bytes(self.limits.response_bytes))).await.map_err(transport)?;
-        status(&r, self.limits.response_bytes)?;
+        self.check(&r, false)?;
         let files = response::outputs(&r.body, record, limits, &self.key)?;
         let billable_units = response::billable_units(&r);
         drop(r);
@@ -699,10 +727,13 @@ impl Fal {
             if reply.body.len() > cap {
                 return Err(malformed("fal output exceeds remaining byte capacity"));
             }
-            status(&reply, limits.output_bytes).map_err(|mut error| {
-                error.message = "fal output download failed; the accepted request may have been billed".into();
-                error
-            })?;
+            // Always retryable: the request is billed and its result can be read again with fresh
+            // links, so one failed fetch never gives it up.
+            if !reply.is_success() {
+                response_bounds(&reply, limits.output_bytes)?;
+                return Err(crate::common::undelivered(&reply, format!("the fal result download failed (HTTP {}); the request was billed", reply.status)));
+            }
+            status(&reply, limits.output_bytes)?;
             if reply.body.is_empty() || f.size.is_some_and(|n| usize::try_from(n).ok() != Some(reply.body.len())) {
                 return Err(malformed("fal output size disagrees with body"));
             }
@@ -757,8 +788,8 @@ impl Fal {
                     return Err(malformed("HeyGen declared geometry disagrees with actual video"));
                 }
             }
-            if record.model == Model::Pika && (f.width.is_some() || f.height.is_some()) {
-                let info = media::pika::probe(&reply.body, limits)?;
+            if record.model.pika() && (f.width.is_some() || f.height.is_some()) {
+                let info = media::pika::probe(&reply.body, limits, record.model)?;
                 if f.width.is_some_and(|n| n != u64::from(info.0)) || f.height.is_some_and(|n| n != u64::from(info.1)) {
                     return Err(malformed("Pika declared geometry disagrees with actual video"));
                 }

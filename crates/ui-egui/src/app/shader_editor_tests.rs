@@ -49,6 +49,11 @@ fn scene() -> (Harness<'static, NodeCraftApp>, Runs) {
 
 /// [`scene`], with a shader library in `shaders` when given.
 fn scene_with(shaders: Option<&nodecraft_engine::library::MemoryLibrary>) -> (Harness<'static, NodeCraftApp>, Runs) {
+    scene_sized(shaders, Vec2::new(1200.0, 850.0))
+}
+
+/// [`scene_with`] in a window of `size`.
+fn scene_sized(shaders: Option<&nodecraft_engine::library::MemoryLibrary>, size: Vec2) -> (Harness<'static, NodeCraftApp>, Runs) {
     let snapshot = GenerationCatalog::new(RunCatalog::new(nodecraft_catalog::Catalog::from_toml(WRITER).unwrap()).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([92; 16]), "Shader editor").unwrap();
@@ -72,7 +77,7 @@ fn scene_with(shaders: Option<&nodecraft_engine::library::MemoryLibrary>) -> (Ha
         nodecraft_engine::shader_library::install(&mut session, Box::new(store.clone())).unwrap();
     }
     let app = NodeCraftApp::from_session(session, C).unwrap();
-    let mut h = Harness::builder().with_size(Vec2::new(1200.0, 850.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run();
     (h, runs)
 }
@@ -106,6 +111,8 @@ fn open((mut h, runs): (Harness<'static, NodeCraftApp>, Runs)) -> (Harness<'stat
 }
 
 fn press(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_steps(12);
     let pos = h.get_by_role_and_label(Role::Button, label).rect().center();
     // Fixed steps: a hovered button's tooltip comes and goes while the pointer is down.
     h.hover_at(pos);
@@ -116,9 +123,12 @@ fn press(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     h.run_steps(3);
 }
 
-/// Focuses a text field the way a person does, by clicking it, and types at its caret.
+/// Focuses a text field and types at its caret. The shader's source is taller than the room it
+/// scrolls in, so its middle may be out of sight and can't be clicked.
 fn type_into(h: &mut Harness<'static, NodeCraftApp>, label: &str, text: &str) {
-    h.get_by_label(label).click();
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(12);
+    h.get_by_label(label).focus();
     h.run();
     h.get_by_label(label).type_text(text);
     h.run();
@@ -369,4 +379,289 @@ fn a_damaged_library_is_reported_not_hidden() {
     let (h, _) = open(scene_with(Some(&store)));
     assert!(h.query_by_label_contains("The shader library can't be used").is_some());
     assert!(h.query_by_label("Save to library").is_none());
+}
+
+/// #959: the shader editor opens inside the panel area with no crossing controls, in a narrow and
+/// a wide window, each opened at that size.
+#[test]
+fn the_shader_editor_lays_out_without_overlaps_at_both_sizes() {
+    for size in [Vec2::new(1000.0, 700.0), Vec2::new(1600.0, 900.0)] {
+        let (mut h, _runs) = open(scene_sized(None, size));
+        h.run_steps(12);
+        crate::app::panel_check::check_open_panels(&h, &format!("Custom shader at {size:?}"));
+    }
+}
+
+fn draft(h: &Harness<'static, NodeCraftApp>) -> String {
+    h.state().shader_editor.as_ref().unwrap().draft.source.clone()
+}
+
+/// Clicks the custom shader window's own close button.
+fn close(h: &mut Harness<'static, NodeCraftApp>) {
+    h.get_by_role_and_label(Role::Button, "Close window").click();
+    h.run();
+    assert!(h.state().shader_editor.is_none(), "the editor closed");
+}
+
+/// Source that doesn't compile can't be applied, so closing the window used to be the end of it.
+#[test]
+fn an_unapplied_draft_survives_closing_the_editor_until_it_is_reverted() {
+    let (mut h, _) = opened();
+    let before = card_shader(&h);
+    type_into(&mut h, "WGSL source", "oops");
+    let typed = draft(&h);
+    close(&mut h);
+    let (mut h, _) = open((h, Runs::default()));
+    assert_eq!(draft(&h), typed);
+    assert!(h.query_by_label("Not applied yet").is_some());
+    assert!(apply_disabled(&h), "it is checked again");
+    assert_eq!(card_shader(&h), before);
+
+    press(&mut h, "Revert");
+    close(&mut h);
+    let (h, _) = open((h, Runs::default()));
+    assert_eq!(draft(&h), before.source, "Revert is what discards it");
+}
+
+#[test]
+fn an_unapplied_draft_survives_another_canvas_and_another_cards_editor() {
+    let (mut h, _) = opened();
+    let other = NodeId::from_bytes([97; 16]);
+    let sheet = CanvasId::from_bytes([98; 16]);
+    let session = &mut h.state_mut().session;
+    session.dispatch("node.create", &json!({"canvas": C, "id": other, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 300, "y": 500}})).unwrap();
+    session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Other"})).unwrap();
+    h.run();
+    type_into(&mut h, "WGSL source", "oops");
+    let typed = draft(&h);
+    h.state_mut().open_shader_editor(other);
+    h.run();
+    assert!(!draft(&h).contains("oops"), "the other card's own shader");
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+    // Opening a sheet and coming back.
+    h.state_mut().open_canvas(sheet);
+    h.run();
+    h.state_mut().open_canvas(C);
+    h.run();
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+    // A deleted card's draft is back with the card.
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": SHADER})).unwrap();
+    h.run();
+    assert!(h.state().shader_editor.is_none());
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+}
+
+/// The answer takes a while and the editor stays usable: what is typed meanwhile isn't the model's
+/// to replace.
+#[test]
+fn an_answer_doesnt_replace_what_was_typed_while_waiting_for_it() {
+    for use_it in [false, true] {
+        let (mut h, _) = opened();
+        let before = card_shader(&h);
+        let card = asked(&mut h, "Make it sepia");
+        type_into(&mut h, "WGSL source", "// mine\n");
+        let typed = draft(&h);
+        record(&mut h, card, 99, SEPIA);
+        assert_eq!(draft(&h), typed);
+        assert_eq!(card_shader(&h), before, "nor is it stored on the card");
+        assert!(h.query_by_label_contains("Your changes are kept").is_some());
+        if use_it {
+            press(&mut h, "Use the answer");
+            assert_eq!(card_shader(&h).params.first().map(|param| param.name.clone()).as_deref(), Some("tone"));
+            assert_eq!(draft(&h), card_shader(&h).source);
+        } else {
+            press(&mut h, "Keep mine");
+            assert_eq!((draft(&h), card_shader(&h)), (typed, before));
+        }
+        assert!(h.query_by_label_contains("Your changes are kept").is_none());
+    }
+}
+
+#[test]
+fn using_an_answer_from_the_menu_keeps_unapplied_changes_too() {
+    let (mut h, _) = opened();
+    let card = asked(&mut h, "Make it sepia");
+    record(&mut h, card, 100, SEPIA);
+    type_into(&mut h, "WGSL source", "// mine\n");
+    let typed = draft(&h);
+    h.state_mut().use_shader_answer(card, SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+    press(&mut h, "Use the answer");
+    assert_eq!(draft(&h), card_shader(&h).source);
+}
+
+/// Opening the editor on a card that isn't there took the kept draft with it.
+#[test]
+fn a_draft_outlives_opening_its_editor_while_its_card_is_deleted() {
+    let (mut h, _) = opened();
+    let card = asked(&mut h, "Make it sepia");
+    record(&mut h, card, 101, SEPIA);
+    // The answer was used, as nothing had changed; what is typed now is on top of it.
+    type_into(&mut h, "WGSL source", "// mine\n");
+    let typed = draft(&h);
+    h.state_mut().session.dispatch("node.remove", &json!({"canvas": C, "id": SHADER})).unwrap();
+    h.run();
+    assert!(h.state().shader_editor.is_none());
+
+    // The text card's Use as shader, and a warning's Show shader left from before.
+    h.state_mut().use_shader_answer(card, SHADER);
+    assert!(h.state().shader_editor.is_none());
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("no longer on this canvas")), "{:?}", h.state().notice);
+    let ctx = h.ctx.clone();
+    h.state_mut().notice_action(&ctx, super::notices::Target::Shader(C, SHADER));
+    assert!(h.state().notice.as_deref().is_some_and(|notice| notice.contains("no longer in the project")), "{:?}", h.state().notice);
+
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.state_mut().open_shader_editor(SHADER);
+    h.run();
+    assert_eq!(draft(&h), typed);
+}
+
+/// A shader that was applied isn't a draft because of what the "Ask a model" field still says: kept
+/// as one, it held back opening a project and hid the card's newer shader.
+#[test]
+fn an_applied_shader_isnt_kept_as_a_draft_with_its_request() {
+    let (mut h, _) = opened();
+    let before = card_shader(&h);
+    let card = asked(&mut h, "Make it sepia");
+    record(&mut h, card, 102, SEPIA);
+    let applied = card_shader(&h);
+    assert_ne!(applied, before);
+    close(&mut h);
+    assert_eq!(h.state().unapplied_shader(), None);
+
+    h.state_mut().session.dispatch("node.shader_set", &json!({"canvas": C, "id": SHADER, "source": TINT})).unwrap();
+    assert_eq!(h.state().unapplied_shader(), None, "nothing was typed");
+    let (mut h, _) = open((h, Runs::default()));
+    assert_eq!(draft(&h), TINT, "the card's shader, not the copy from before");
+    assert_eq!(h.state().shader_editor.as_ref().unwrap().request, "Make it sepia");
+    assert!(h.query_by_label("Not applied yet").is_none());
+
+    // Open and unchanged, it follows the card the same way.
+    h.state_mut().session.dispatch("edit.undo", &json!({})).unwrap();
+    h.run();
+    assert_eq!(draft(&h), applied.source);
+    assert_eq!(h.state().unapplied_shader(), None);
+    type_into(&mut h, "WGSL source", "// mine\n");
+    let typed = draft(&h);
+    assert_eq!(h.state().unapplied_shader(), Some((C, SHADER)));
+    h.state_mut().session.dispatch("node.shader_set", &json!({"canvas": C, "id": SHADER, "source": TINT})).unwrap();
+    h.run();
+    assert_eq!(draft(&h), typed, "a changed draft doesn't follow");
+}
+
+/// Closing the window while a model writes changes nothing: its answer is still used on its own if
+/// the editor is open by then, and otherwise offered without claiming anything was changed.
+#[test]
+fn an_unchanged_editor_still_takes_the_answer_it_asked_for_after_being_closed() {
+    for reopen_first in [true, false] {
+        let (mut h, _) = opened();
+        let before = card_shader(&h);
+        let card = asked(&mut h, "Make it sepia");
+        close(&mut h);
+        if !reopen_first {
+            record(&mut h, card, 103, SEPIA);
+            assert_eq!(card_shader(&h), before);
+        }
+        let (mut h, _) = open((h, Runs::default()));
+        if reopen_first {
+            record(&mut h, card, 103, SEPIA);
+        } else {
+            assert_eq!(card_shader(&h), before, "opening the editor changes nothing");
+            assert!(h.query_by_label_contains("Your changes are kept").is_none(), "nothing was changed");
+            press(&mut h, "Use the answer");
+        }
+        assert_eq!(card_shader(&h).params.first().map(|param| param.name.clone()).as_deref(), Some("tone"));
+        assert_eq!(draft(&h), card_shader(&h).source);
+        assert!(h.query_by_label("Use the answer").is_none());
+    }
+}
+
+/// Nothing in the editor moves by itself, also with a message, a table and an answer to wait for.
+#[test]
+fn an_untouched_shader_editor_asks_for_no_frame() {
+    let (mut h, _) = opened();
+    type_into(&mut h, "WGSL source", "oops");
+    h.ctx.memory_mut(|memory| memory.stop_text_input());
+    for motion in ["full", "less"] {
+        h.state_mut().session.dispatch("view.motion.set", &json!({"motion": motion})).unwrap();
+        h.hover_at(Pos2::new(1.0, 1.0));
+        super::appearance::tests::assert_still(&mut h, motion);
+    }
+}
+
+/// In windows down to the smallest there is, every field and button has a name and can be reached, and a
+/// parameter keeps all its fields.
+#[test]
+fn the_shader_editor_keeps_its_fields_in_a_small_window() {
+    for size in [Vec2::new(1440.0, 900.0), Vec2::new(640.0, 400.0), Vec2::new(320.0, 200.0)] {
+        let (mut h, _runs) = open(scene());
+        let fields = card_shader(&h).params.len();
+        assert!(fields > 0);
+        h.set_size(size);
+        h.run_steps(12);
+        assert_eq!(crate::a11y_check::unnamed_controls(&h), Vec::<String>::new(), "{size:?}");
+        let window = h.ctx.content_rect();
+        for name in ["Name", "Label", "Min", "Max", "Default", "Remove"] {
+            let shown: Vec<egui::Rect> = h.query_all_by_label(name).map(|node| node.rect()).collect();
+            assert_eq!(shown.len(), fields, "{name} in {size:?}");
+            assert!(shown.iter().all(|rect| rect.left() >= window.left() && rect.right() <= window.right()), "{name} in {size:?}: {shown:?}");
+        }
+        for name in ["Apply", "Revert", "Write with a model", "Add parameter"] {
+            h.get_by_role_and_label(Role::Button, name).scroll_to_me();
+            h.run_steps(12);
+            let rect = h.get_by_role_and_label(Role::Button, name).rect();
+            assert!(window.contains_rect(rect), "{name} in {size:?}: {rect:?}");
+        }
+    }
+}
+
+/// What is wrong stands in sight under the code, also in a low window, and above the buttons.
+#[test]
+fn what_is_wrong_is_in_sight_in_a_low_window() {
+    for size in [Vec2::new(1000.0, 700.0), Vec2::new(640.0, 400.0)] {
+        let (mut h, _runs) = open(scene_sized(None, size));
+        let editor = h.state_mut().shader_editor.as_mut().unwrap();
+        editor.draft.source.push_str("oops");
+        editor.recheck();
+        let message = editor.message().unwrap();
+        h.run_steps(6);
+        let (code, said) = (h.get_by_label("WGSL source").rect(), h.get_by_label(&message).rect());
+        let (apply, window) = (h.get_by_role_and_label(Role::Button, "Apply").rect(), h.ctx.content_rect());
+        let first_line = said.top() + crate::type_roles::Role::Hint.line_height();
+        assert!(window.contains_rect(apply) && code.top() < said.top() && first_line <= apply.top(), "{size:?}: {said:?} above {apply:?}");
+    }
+}
+
+/// Pictures of the editor: `NODECRAFT_SHOTS=/abs/folder … nextest run --run-ignored only -E 'test(pictures_of_the_shader_editor)'`.
+#[test]
+#[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
+fn pictures_of_the_shader_editor() {
+    use super::appearance::look_tests::{save_both, shell};
+    let Some(folder) = std::env::var_os("NODECRAFT_SHOTS") else { return };
+    let folder = std::path::Path::new(&folder);
+    for (at, size) in [("1440", Vec2::new(1440.0, 900.0)), ("640", Vec2::new(640.0, 400.0)), ("320", Vec2::new(320.0, 200.0))] {
+        let library = nodecraft_engine::library::MemoryLibrary::default();
+        let app = scene_with(Some(&library)).0.into_state();
+        let mut h = shell(app, size, crate::theme::ThemeKind::Dark);
+        h.run_steps(4);
+        h.state_mut().open_shader_editor(SHADER);
+        h.run_steps(20);
+        save_both(&mut h, folder, &format!("shader-{at}"));
+        let editor = h.state_mut().shader_editor.as_mut().unwrap();
+        editor.draft.source.push_str("oops");
+        editor.recheck();
+        editor.request = "Warm it up towards the horizon".into();
+        editor.offered = Some(SHADER);
+        h.run_steps(4);
+        save_both(&mut h, folder, &format!("shader-{at}-wrong"));
+    }
 }

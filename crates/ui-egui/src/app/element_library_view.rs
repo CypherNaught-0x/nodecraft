@@ -3,6 +3,9 @@
 //! renames, shares, exports or removes it, and imports one someone sent (#765). The list is read
 //! when the panel opens and after every change.
 use super::*;
+use crate::controls::{self, Look, Size, Tile};
+use crate::icons::Icon;
+use crate::type_roles::Role;
 use nodecraft_engine::element_bundle::BUNDLE_EXTENSION;
 use nodecraft_engine::element_library_cmds::ENTRY_CONFIG;
 use serde::Deserialize;
@@ -23,7 +26,6 @@ pub(super) struct ElementLibraryView {
     renaming: Option<(String, String)>,
     /// The rename field takes the keyboard when next drawn.
     focus_rename: bool,
-    /// The entry whose Remove asks to be confirmed.
     /// The entry asked to be removed, and whether it is a damaged one.
     removing: Option<(String, bool)>,
     /// A bundle to import is being chosen.
@@ -119,6 +121,120 @@ impl ElementLibraryView {
     }
 }
 
+impl ElementLibraryView {
+    /// A saved Element, the field that renames it, or the question whether to remove it.
+    fn row(&self, ui: &mut egui::Ui, t: &Tokens, entry: &Listed, action: &mut Option<Action>) {
+        if let Some((_, draft)) = self.renaming.as_ref().filter(|(name, _)| *name == entry.name) {
+            let mut draft = draft.clone();
+            let label = format!("New name of #{}", sheet_view::line(&entry.name));
+            let field = controls::Field {
+                label: &label,
+                hint: Some("Enter renames it; Escape or clicking away keeps its name"),
+                limit: Some(nodecraft_nodes::element::MAX_NAME),
+                id: Some(rename_id()),
+                ..Default::default()
+            };
+            let edit = field.text(ui, t, &mut draft);
+            if self.focus_rename {
+                edit.request_focus();
+            }
+            if edit.lost_focus() {
+                // Enter renames; Escape or a click elsewhere keeps the name.
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                *action = Some(if enter { Action::Rename { name: entry.name.clone(), to: draft } } else { Action::StopRename });
+            } else if edit.changed() {
+                *action = Some(Action::Draft(draft));
+            }
+            return;
+        }
+        controls::entry(ui, t, Tile::Kind(Icon::Elements, t.text_muted), 0.0, |ui| {
+            let images = if entry.images == 1 { "1 image".to_owned() } else { format!("{} images", entry.images) };
+            let sheet = if entry.sheet { " + sheet" } else { "" };
+            let (name, about) = (format!("#{}", sheet_view::line(&entry.name)), format!("{} · {images}{sheet}", entry.category));
+            let both = format!("{name} · {about}");
+            let words = ui.vertical(|ui| {
+                ui.add(egui::Label::new(Role::Name.text(name, t.text)).truncate());
+                ui.add(egui::Label::new(Role::Hint.text(about, t.text_muted)).truncate());
+            });
+            words.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &both));
+            controls::entry_buttons(ui, t, |ui| {
+                if self.asks(&entry.name, false) {
+                    self.answers(ui, t, &entry.name, false, "Projects that placed it keep their copy", action);
+                    return;
+                }
+                let place = controls::button("Place").size(Size::Card).show(ui, t);
+                if place.on_hover_text("Copy it into this project, in the middle of the view").clicked() {
+                    *action = Some(Action::Place(entry.name.clone()));
+                }
+                let mut shared = entry.shared;
+                let share = controls::checkbox(ui, t, "Shared", &mut shared);
+                if share.on_hover_text("Mark it meant for others; Elements are private until you do").changed() {
+                    *action = Some(Action::Share { name: entry.name.clone(), shared });
+                }
+                more_menu(ui, t, &entry.name, action);
+            });
+        });
+    }
+
+    /// An entry this build can't use. One with a name can be taken out here; the rest only in the file.
+    fn damaged_row(&self, ui: &mut egui::Ui, t: &Tokens, damaged: &Damaged, action: &mut Option<Action>) {
+        let name = damaged.name.as_deref().map_or_else(|| format!("entry {}", damaged.index.saturating_add(1)), |name| format!("#{}", sheet_view::line(name)));
+        controls::note(ui, t, &format!("{name}: {}", damaged.reason));
+        let Some(name) = &damaged.name else { return };
+        controls::entry_buttons(ui, t, |ui| {
+            if self.asks(name, true) {
+                self.answers(ui, t, name, true, "Its images go too unless another entry shows them", action);
+            } else if controls::button("Remove")
+                .look(Look::Danger)
+                .size(Size::Card)
+                .show(ui, t)
+                .on_hover_text("Take this entry out of the library file")
+                .clicked()
+            {
+                *action = Some(Action::AskRemove { name: name.clone(), damaged: true });
+            }
+        });
+    }
+
+    /// Whether the person was asked to confirm removing this entry.
+    fn asks(&self, name: &str, damaged: bool) -> bool {
+        self.removing.as_ref().is_some_and(|(asked, broken)| *broken == damaged && asked == name)
+    }
+
+    fn answers(&self, ui: &mut egui::Ui, t: &Tokens, name: &str, damaged: bool, hover: &str, action: &mut Option<Action>) {
+        let remove = controls::button("Yes, remove").look(Look::DangerFinal).size(Size::Card).show(ui, t);
+        if remove.on_hover_text(hover).clicked() {
+            *action = Some(Action::Remove { name: name.to_owned(), damaged });
+        }
+        if controls::button("Keep").size(Size::Card).show(ui, t).clicked() {
+            *action = Some(Action::KeepIt);
+        }
+    }
+}
+
+/// What is done less often with a saved Element.
+fn more_menu(ui: &mut egui::Ui, t: &Tokens, name: &str, action: &mut Option<Action>) {
+    // The glyph alone isn't a name (#1118).
+    let label = format!("More for {}", sheet_view::line(name));
+    let more = controls::icon_button(ui, t, Icon::More, &label, None, Size::Card, false);
+    crate::stock::menu_popup(egui::Popup::menu(&more)).show(|ui| {
+        ui.set_min_width(t.tag_panel_width);
+        ui.set_max_width(t.tag_panel_width);
+        let rename = ui.menu_row(Icon::Text, "Rename", None);
+        if rename.on_hover_text("Elements already on a canvas update from it only if they carry its new name").clicked() {
+            *action = Some(Action::StartRename(name.to_owned()));
+        }
+        let export = ui.menu_row(Icon::Share, "Export…", None);
+        if export.on_hover_text("Save it as a file someone else imports: its settings and images, nothing else").clicked() {
+            *action = Some(Action::Export(name.to_owned()));
+        }
+        let remove = ui.menu_row(Icon::Trash, "Remove", None);
+        if remove.on_hover_text("Take it out of the library; projects that placed it keep their copy").clicked() {
+            *action = Some(Action::AskRemove { name: name.to_owned(), damaged: false });
+        }
+    });
+}
+
 /// The rename field's id, so starting a rename can focus it.
 fn rename_id() -> egui::Id {
     egui::Id::new("nodecraft.element_library.rename")
@@ -127,10 +243,10 @@ fn rename_id() -> egui::Id {
 struct Repaint(egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
@@ -144,12 +260,15 @@ pub(super) fn menu(ui: &mut egui::Ui, view: &ElementLibraryView, node: &Node) ->
     } else {
         ("Save to Elements library", "Keep its settings and images for every project")
     };
-    if ui.button(label).on_hover_text(hint).clicked() {
+    if ui.menu_row(Icon::Save, label, None).on_hover_text(hint).clicked() {
         action = Some(CardAction::Save { id: node.id, replace: kept });
         ui.close();
     }
     if let Some(source) = view.source(node)
-        && ui.button("Update from Elements library").on_hover_text(format!("Take the images, category and guidelines of the library's {source}")).clicked()
+        && ui
+            .menu_row(Icon::Download, "Update from Elements library", None)
+            .on_hover_text(format!("Take the images, category and guidelines of the library's {source}"))
+            .clicked()
     {
         action = Some(CardAction::Update(node.id));
         ui.close();
@@ -189,148 +308,59 @@ impl NodeCraftApp {
         }
         self.element_library_listed();
         let mut action = None;
+        let mut import = false;
         let mut open = self.element_library.open;
-        let frame =
-            egui::Frame::NONE.inner_margin(t.card_padding).fill(t.panel_fill).stroke(egui::Stroke::new(1.0, t.panel_stroke)).corner_radius(t.panel_radius);
-        egui::Window::new("Elements")
-            .id(egui::Id::new("nodecraft.element_library"))
-            .open(&mut open)
-            .constrain_to(self.viewport)
-            .anchor(egui::Align2::RIGHT_TOP, [-t.navigation_margin, self.search_rect().max.y - self.viewport.min.y + t.navigation_gap])
-            .collapsible(false)
-            .resizable(false)
-            .frame(frame)
-            .show(ctx, |ui| {
-                let view = &self.element_library;
-                if let Some(path) = &view.clashing {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("The library already has an Element with that bundle's name.");
-                        if ui.button("Replace it").on_hover_text("Import the bundle over the library's Element of that name").clicked() {
+        let view = &self.element_library;
+        let width = t.side_panel_width.min(crate::floating::body_width(ctx, t));
+        let panel = crate::floating::panel(ctx, "Elements", egui::Id::new("nodecraft.element_library"), crate::floating::Home::RightTop, t);
+        let body = |ui: &mut egui::Ui| {
+            if let Some(path) = &view.clashing {
+                crate::floating::facts(ui, t, |ui| {
+                    crate::feedback::remark(ui, t, crate::feedback::Tone::Warning, "The library already has an Element with that bundle's name.");
+                    controls::entry_buttons(ui, t, |ui| {
+                        let button = |text| controls::button(text).size(Size::Card);
+                        let replace = button("Replace it").look(Look::Danger).show(ui, t);
+                        if replace.on_hover_text("Import the bundle over the library's Element of that name").clicked() {
                             action = Some(Action::ImportReplacing(path.clone()));
                         }
-                        if ui.button("Cancel").on_hover_text("Rename the library's Element first to keep both").clicked() {
+                        if button("Cancel").show(ui, t).on_hover_text("Rename the library's Element first to keep both").clicked() {
                             action = Some(Action::CancelImport);
                         }
                     });
-                    ui.separator();
-                }
-                egui::ScrollArea::vertical().max_height(t.sheet_list_height).show(ui, |ui| match &view.listed {
-                    Some(Err(error)) => {
-                        ui.colored_label(t.danger, error);
-                    }
-                    Some(Ok(listing)) => {
-                        if listing.elements.is_empty() {
-                            ui.label(
-                                egui::RichText::new("The library is empty. Save an Element from its card's menu to use it in other projects.")
-                                    .color(t.text_muted),
-                            );
-                        }
-                        for entry in &listing.elements {
-                            ui.horizontal(|ui| {
-                                if let Some((_, draft)) = view.renaming.as_ref().filter(|(name, _)| *name == entry.name) {
-                                    let mut draft = draft.clone();
-                                    let edit = egui::TextEdit::singleline(&mut draft)
-                                        .id(rename_id())
-                                        .desired_width(t.card_width / 2.0)
-                                        .char_limit(nodecraft_nodes::element::MAX_NAME);
-                                    let edit = ui.add(edit).on_hover_text("Enter renames it; Escape or clicking away keeps its name");
-                                    if view.focus_rename {
-                                        edit.request_focus();
-                                    }
-                                    if edit.lost_focus() {
-                                        // Enter renames; Escape or a click elsewhere keeps the name.
-                                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                        action = Some(if enter { Action::Rename { name: entry.name.clone(), to: draft } } else { Action::StopRename });
-                                    } else if edit.changed() {
-                                        action = Some(Action::Draft(draft));
-                                    }
-                                    return;
-                                }
-                                let images = if entry.images == 1 { "1 image".to_owned() } else { format!("{} images", entry.images) };
-                                let sheet = if entry.sheet { " + sheet" } else { "" };
-                                ui.label(format!("#{} · {} · {images}{sheet}", sheet_view::line(&entry.name), entry.category));
-                                if view.removing.as_ref().is_some_and(|(name, damaged)| !damaged && *name == entry.name) {
-                                    if ui.button("Yes, remove").on_hover_text("Projects that placed it keep their copy").clicked() {
-                                        action = Some(Action::Remove { name: entry.name.clone(), damaged: false });
-                                    }
-                                    if ui.button("Keep").clicked() {
-                                        action = Some(Action::KeepIt);
-                                    }
-                                    return;
-                                }
-                                if ui.button("Place").on_hover_text("Copy it into this project, in the middle of the view").clicked() {
-                                    action = Some(Action::Place(entry.name.clone()));
-                                }
-                                let mut shared = entry.shared;
-                                if ui.checkbox(&mut shared, "Shared").on_hover_text("Mark it meant for others; Elements are private until you do").changed() {
-                                    action = Some(Action::Share { name: entry.name.clone(), shared });
-                                }
-                                ui.menu_button("…", |ui| {
-                                    if ui
-                                        .button("Rename")
-                                        .on_hover_text("Elements already on a canvas update from it only if they carry its new name")
-                                        .clicked()
-                                    {
-                                        action = Some(Action::StartRename(entry.name.clone()));
-                                        ui.close();
-                                    }
-                                    if ui
-                                        .button("Export…")
-                                        .on_hover_text("Save it as a file someone else imports: its settings and images, nothing else")
-                                        .clicked()
-                                    {
-                                        action = Some(Action::Export(entry.name.clone()));
-                                        ui.close();
-                                    }
-                                    if ui.button("Remove").on_hover_text("Take it out of the library; projects that placed it keep their copy").clicked() {
-                                        action = Some(Action::AskRemove { name: entry.name.clone(), damaged: false });
-                                        ui.close();
-                                    }
-                                });
-                            });
-                        }
-                        if !listing.damaged.is_empty() {
-                            ui.separator();
-                            let count = listing.damaged.len();
-                            let file = listing.file.as_deref().map(|file| format!(" in {file}")).unwrap_or_default();
-                            ui.colored_label(
-                                t.danger,
-                                format!(
-                                    "{count} {} can't be used; kept as {}{file}:",
-                                    if count == 1 { "entry" } else { "entries" },
-                                    if count == 1 { "it is" } else { "they are" }
-                                ),
-                            );
-                            for damaged in &listing.damaged {
-                                let name = damaged
-                                    .name
-                                    .as_deref()
-                                    .map_or_else(|| format!("entry {}", damaged.index.saturating_add(1)), |name| format!("#{}", sheet_view::line(name)));
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("{name}: {}", damaged.reason)).color(t.text_muted));
-                                    // One with a name can be taken out here; the rest only in the file.
-                                    let Some(name) = &damaged.name else { return };
-                                    if view.removing.as_ref().is_some_and(|(asked, damaged)| *damaged && asked == name) {
-                                        if ui.button("Yes, remove").on_hover_text("Its images go too unless another entry shows them").clicked() {
-                                            action = Some(Action::Remove { name: name.clone(), damaged: true });
-                                        }
-                                        if ui.button("Keep").clicked() {
-                                            action = Some(Action::KeepIt);
-                                        }
-                                    } else if ui.button("Remove").on_hover_text("Take this entry out of the library file").clicked() {
-                                        action = Some(Action::AskRemove { name: name.clone(), damaged: true });
-                                    }
-                                });
-                            }
-                        }
-                    }
-                    None => {}
                 });
-                ui.separator();
-                if ui.button("Import…").on_hover_text("Add an Element someone sent you (.ncelement)").clicked() {
-                    action = Some(Action::Import);
+            }
+            let listing = match &view.listed {
+                Some(Ok(listing)) => listing,
+                Some(Err(error)) => {
+                    crate::feedback::inline_error(ui, t, error);
+                    return;
                 }
-            });
+                None => return,
+            };
+            if listing.elements.is_empty() {
+                controls::note(ui, t, "The library is empty. Save an Element from its card's menu to use it in other projects.");
+            }
+            for entry in &listing.elements {
+                view.row(ui, t, entry, &mut action);
+            }
+            if listing.damaged.is_empty() {
+                return;
+            }
+            controls::section_head(ui, t, "Can't be used", "");
+            let count = listing.damaged.len();
+            let file = listing.file.as_deref().map(|file| format!(" in {file}")).unwrap_or_default();
+            let (entries, kept) = if count == 1 { ("entry", "it is") } else { ("entries", "they are") };
+            crate::feedback::inline_error(ui, t, &format!("{count} {entries} can't be used; kept as {kept}{file}:"));
+            for damaged in &listing.damaged {
+                view.damaged_row(ui, t, damaged, &mut action);
+            }
+        };
+        panel.open(&mut open).default_width(width).show_with_footer(ctx, body, |ui| {
+            import = controls::button("Import…").show(ui, t).on_hover_text("Add an Element someone sent you (.ncelement)").clicked();
+        });
+        if import {
+            action = Some(Action::Import);
+        }
         self.element_library.open = open;
         self.element_library.focus_rename = false;
         if let Some(action) = action {
@@ -411,7 +441,7 @@ impl NodeCraftApp {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.element_import_pick())) {
             Ok(Some(pick)) => self.element_library.importing = Some(pick),
             Ok(None) => self.notice = Some("Importing an Element works in the desktop app.".into()),
-            Err(_) => self.notice = Some("The file picker failed; nothing was imported.".into()),
+            Err(_) => self.notice = self.notices.error("The file picker failed; nothing was imported."),
         }
     }
 
@@ -445,7 +475,7 @@ impl NodeCraftApp {
             Ok(Poll::Ready(None)) => return,
             Ok(Poll::Ready(Some(path))) => path,
             Err(_) => {
-                self.notice = Some("The file picker failed; nothing was imported.".into());
+                self.notice = self.notices.error("The file picker failed; nothing was imported.");
                 return;
             }
         };
@@ -467,7 +497,7 @@ impl NodeCraftApp {
             }
             CardAction::Update(id) => match ids::node_id(self.session.document(), ("element-update", id, self.session.revision())) {
                 Some(seed) => self.session.dispatch("element.update", &json!({"canvas": self.canvas, "id": id, "seed": seed})).map(|_| ()),
-                None => Err(Error::new(ErrorKind::Conflict, "Couldn't allocate node ids; try again.")),
+                None => Err(Error::new(ErrorKind::Conflict, "Couldn't make IDs for the new cards; try again.")),
             },
         };
         self.element_library_done(result);
@@ -478,21 +508,21 @@ impl NodeCraftApp {
         self.element_library.listed = None;
         match result {
             Ok(()) => self.notice = None,
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
     /// Places the library's `name` in the middle of the view, under a free name when an Element
     /// here has it already, and selects it.
     fn place_element(&mut self, t: &Tokens, name: &str) -> Result<(), Error> {
-        let usable = self.navigation.usable(self.viewport, t);
+        let usable = self.usable_canvas(t);
         let centre = self.view.to_world(self.viewport.min, usable.center());
         if !canvas::valid_rect(usable) || !centre.is_finite() {
             return Err(Error::new(ErrorKind::Conflict, "There is no canvas space to place it in."));
         }
         let document = self.session.document();
         let id = ids::node_id(document, ("element-place", name, self.session.revision()))
-            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't allocate a node id; try again."))?;
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
         let canvas = document.canvases().get(&self.canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "The canvas is gone."))?;
         let taken: BTreeSet<String> = canvas.nodes().values().filter_map(nodecraft_nodes::element::name).map(str::to_ascii_lowercase).collect();
         let free = (1..=1000u32)
@@ -504,7 +534,6 @@ impl NodeCraftApp {
             params["as"] = json!(free);
         }
         self.centered_command("element.place", &mut params, id)?;
-        self.selection.only(id);
         Ok(())
     }
 }

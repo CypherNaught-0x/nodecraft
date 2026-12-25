@@ -2,7 +2,7 @@
 //! videos (and sound) into the video service the Timeline renders on, builds one composition and
 //! renders it to a WebM. The tools are the ones the settings name (`[media]`), never a project's.
 //! Natively only: browsers have no video service.
-use super::{LocalActions, number, word};
+use super::{LocalActions, Step, number, word};
 use nodecraft_nodes::video_edit::{MAX_SECONDS, MAX_STITCHED, REPLACE_AUDIO, SPEED, STITCH, TRIM};
 use nodecraft_types::ParamValues;
 
@@ -115,6 +115,19 @@ pub(super) fn quality(params: &ParamValues) -> Result<nodecraft_media::video::Qu
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// The kind of file the action makes; a job that doesn't say makes a WebM.
+pub(super) fn format(params: &ParamValues) -> Result<nodecraft_media::video::VideoFormat, String> {
+    use nodecraft_media::video::VideoFormat;
+    use nodecraft_nodes::video_edit::{FORMAT, MP4, WEBM};
+    match params.get(FORMAT) {
+        None => Ok(VideoFormat::WebM),
+        Some(nodecraft_types::Value::Text(f)) if f == WEBM => Ok(VideoFormat::WebM),
+        Some(nodecraft_types::Value::Text(f)) if f == MP4 => Ok(VideoFormat::Mp4),
+        Some(_) => Err("the file type is webm or mp4".into()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 /// The output picture for a video `width`×`height` pixels of aspect `sar`, turned `rotation`
 /// degrees, at `rate`: its upright shape, fitted within 4096 a side and rounded to even sides
 /// of at least 16, at its own rate when the renderer takes it and 30 a second otherwise.
@@ -154,7 +167,7 @@ impl LocalActions {
         action: &str,
         params: &ParamValues,
         inputs: &[nodecraft_types::Value],
-        _: &dyn Fn() -> bool,
+        _: &Step<'_>,
     ) -> Result<nodecraft_types::Value, String> {
         edit(action, params, inputs.len())?;
         Err("editing videos needs the desktop app".into())
@@ -163,9 +176,9 @@ impl LocalActions {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::super::timeline::native::{closed, message, service, wait};
+    use super::super::timeline::native::{service, staged};
     use super::super::timeline::seconds;
-    use super::{Edit, LocalActions, edit, frame_for, quality};
+    use super::{Edit, LocalActions, Step, edit, format, frame_for, quality};
     use nodecraft_media::video::{AudioAsset, ColorPolicy, ComposeClip, ComposeSpec, VideoAsset, VideoError, VideoService, layer_room_us};
     use nodecraft_types::{ParamValues, Value};
 
@@ -175,32 +188,24 @@ mod native {
             service: &VideoService,
             value: Option<&Value>,
             unconnected: &str,
-            cancelled: &dyn Fn() -> bool,
+            step: &Step<'_>,
         ) -> Result<VideoAsset, String> {
-            let job = service.import(self.video_bytes(value, false, unconnected)?, ColorPolicy::default()).map_err(|(error, _)| message(closed(error)))?;
-            wait(job, cancelled).map_err(message)
+            staged(service.import(self.video_bytes(value, false, unconnected, step)?, ColorPolicy::default()).map_err(|(error, _)| error), step.watch)
         }
 
-        fn import_sound(&self, service: &VideoService, value: Option<&Value>, cancelled: &dyn Fn() -> bool) -> Result<AudioAsset, String> {
-            let job = service
-                .import_audio(self.video_bytes(value, true, "connect a sound to the audio input first")?)
-                .map_err(|(error, _)| message(closed(error)))?;
-            wait(job, cancelled).map_err(message)
+        fn import_sound(&self, service: &VideoService, value: Option<&Value>, step: &Step<'_>) -> Result<AudioAsset, String> {
+            let bytes = self.video_bytes(value, true, "connect a sound to the audio input first", step)?;
+            staged(service.import_audio(bytes).map_err(|(error, _)| error), step.watch)
         }
 
-        pub(in crate::action_exec) fn video_edit(
-            &self,
-            action: &str,
-            params: &ParamValues,
-            inputs: &[Value],
-            cancelled: &dyn Fn() -> bool,
-        ) -> Result<Value, String> {
+        pub(in crate::action_exec) fn video_edit(&self, action: &str, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
+            let watch = step.watch;
             let edit = edit(action, params, inputs.len())?;
-            let quality = quality(params)?;
+            let (quality, format) = (quality(params)?, format(params)?);
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to edit videos")?;
-            let service = service(tools, cancelled)?;
+            let service = service(tools, watch.cancelled)?;
             let unconnected = if matches!(edit, Edit::Stitch { .. }) { "input 1 isn't a video" } else { "connect a video first" };
-            let first = self.import_video(&service, inputs.first(), unconnected, cancelled)?;
+            let first = self.import_video(&service, inputs.first(), unconnected, step)?;
             let whole =
                 |video: &VideoAsset| ComposeClip::new(video.clone(), 0, video.metadata().duration_us).map_err(|_| "a connected video has no length".to_owned());
             let m = first.metadata();
@@ -225,7 +230,7 @@ mod native {
                 Edit::Stitch { crossfade } => {
                     let mut videos = vec![first.clone()];
                     for (n, value) in inputs.iter().enumerate().skip(1) {
-                        videos.push(self.import_video(&service, Some(value), &format!("input {} isn't a video", n.saturating_add(1)), cancelled)?);
+                        videos.push(self.import_video(&service, Some(value), &format!("input {} isn't a video", n.saturating_add(1)), step)?);
                     }
                     let last = videos.len().saturating_sub(1);
                     for (n, video) in videos.iter().enumerate() {
@@ -235,7 +240,7 @@ mod native {
                     }
                 }
                 Edit::ReplaceAudio { keep_own, volume, offset } => {
-                    let sound = self.import_sound(&service, inputs.get(1), cancelled)?;
+                    let sound = self.import_sound(&service, inputs.get(1), step)?;
                     let length = first.metadata().duration_us;
                     // The sound plays until the video ends, counted in the frames the render shows,
                     // so it never makes the output longer; a shorter one leaves silence after it.
@@ -259,8 +264,9 @@ mod native {
                     VideoError::Limit => "the output would be longer than an hour".to_owned(),
                     _ => short.to_owned(),
                 })?
-                .with_quality(quality);
-            self.render(&service, spec, size, cancelled)
+                .with_quality(quality)
+                .with_format(format);
+            self.render(&service, spec, size, watch)
         }
     }
 }

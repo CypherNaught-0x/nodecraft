@@ -1,0 +1,27 @@
+{
+  "Writer": {
+    "outputs": [
+      {
+        "type": "text",
+        "value": "mock-text: a fox in the snow #1bb4ca46"
+      }
+    ],
+    "requests": [
+      {
+        "inputs": [
+          {
+            "role": "prompt",
+            "text": "a fox in the snow"
+          }
+        ],
+        "key": "nodecraft:60606060606060606060606060606060:1",
+        "model": "mock-text",
+        "params": {
+          "style": ""
+        },
+        "provider": "mock"
+      }
+    ],
+    "stamped": true
+  }
+}

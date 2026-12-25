@@ -2,22 +2,28 @@
 //!
 //! Each held result is one record, written once when it is held and removed when it is placed,
 //! recorded or discarded, so large media are never rewritten (the run journal, by contrast, is
-//! rewritten on every usage change). A record is a magic line, the length of a JSON header, the
-//! header (where the result goes, what recording it needs, its outputs with the length of each
-//! one's bytes) and then those bytes, back to back.
+//! rewritten on every usage change). A record is a magic line, two JSON headers, each after its
+//! length, and the bytes of the outputs, back to back. The first header only says the version, in a
+//! form that every NodeCraft reads; the second says where the result goes, what recording it needs,
+//! and its outputs with the length of each one's bytes.
 //!
 //! All the records together are bounded by [`MAX_HELD_STORE_BYTES`]: a result that would go over
 //! is still held, in memory only, and the queue panel says it won't survive a restart. A record
 //! that can't be read is set aside, never overwritten.
-use nodecraft_exec::run::ResumeRecipe;
+use crate::run_journal::PluginGrant;
+use nodecraft_exec::run::{JobRequest, ResumeRecipe};
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{Completed, Output, Usage};
-use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, Money, NodeId, ProjectId};
+use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, Money, NodeId, ProjectId, ProviderTarget};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// The record format's version.
-pub const HELD_RECORD_VERSION: u32 = 1;
+/// The record format's version. Version 1 has one header, and is still read.
+pub const HELD_RECORD_VERSION: u32 = 2;
+/// What stands before the header since version 2. NodeCraft 0.6.0 takes a header with a field it doesn't
+/// know for damage, and only then looks at the version: this one it can read, so it sees that a newer
+/// NodeCraft wrote the record and leaves it where it is. A later version changes the number alone.
+const FIRST_HEADER: &[u8] = br#"{"version":2,"project":"00000000-0000-0000-0000-000000000000","canvas":"00000000-0000-0000-0000-000000000000","node":"00000000-0000-0000-0000-000000000000","provider":"","model":"","reason":"","routes":[],"outputs":[]}"#;
 /// Most bytes all the saved records may take together; a single record is refused past it too.
 pub const MAX_HELD_STORE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Most outputs a record lists.
@@ -39,6 +45,82 @@ pub struct HeldRecord {
     pub completed: Completed,
     pub routes: Vec<GenerateOutput>,
     pub recipe: Option<ResumeRecipe>,
+    /// For the results of several items of one batch (#1239), in the order of `completed`'s outputs:
+    /// what recording each needs. Empty for any other result.
+    pub items: Vec<HeldItem>,
+    /// Set on one job's result saved while the rest of its step was still running: which step it
+    /// is part of, so the step's results come back together.
+    pub part: Option<HeldPart>,
+    /// The keys the provider got for the jobs it came from, so one that is also followed after a
+    /// restart isn't held twice. Empty in records saved before NodeCraft kept them.
+    pub sent: Vec<String>,
+    /// Its jobs cost nothing. Not known for records saved before NodeCraft noted it, which count
+    /// as paid for.
+    pub free: bool,
+    /// For what a card inside a technique made (#1239): the jobs it came from, in the order of
+    /// `completed`'s outputs, by which a later run of the technique takes it up. Empty for any other
+    /// result, and in records saved before NodeCraft kept them.
+    pub jobs: Vec<HeldJob>,
+}
+
+/// One job of a held result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldJob {
+    /// How many outputs it returned.
+    pub outputs: u32,
+    /// The key its provider got.
+    pub key: String,
+    /// The batch item it was made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billable_units: Option<BillableUnits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_ms: Option<u64>,
+    /// What it asked for. `None` when its result isn't to be used again without being looked at:
+    /// some of it is missing, or it couldn't be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<HeldAsked>,
+}
+
+/// What a job asked for, and whom: one that asks for the same can have its result.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldAsked {
+    pub target: ProviderTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginGrant>,
+    pub request: JobRequest,
+}
+
+/// One batch item of a held result: its recipe, and which of the outputs are its.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldItem {
+    pub recipe: ResumeRecipe,
+    /// How many outputs its job returned.
+    pub outputs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billable_units: Option<BillableUnits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_ms: Option<u64>,
+}
+
+/// The step a saved result is one job's part of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldPart {
+    /// The run's id, in hexadecimal.
+    pub run: String,
+    pub step: NodeId,
+    /// The job's number in its run: a step's results are put back in this order.
+    pub job: u64,
+}
+
+#[derive(Deserialize)]
+struct Versioned {
+    version: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +136,16 @@ struct Header {
     routes: Vec<GenerateOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recipe: Option<ResumeRecipe>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    items: Vec<HeldItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part: Option<HeldPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sent: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    free: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    jobs: Vec<HeldJob>,
     #[serde(default)]
     usage: StoredUsage,
     outputs: Vec<StoredOutput>,
@@ -85,6 +177,13 @@ enum StoredOutput {
 
 fn damaged(why: &str) -> Error {
     Error::new(ErrorKind::InvalidInput, format!("the held result is damaged: {why}"))
+}
+
+/// The header `bytes` begin with, after its length, and what follows it.
+fn header_of(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    let (len, rest) = bytes.split_first_chunk::<4>().ok_or_else(|| damaged("it is cut short"))?;
+    let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| damaged("its header is too large"))?;
+    rest.split_at_checked(len).ok_or_else(|| damaged("it is cut short"))
 }
 
 impl HeldRecord {
@@ -120,6 +219,11 @@ impl HeldRecord {
             reason: self.reason.clone(),
             routes: self.routes.clone(),
             recipe: self.recipe.clone(),
+            items: self.items.clone(),
+            part: self.part.clone(),
+            sent: self.sent.clone(),
+            free: self.free,
+            jobs: self.jobs.clone(),
             usage: StoredUsage {
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
@@ -130,16 +234,19 @@ impl HeldRecord {
             outputs,
         };
         let header = serde_json::to_vec(&header).map_err(|e| Error::new(ErrorKind::Internal, format!("the held result can't be written: {e}")))?;
-        let header_len = u32::try_from(header.len()).map_err(|_| too_big())?;
-        let total = u64::try_from(MAGIC.len() + 4 + header.len()).unwrap_or(u64::MAX).saturating_add(payload);
+        let headers = [FIRST_HEADER, &header];
+        let sizes = headers.iter().fold(MAGIC.len(), |size, header| size.saturating_add(4).saturating_add(header.len()));
+        let total = u64::try_from(sizes).unwrap_or(u64::MAX).saturating_add(payload);
         if total > MAX_HELD_STORE_BYTES {
             return Err(too_big());
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(usize::try_from(total).map_err(|_| too_big())?).map_err(|_| too_big())?;
         bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&header_len.to_le_bytes());
-        bytes.extend_from_slice(&header);
+        for header in headers {
+            bytes.extend_from_slice(&u32::try_from(header.len()).map_err(|_| too_big())?.to_le_bytes());
+            bytes.extend_from_slice(header);
+        }
         for output in &self.completed.outputs {
             if let Output::Bytes { bytes: data, .. } = output {
                 bytes.extend_from_slice(data);
@@ -154,14 +261,16 @@ impl HeldRecord {
             return Err(damaged("it is too large to read"));
         }
         let rest = bytes.strip_prefix(MAGIC.as_slice()).ok_or_else(|| damaged("it isn't a held result"))?;
-        let (len, rest) = rest.split_first_chunk::<4>().ok_or_else(|| damaged("it is cut short"))?;
-        let len = usize::try_from(u32::from_le_bytes(*len)).map_err(|_| damaged("its header is too large"))?;
-        let header = rest.get(..len).ok_or_else(|| damaged("it is cut short"))?;
-        let mut payload = rest.get(len..).ok_or_else(|| damaged("it is cut short"))?;
-        let header: Header = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
-        if header.version != HELD_RECORD_VERSION {
-            return Err(Error::new(ErrorKind::Unsupported, format!("the held result has version {}, which this NodeCraft can't read", header.version)));
+        let (mut header, mut payload) = header_of(rest)?;
+        // Read on its own first: a newer version's header may have fields this one doesn't know,
+        // and its record is to be left alone, not taken for a damaged one.
+        let Versioned { version } = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
+        match version {
+            1 => {}
+            HELD_RECORD_VERSION => (header, payload) = header_of(payload)?,
+            _ => return Err(Error::new(ErrorKind::Unsupported, format!("the held result has version {version}, which this NodeCraft can't read"))),
         }
+        let header: Header = serde_json::from_slice(header).map_err(|e| damaged(&e.to_string()))?;
         if header.outputs.len() > MAX_OUTPUTS {
             return Err(damaged("it lists too many outputs"));
         }
@@ -195,9 +304,14 @@ impl HeldRecord {
             provider: header.provider,
             model: header.model,
             reason: header.reason,
-            completed: Completed { outputs, usage },
+            completed: Completed { outputs, usage, notice: None, cut_short: None },
             routes: header.routes,
             recipe: header.recipe,
+            items: header.items,
+            part: header.part,
+            sent: header.sent,
+            free: header.free,
+            jobs: header.jobs,
         })
     }
 }
@@ -225,6 +339,10 @@ pub trait HeldStore: Send + Sync {
     /// Moves record `id`, which couldn't be read, out of the way, so it is neither listed again
     /// nor replaced.
     fn set_aside(&self, id: u64) -> Result<(), Error>;
+    /// Most bytes all its records may take together; past [`MAX_HELD_STORE_BYTES`] it counts as that.
+    fn capacity(&self) -> u64 {
+        MAX_HELD_STORE_BYTES
+    }
 }
 
 /// A record in memory, and whether it was set aside.
@@ -408,16 +526,48 @@ mod tests {
                     Output::Bytes { mime: "image/png".into(), bytes: Arc::from(&[9u8; 5][..]) },
                 ],
                 usage,
+                notice: None,
+                cut_short: None,
             },
             routes: Vec::new(),
             recipe: None,
+            items: Vec::new(),
+            part: Some(HeldPart { run: "ab".repeat(16), step: NodeId::from_bytes([3; 16]), job: 4 }),
+            sent: vec!["nodecraft:run:4".into()],
+            free: false,
+            jobs: Vec::new(),
         }
     }
 
     #[test]
     fn a_record_round_trips() {
         let record = record();
-        assert_eq!(HeldRecord::from_bytes(&record.to_bytes().unwrap()).unwrap(), record);
+        let bytes = record.to_bytes().unwrap();
+        assert_eq!(HeldRecord::from_bytes(&bytes).unwrap(), record);
+        let free = HeldRecord { free: true, ..record };
+        assert_eq!(HeldRecord::from_bytes(&free.to_bytes().unwrap()).unwrap(), free);
+        assert!(!String::from_utf8_lossy(&bytes).contains("\"items\""));
+        let recipe = ResumeRecipe {
+            node: NodeId::from_bytes([3; 16]),
+            generation: nodecraft_types::GenerationId::from_bytes([4; 16]),
+            input_hash: None,
+            settings: None,
+            ports: vec![nodecraft_exec::run::RecipePort { name: "text".into(), many: false, from: Some("out".into()) }],
+            later: Vec::new(),
+            item: Some(nodecraft_exec::run::RecipeItem { index: 2, items: nodecraft_types::Blake3::from_bytes([5; 32]) }),
+            technique: Some(false),
+            others: None,
+            variations: None,
+        };
+        let batch = HeldRecord { items: vec![HeldItem { recipe, outputs: 5, billable_units: None, execution_ms: Some(9) }], ..free };
+        assert_eq!(HeldRecord::from_bytes(&batch.to_bytes().unwrap()).unwrap(), batch);
+        assert!(!String::from_utf8_lossy(&bytes).contains("\"jobs\""));
+        let request =
+            JobRequest { digest: nodecraft_types::Blake3::from_bytes([6; 32]), drawn: [("seed".into(), nodecraft_types::Value::Text("7".into()))].into() };
+        let asked = Some(HeldAsked { target: ProviderTarget::default_instance("mock").unwrap(), plugin: None, request });
+        let jobs = vec![HeldJob { outputs: 5, key: "nodecraft:run:4".into(), item: Some(1), billable_units: None, execution_ms: Some(9), asked }];
+        let of_technique = HeldRecord { jobs, ..batch };
+        assert_eq!(HeldRecord::from_bytes(&of_technique.to_bytes().unwrap()).unwrap(), of_technique);
     }
 
     #[test]
@@ -439,12 +589,50 @@ mod tests {
         huge.extend_from_slice(&u32::try_from(header.len()).unwrap().to_le_bytes());
         huge.extend_from_slice(header);
         assert!(HeldRecord::from_bytes(&huge).is_err());
-        let newer = String::from_utf8(header.to_vec()).unwrap().replace(r#""version":1"#, r#""version":2"#).replace("18446744073709551615", "0");
-        let mut newer_bytes = MAGIC.to_vec();
-        newer_bytes.extend_from_slice(&u32::try_from(newer.len()).unwrap().to_le_bytes());
-        newer_bytes.extend_from_slice(newer.as_bytes());
-        assert_eq!(HeldRecord::from_bytes(&newer_bytes).unwrap_err().kind, ErrorKind::Unsupported);
+        let read = |header: &str| {
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend_from_slice(&u32::try_from(header.len()).unwrap().to_le_bytes());
+            bytes.extend_from_slice(header.as_bytes());
+            HeldRecord::from_bytes(&bytes)
+        };
+        let earlier = String::from_utf8(header.to_vec()).unwrap().replace("18446744073709551615", "0");
+        let record = read(&earlier).unwrap();
+        assert!(record.part.is_none() && record.sent.is_empty(), "a record saved before these were kept");
+        // A newer version is told from damage, whatever fields it has.
+        let newer = earlier.replace(r#""version":1"#, r#""version":3,"added":true"#);
+        assert_eq!(read(&newer).unwrap_err().kind, ErrorKind::Unsupported);
+        assert_eq!(read(&earlier.replace(r#""version":1"#, r#""version":1,"added":true"#)).unwrap_err().kind, ErrorKind::InvalidInput);
         assert!(HeldRecord::from_bytes(b"not a record at all").is_err());
+    }
+
+    /// NodeCraft 0.6.0 reads the whole header before its version, and sets a record aside whose header
+    /// has a field it doesn't know. One it takes for a newer version's it leaves where it is.
+    #[test]
+    fn the_release_before_this_leaves_records_where_they_are() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Header060 {
+            version: u32,
+            project: ProjectId,
+            canvas: CanvasId,
+            node: NodeId,
+            provider: String,
+            model: String,
+            reason: String,
+            routes: Vec<GenerateOutput>,
+            #[serde(default)]
+            recipe: Option<serde::de::IgnoredAny>,
+            #[serde(default)]
+            usage: Option<serde::de::IgnoredAny>,
+            outputs: Vec<StoredOutput>,
+        }
+        let bytes = record().to_bytes().unwrap();
+        let rest = bytes.strip_prefix(MAGIC.as_slice()).unwrap();
+        let (len, rest) = rest.split_first_chunk::<4>().unwrap();
+        let header = &rest[..usize::try_from(u32::from_le_bytes(*len)).unwrap()];
+        let read = serde_json::from_slice::<Header060>(header).unwrap();
+        assert!(read.version > 1, "it reads the header, and that the record isn't one of its own");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

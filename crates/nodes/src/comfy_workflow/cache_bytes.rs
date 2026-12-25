@@ -46,7 +46,8 @@ pub(super) fn retained(text: &str, mapping: &Mapping, descriptor: &NodeDescripto
         bytes.saturating_add(input.node.capacity()).saturating_add(input.input.capacity()).saturating_add(input.port.capacity())
     });
     bytes = mapping.params.iter().fold(bytes.saturating_add(slots(&mapping.params)), |bytes, param| {
-        bytes.saturating_add(param.node.capacity()).saturating_add(param.input.capacity()).saturating_add(spec(&param.spec))
+        let seed = param.seed.as_ref().map_or(0, |seed| seed.name.capacity().saturating_add(seed.mode.capacity()));
+        bytes.saturating_add(param.node.capacity()).saturating_add(param.input.capacity()).saturating_add(spec(&param.spec)).saturating_add(seed)
     });
     bytes = mapping.outputs.iter().fold(bytes.saturating_add(slots(&mapping.outputs)), |bytes, output| {
         bytes.saturating_add(output.node.capacity()).saturating_add(output.label.capacity())

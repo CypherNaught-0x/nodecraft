@@ -8,7 +8,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("filter=acrossfade", "curve1"),
     ("filter=tpad", "stop_mode"),
     ("filter=anullsrc", "channel_layout"),
-    ("encoder=libopus", "Encoder libopus"),
+    ("filter=apad", "whole_dur"),
 ];
 /// What layers need on top: stacking pictures, delaying and mixing sound.
 const LAYER_NEEDS: &[(&str, &str)] = &[("filter=overlay", "eof_action"), ("filter=adelay", "all"), ("filter=amix", "normalize")];
@@ -17,7 +17,7 @@ const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 const SCRIPT_OPTIONS: [&str; 2] = ["-/filter_complex", "-filter_complex_script"];
 
 impl VideoService {
-    /// Stitch the clips of `spec` into one WebM: VP9 picture, Opus stereo sound.
+    /// Stitch the clips of `spec` into one video with stereo sound, in the format it asks for.
     /// Shares the one render slot with [`VideoService::render`].
     pub fn compose(&self, spec: ComposeSpec) -> Result<VideoJob<RenderedVideo>> {
         for clip in spec.inputs() {
@@ -26,25 +26,37 @@ impl VideoService {
         for (caption, _) in spec.shown_captions() {
             self.check_pin(&caption.still.pin)?;
         }
-        // Generous for a slow machine; an hour of output may take a few hours to encode.
-        let budget = 120u64.saturating_add(spec.duration_us().div_ceil(1_000_000).saturating_mul(6));
-        let deadline = deadline_after(Duration::from_secs(budget))?;
-        if self.control.render_active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return Err(VideoError::Busy);
-        }
-        let lease = match self.control.budget.reserve(Usage { bytes: 1024 * 1024, ..Usage::default() }) {
-            Ok(lease) => lease,
-            Err(error) => {
-                self.control.render_active.store(false, Ordering::Release);
-                return Err(error);
-            }
-        };
-        let admission = RenderAdmission { control: Arc::clone(&self.control), writer_ready: AtomicBool::new(false), _lease: lease };
-        self.submit(move |ctx, cancel| {
+        let budget = render_budget(spec.frame.width, spec.frame.height, spec.frame.fps, spec.duration_us());
+        let admission = self.admit()?;
+        self.submit(budget, move |ctx, cancel, deadline| {
             let _admission = admission;
             ctx.compose(&spec, cancel, deadline)
         })
     }
+    /// The one render slot, for work that has no frames of its own to hand over.
+    pub(super) fn admit(&self) -> Result<RenderAdmission> {
+        if self.control.render_active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return Err(VideoError::Busy);
+        }
+        match self.control.budget.reserve(Usage { bytes: 1024 * 1024, ..Usage::default() }) {
+            Ok(lease) => Ok(RenderAdmission { control: Arc::clone(&self.control), writer_ready: AtomicBool::new(false), _lease: lease }),
+            Err(error) => {
+                self.control.render_active.store(false, Ordering::Release);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// The longest a render may take in all, whatever it is doing. One that gets stuck is stopped long
+/// before this; it only bounds one that keeps crawling. A second of 1280×720 at 30 a second gets
+/// twelve, and more pixels in a second get more in proportion.
+pub(super) fn render_budget(width: u32, height: u32, fps: (u32, u32), duration_us: u64) -> Duration {
+    const REFERENCE: u128 = 1280 * 720 * 30;
+    const LONGEST: u64 = 24 * 3600;
+    let pixels = (u128::from(width) * u128::from(height)).saturating_mul(u128::from(fps.0)) / u128::from(fps.1.max(1));
+    let work = u128::from(duration_us.div_ceil(1_000_000)).saturating_mul(12).saturating_mul(pixels.max(REFERENCE)).div_ceil(REFERENCE);
+    Duration::from_secs(u64::try_from(work).unwrap_or(u64::MAX).saturating_add(120).min(LONGEST))
 }
 
 impl Context {
@@ -103,7 +115,11 @@ impl Context {
                 return Err(VideoError::Unsupported);
             }
         }
-        let graph = timeline::graph(spec.frame, &spec.parts(), &spec.layer_parts(), &spec.caption_parts())?;
+        let output = self.output((spec.format, spec.quality), (spec.frame.width, spec.frame.height), spec.frame.fps, true, cancel, deadline)?;
+        let mut graph = timeline::graph(spec.frame, &spec.parts(), &spec.layer_parts(), &spec.caption_parts())?;
+        if let Some(last) = output.filter {
+            graph.push_str(&format!(";[vout]{last}[vlast]"));
+        }
         // A pin keeps the script alive until the child is reaped. All exits, including a write,
         // probe, spawn or cancellation error, leave its file to the normal retrying cleanup.
         let (script, _) = self.compose_script(&graph)?;
@@ -111,15 +127,17 @@ impl Context {
         let option = self.compose_script_option(&script_name, cancel, deadline)?;
         let quota = self.config.limits.output;
         let (pin, path) = self.record(quota.checked_add(64 * 1024 * 1024).ok_or(VideoError::Limit)?)?;
-        let args = self.compose_args(spec, option, &script, &pin)?;
-        self.encode(&args, &path, quota, None, cancel, deadline)?;
+        let args = self.compose_args(spec, &output, option, &script, &pin)?;
+        let total = u64::try_from(u128::from(spec.duration_us()) * u128::from(spec.frame.fps.0) / (u128::from(spec.frame.fps.1.max(1)) * 1_000_000))
+            .unwrap_or(u64::MAX);
+        self.encode(&args, &path, quota, None, (process::Unit::Frames, total), cancel, deadline)?;
         drop(script);
         check_deadline(deadline)?;
         let size = fs::metadata(&path).map_err(|_| VideoError::Io)?.len();
         if size == 0 || size > quota {
             return Err(VideoError::Limit);
         }
-        let metadata = self.probe(&path, false, ColorPolicy::RequireDeclared, true, cancel, deadline)?;
+        let metadata = self.probe(&path, output.mov(), ColorPolicy::RequireDeclared, true, cancel, deadline)?;
         let fps = spec.frame.fps;
         let period = u64::from(fps.1) * 1_000_000 / u64::from(fps.0);
         let expected = u128::from(spec.duration_us()) * u128::from(fps.0) / (u128::from(fps.1) * 1_000_000);
@@ -131,10 +149,11 @@ impl Context {
             || metadata.duration_us.abs_diff(spec.duration_us()) > 2 * period + metadata.timebase.0 * 1_000_000 / metadata.timebase.1 + 1
             || metadata.audio.is_none()
         {
+            self.status.explain(Some(unexpected(&metadata, total, (spec.frame.width, spec.frame.height))));
             return Err(VideoError::Process);
         }
         let frames = u32::try_from(frames).map_err(|_| VideoError::Limit)?;
-        let asset = self.seal(pin, &path, metadata, size, cancel, deadline)?;
+        let asset = self.seal(pin, &path, (metadata, output.mov()), size, cancel, deadline)?;
         Ok(RenderedVideo { asset, frames, bytes: size })
     }
 
@@ -172,7 +191,7 @@ impl Context {
         self.pin_path(pin)?.file_name().map(std::ffi::OsStr::to_owned).ok_or(VideoError::Invalid)
     }
 
-    fn compose_args(&self, spec: &ComposeSpec, option: &str, script: &Pin, output: &Pin) -> Result<Vec<std::ffi::OsString>> {
+    fn compose_args(&self, spec: &ComposeSpec, output: &output::Output, option: &str, script: &Pin, file: &Pin) -> Result<Vec<std::ffi::OsString>> {
         let mut args = process::args(&[
             "-hide_banner",
             "-loglevel",
@@ -186,6 +205,7 @@ impl Context {
             "-filter_complex_threads",
             "2",
         ]);
+        args.extend(output.device.iter().map(Into::into));
         let rate = format!("{}/{}", spec.frame.fps.0, spec.frame.fps.1);
         for clip in spec.inputs() {
             // The media read, which lasts longer or shorter in the output at the clip's speed.
@@ -212,12 +232,13 @@ impl Context {
         }
         args.push(option.into());
         args.push(self.compose_name(script)?);
-        args.extend(process::args(&["-map", "[vout]", "-map", "[aout]", "-sn", "-dn"]));
-        args.extend(process::args(&encoding(spec.quality)));
-        args.extend(process::args(&["-fps_mode", "passthrough", "-c:a", "libopus", "-b:a", "128000", "-ar", "48000", "-ac", "2"]));
-        args.extend(process::args(TAGS));
+        args.extend(process::args(REPORT));
+        args.extend(process::args(&["-map", if output.filter.is_some() { "[vlast]" } else { "[vout]" }, "-map", "[aout]", "-sn", "-dn"]));
+        args.extend(output.video.iter().map(Into::into));
+        args.extend(process::args(&["-fps_mode", "passthrough"]));
+        args.extend(output.audio.iter().chain(&output.container).map(Into::into));
         args.extend(process::args(&["-fs", &self.config.limits.output.to_string()]));
-        args.push(self.compose_name(output)?);
+        args.push(self.compose_name(file)?);
         Ok(args)
     }
 }
@@ -236,15 +257,32 @@ fn script_option(mut probe: impl FnMut(&'static str) -> Result<()>) -> Result<&'
     Err(VideoError::Unsupported)
 }
 
-/// The VP9 encoding every output uses, at `quality`.
-pub(super) fn encoding(quality: timeline::Quality) -> Vec<&'static str> {
+/// The VP9 encoding every WebM uses, at `quality`, for a picture `width` across.
+pub(super) fn encoding(quality: timeline::Quality, width: u32) -> Vec<&'static str> {
+    encoding_on(quality, width, std::thread::available_parallelism().map_or(2, std::num::NonZero::get))
+}
+
+/// [`encoding`] on a machine with `cores`. Rows are encoded side by side; a picture over 1080p is
+/// also cut into columns, as rows alone don't keep the threads busy there. The threads only change
+/// how long it takes: with rows side by side the picture comes out the same with any number, so a
+/// render doesn't depend on the machine. More than eight don't make it faster.
+fn encoding_on(quality: timeline::Quality, width: u32, cores: usize) -> Vec<&'static str> {
     let (crf, bits) = quality.vp9();
+    let threads = match cores {
+        0..=3 => "2",
+        4..=5 => "4",
+        6..=7 => "6",
+        _ => "8",
+    };
+    let columns = if width >= 2560 { "2" } else { "0" };
     let mut name = "";
     VP9.iter()
         .map(|arg| {
             let value = match name {
                 "-crf" => crf,
                 "-b:v" => bits,
+                "-threads:v" => threads,
+                "-tile-columns" => columns,
                 _ => *arg,
             };
             name = arg;

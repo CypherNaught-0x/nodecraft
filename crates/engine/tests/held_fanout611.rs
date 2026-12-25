@@ -21,7 +21,7 @@ use nodecraft_exec::{
 use nodecraft_graph::{Canvas, Change, Generation, Project};
 use nodecraft_nodes::generation::KIND;
 use nodecraft_providers::{BoxFuture, Completed, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission};
-use nodecraft_types::{CanvasId, EdgeId, NodeId, ProjectId, Value};
+use nodecraft_types::{CanvasId, EdgeId, ErrorKind, NodeId, ProjectId, Value};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -85,6 +85,12 @@ struct Canned {
     gated: Arc<AtomicBool>,
     /// A prompt that stays running whatever the gate.
     stuck: Arc<Mutex<Option<String>>>,
+    /// The prompts whose jobs it was asked to stop.
+    stopped: Arc<Mutex<Vec<String>>>,
+    /// Say of every result that a file named after its prompt stayed behind.
+    leaves_files: Arc<AtomicBool>,
+    /// Every answer says that a file of the same name stayed behind.
+    leaves_same_file: Arc<AtomicBool>,
 }
 
 impl Canned {
@@ -99,7 +105,10 @@ impl Canned {
     }
     fn result(&self, prompt: &str) -> Completed {
         let answers = self.answers.lock().unwrap();
-        Completed::new(answers.iter().find(|(p, _)| p == prompt).map(|(_, outputs)| outputs.clone()).unwrap_or_default())
+        let made = Completed::new(answers.iter().find(|(p, _)| p == prompt).map(|(_, outputs)| outputs.clone()).unwrap_or_default());
+        let own = self.leaves_files.load(Ordering::SeqCst).then(|| format!("{prompt}.mp4 was too large"));
+        let same = self.leaves_same_file.load(Ordering::SeqCst).then(|| "1 file was left in the server's output folder: clip.mp4".to_owned());
+        Completed { notice: own.or(same), ..made }
     }
 }
 
@@ -128,14 +137,17 @@ impl Provider for Canned {
         Box::pin(async move { Ok(submission) })
     }
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>> {
-        let progress = if self.waits(&handle.remote_id) {
+        let progress = if self.stopped.lock().unwrap().contains(&handle.remote_id) {
+            JobProgress::Failed(ProviderError::new(nodecraft_providers::ErrorKind::Cancelled, "it was stopped"))
+        } else if self.waits(&handle.remote_id) {
             JobProgress::Running { fraction: None, message: None, partial: None }
         } else {
             JobProgress::Done(self.result(&handle.remote_id))
         };
         Box::pin(async move { Ok(progress) })
     }
-    fn cancel<'a>(&'a self, _handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+    fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        self.stopped.lock().unwrap().push(handle.remote_id.clone());
         Box::pin(async { Ok(()) })
     }
     fn poll_interval_ms(&self, _progress: &JobProgress) -> u64 {
@@ -249,7 +261,12 @@ fn placed(f: &Fixture) -> Vec<String> {
 }
 
 fn image() -> Output {
-    let pixels: Vec<u8> = (0..4u32 * 4).flat_map(|i| [(i % 251) as u8, 80, 160, 255]).collect();
+    image_of(80)
+}
+
+/// Images of different shades are different files.
+fn image_of(shade: u8) -> Output {
+    let pixels: Vec<u8> = (0..4u32 * 4).flat_map(|i| [(i % 251) as u8, shade, 160, 255]).collect();
     let png = nodecraft_media::encode_png(4, 4, &pixels, &nodecraft_media::Limits::default()).unwrap();
     Output::Bytes { mime: "image/png".into(), bytes: Arc::from(png) }
 }
@@ -282,6 +299,65 @@ fn a_fanned_result_that_is_recorded_holds_nothing() {
     assert!(f.host.held_results().is_empty(), "{:?}", f.host.held_results());
 }
 
+/// The first item's image is in the project before the step is recorded, on no card yet: removing
+/// unused media would take it, and the whole paid step with it.
+#[test]
+fn unused_media_cant_be_removed_while_a_run_may_still_need_it() {
+    let mut f = fixture();
+    f.canned.answer("a fox", vec![image_of(80)]);
+    f.canned.answer("an owl", vec![image_of(120)]);
+    *f.canned.stuck.lock().unwrap() = Some("an owl".into());
+    let remove = |f: &mut Fixture| f.session.dispatch("project.remove_unused_media", &json!({"confirm": true})).unwrap_err();
+    start(&mut f);
+    assert_eq!(remove(&mut f).kind, ErrorKind::Busy, "the run is about to start");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.session.assets().is_empty() {
+        f.host.pump(&mut f.session);
+        assert!(Instant::now() < deadline, "the first image never came");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let storage = f.session.dispatch("project.storage", &json!({})).unwrap();
+    assert_eq!((&storage["unused"]["files"], &storage["runs_in_progress"]), (&json!(1), &json!(true)));
+    let refused = remove(&mut f);
+    assert_eq!(refused.kind, ErrorKind::Busy);
+    assert!(refused.message.contains("wait for them to finish or cancel them"), "{}", refused.message);
+    assert!(f.session.enabled("project.remove_unused_media", &json!({"confirm": true})).is_err());
+
+    *f.canned.stuck.lock().unwrap() = None;
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: PAINTER }), "{notices:?}");
+    assert_eq!((history(&f)[0].items.len(), f.host.held_results().len()), (2, 0));
+    let storage = f.session.dispatch("project.storage", &json!({})).unwrap();
+    assert_eq!((&storage["unused"]["files"], &storage["runs_in_progress"]), (&json!(0), &json!(false)));
+    assert_eq!(remove(&mut f).message, "there is no unused media to remove");
+}
+
+/// Held as one, the step's results say what each item left with the provider.
+#[test]
+fn a_held_fanned_result_says_which_files_each_item_left_behind() {
+    let mut f = fixture();
+    f.canned.answer("a fox", vec![image()]);
+    f.canned.answer("an owl", vec![image()]);
+    f.canned.leaves_files.store(true, Ordering::SeqCst);
+    run_then_remove_the_card(&mut f);
+    let held = f.host.held_results();
+    let [held] = held.as_slice() else { panic!("{held:?}") };
+    assert!(held.reason.ends_with("; a fox.mp4 was too large. an owl.mp4 was too large"), "{}", held.reason);
+}
+
+/// A server names the files of every job alike, so what two jobs left behind can read the same.
+#[test]
+fn files_of_the_same_name_that_two_items_left_behind_are_both_told() {
+    let mut f = fixture();
+    f.canned.answer("a fox", vec![image()]);
+    f.canned.answer("an owl", vec![image()]);
+    f.canned.leaves_same_file.store(true, Ordering::SeqCst);
+    run_then_remove_the_card(&mut f);
+    let held = f.host.held_results();
+    let [held] = held.as_slice() else { panic!("{held:?}") };
+    assert!(held.reason.ends_with("; 1 file was left in the server's output folder: clip.mp4 (2 times)"), "{}", held.reason);
+}
+
 #[test]
 fn a_fanned_result_that_cant_be_recorded_holds_every_items_result_as_one() {
     let mut f = fixture();
@@ -295,9 +371,7 @@ fn a_fanned_result_that_cant_be_recorded_holds_every_items_result_as_one() {
     let held = f.host.held_results();
     let [view] = held.as_slice() else { panic!("{held:?}") };
     assert_eq!((view.canvas, view.node, view.outputs), (C, PAINTER, 3), "every item's images, in one");
-    assert!(!view.retry, "a fanned step can't be recorded from it alone");
-    let refused = f.session.dispatch("run.held_retry", &json!({"id": view.id})).unwrap_err();
-    assert!(refused.message.contains("put on the canvas or discarded"), "{}", refused.message);
+    assert!(view.retry, "each item was one job's, so they can go into a partial result (#1239)");
 
     // The card is gone: undoing its removal lets the images be placed beside it.
     f.session.dispatch("edit.undo", &json!({})).unwrap();
@@ -318,7 +392,7 @@ fn an_item_that_fails_doesnt_take_its_siblings_result_with_it() {
     let held = f.host.held_results();
     assert_eq!(held.len(), 2, "the owl's unconvertible result and the fox's unrecorded one: {held:?}");
     assert_eq!(held.iter().map(|h| h.outputs).sum::<usize>(), 2);
-    assert!(held.iter().all(|h| h.node == PAINTER && !h.retry), "{held:?}");
+    assert!(held.iter().all(|h| h.node == PAINTER), "{held:?}");
     for view in held {
         act(&mut f, "run.held_discard", view.id);
     }

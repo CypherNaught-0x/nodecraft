@@ -23,6 +23,9 @@ pub const MAX_PROJECT_MEDIA_BYTES: usize = MAX_TOTAL_ASSET_BYTES;
 /// strings share a 1 MiB budget; this leaves room for the ids, kinds and media types beside it.
 pub const MAX_DROP_TEXT_BYTES: usize = 960 * 1024;
 
+/// The most files of one drop whose recipe or workflow is kept to offer rebuilding it.
+pub const MAX_OFFERS: usize = 8;
+
 /// One file to add: a name for messages (never trusted for its type) and its bytes.
 pub struct Incoming<'a> {
     pub name: &'a str,
@@ -64,6 +67,10 @@ fn enrich_movie(hash: nodecraft_types::Blake3, mime: &Mime, meta: &mut MediaMeta
 pub struct Imported {
     pub nodes: Vec<NodeId>,
     pub skipped: Vec<(String, String)>,
+    /// What the files said about how they were made, for the first [`MAX_OFFERS`] that did.
+    pub offers: Vec<crate::recipe::Offer>,
+    /// How many more pictures did, after those. They were added like any picture.
+    pub unoffered: usize,
 }
 
 impl Imported {
@@ -181,7 +188,14 @@ fn plan<'a>(file: &Incoming<'a>, text_left: usize) -> Result<Plan<'a>, String> {
             match probe_image(file.bytes, &Limits::default()) {
                 // Everything the header proves travels with the asset (#393), and is checked again
                 // whenever the reference is written.
-                Ok(probed) => meta = nodecraft_format::image_header_meta(&probed),
+                Ok(probed) => {
+                    meta = nodecraft_format::image_header_meta(&probed);
+                    // Its colours are converted from its profile wherever it is used from now on; one
+                    // that can't be is recorded as looked at, so that no card offers to use it.
+                    let embeds = meta.color_space == Some(nodecraft_types::ColorSpace::IccProfile);
+                    let unusable = embeds.then_some(nodecraft_types::ColorProfile::Unsupported);
+                    meta.color_profile = nodecraft_format::image_color_profile(file.bytes).or(unusable);
+                }
                 Err(_) if decodes_later(&sniffed) => {}
                 Err(_) => return Err("the image can't be read".into()),
             }
@@ -207,6 +221,16 @@ fn plan<'a>(file: &Incoming<'a>, text_left: usize) -> Result<Plan<'a>, String> {
     }
     let mime = sniffed.mime.parse().map_err(|_| "the file type isn't supported".to_owned())?;
     Ok(Plan::Media { kind, mime, meta, bytes: file.bytes })
+}
+
+/// The type and header facts of a media file, recognised from its bytes as a dropped file is;
+/// why not, for text and what a source card can't hold. My library uses it to rebuild a
+/// damaged index from the files it kept (#96).
+pub(crate) fn describe_media(bytes: &[u8]) -> Result<(Mime, MediaMeta), String> {
+    match plan(&Incoming { name: "", bytes }, 0)? {
+        Plan::Media { mime, meta, .. } => Ok((mime, meta)),
+        Plan::Text(_) | Plan::Card(_) => Err("it is text, not media".into()),
+    }
 }
 
 /// One media file stored on its own, for a caller that references it in its next edit (App
@@ -267,7 +291,25 @@ pub fn import_files_positioned(
     movies: &[ProbedMovie],
     position: &dyn Fn(&nodecraft_graph::Node, &nodecraft_nodes::Registry) -> Position,
 ) -> Result<Imported, Error> {
-    let result = crate::session::guard(|| staged::run(session, canvas, at, step, files, ids, movies, position));
+    import_titled(session, canvas, at, step, files, ids, movies, position, &[], &[])
+}
+
+/// As [`import_files_positioned`], titling each media card with the matching entry of `titles`
+/// and using `hashes[i]` as file `i`'s BLAKE3 when given (the store verifies it before publishing).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn import_titled(
+    session: &mut Session,
+    canvas: CanvasId,
+    at: Position,
+    step: f32,
+    files: &[Incoming<'_>],
+    ids: &[NodeId],
+    movies: &[ProbedMovie],
+    position: &dyn Fn(&nodecraft_graph::Node, &nodecraft_nodes::Registry) -> Position,
+    titles: &[String],
+    hashes: &[nodecraft_types::Blake3],
+) -> Result<Imported, Error> {
+    let result = crate::session::guard(|| staged::run(session, canvas, at, step, files, ids, movies, position, titles, hashes));
     match result {
         Ok(imported) => Ok(imported),
         Err(mut error) => {
@@ -282,7 +324,9 @@ pub fn import_files_positioned(
 }
 
 mod folder;
+mod library;
 mod staged;
 pub use folder::{FolderImported, FolderTarget, import_folder};
+pub use library::{FileState, LibraryFile, LibraryImported, MAX_NAME_CHARS, import_library, public_name};
 #[cfg(test)]
 mod tests;

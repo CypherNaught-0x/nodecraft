@@ -1,0 +1,28 @@
+{
+  "1": {"inputs": {"width": 64, "height": 48, "batch_size": 1, "color": 3355545}, "class_type": "EmptyImage", "_meta": {"title": "Empty Image"}},
+  "7": {"inputs": {"filename_prefix": "nodecraft-subgraph-a", "images": ["9:8:4", 0]}, "class_type": "SaveImage", "_meta": {"title": "Save Image"}},
+  "11": {"inputs": {"filename_prefix": "nodecraft-subgraph-b", "images": ["10:8:4", 0]}, "class_type": "SaveImage", "_meta": {"title": "Save Image"}},
+  "13": {"inputs": {"filename_prefix": "nodecraft-subgraph-c", "images": ["1", 0]}, "class_type": "SaveImage", "_meta": {"title": "Save Image"}},
+  "9:2": {
+    "inputs": {"upscale_method": "nearest-exact", "scale_by": 2, "image": ["1", 0]},
+    "class_type": "ImageScaleBy",
+    "_meta": {"title": "Upscale Image By"}
+  },
+  "9:8:3": {"inputs": {"image": ["9:2", 0]}, "class_type": "ImageInvert", "_meta": {"title": "Invert Image Colors"}},
+  "9:8:4": {
+    "inputs": {"blend_factor": 0.25, "blend_mode": "normal", "image1": ["9:2", 0], "image2": ["9:8:3", 0]},
+    "class_type": "ImageBlend",
+    "_meta": {"title": "Blend Images"}
+  },
+  "10:2": {
+    "inputs": {"upscale_method": "nearest-exact", "scale_by": 0.5, "image": ["1", 0]},
+    "class_type": "ImageScaleBy",
+    "_meta": {"title": "Upscale Image By"}
+  },
+  "10:8:3": {"inputs": {"image": ["10:2", 0]}, "class_type": "ImageInvert", "_meta": {"title": "Invert Image Colors"}},
+  "10:8:4": {
+    "inputs": {"blend_factor": 0.9, "blend_mode": "normal", "image1": ["10:2", 0], "image2": ["10:8:3", 0]},
+    "class_type": "ImageBlend",
+    "_meta": {"title": "Blend Images"}
+  }
+}

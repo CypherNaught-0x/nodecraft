@@ -102,11 +102,13 @@ impl std::fmt::Debug for Downloaded {
     }
 }
 
-/// The payload this build installs: `macos-universal` (a zipped app bundle), `linux-<arch>` (an
-/// AppImage) or `windows-<arch>` (an MSI). `None` where releases don't ship one.
+/// The payload this build installs: `macos-arm64` (a zipped app bundle), `linux-<arch>` (an
+/// AppImage) or `windows-<arch>` (an MSI). `None` where releases don't ship one, which includes
+/// Intel Macs: macOS releases are Apple Silicon only, and the old `macos-universal` key is never
+/// asked for (docs/decisions/2026-12-18-macos-apple-silicon-only.md).
 pub fn target() -> Option<&'static str> {
-    if cfg!(target_os = "macos") {
-        Some("macos-universal")
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("macos-arm64")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("linux-x86_64")
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
@@ -132,13 +134,13 @@ pub fn parse_keys(text: &str) -> Result<Vec<VerifyingKey>, Error> {
     let mut keys = Vec::new();
     for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let bytes: [u8; 32] =
-            hex(line).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| Error::new(ErrorKind::InvalidInput, "an update key isn't 64 hex digits"))?;
-        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| Error::new(ErrorKind::InvalidInput, "an update key isn't an Ed25519 public key"))?;
+            hex(line).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| Error::new(ErrorKind::InvalidInput, "a signing key isn't 64 hex digits"))?;
+        let key = VerifyingKey::from_bytes(&bytes).map_err(|_| Error::new(ErrorKind::InvalidInput, "a signing key isn't an Ed25519 public key"))?;
         if key.is_weak() {
-            return Err(Error::new(ErrorKind::InvalidInput, "an update key is a weak Ed25519 key"));
+            return Err(Error::new(ErrorKind::InvalidInput, "a signing key is a weak Ed25519 key"));
         }
         if keys.len() == MAX_KEYS {
-            return Err(Error::new(ErrorKind::InvalidInput, format!("more than {MAX_KEYS} update keys")));
+            return Err(Error::new(ErrorKind::InvalidInput, format!("more than {MAX_KEYS} signing keys")));
         }
         keys.push(key);
     }
@@ -283,6 +285,7 @@ async fn get(http: &dyn Http, url: &str, limit: usize, timeout_ms: u64) -> Resul
         secret_headers: Vec::new(),
         body: Vec::new(),
         timeout_ms,
+        idle_timeout_ms: nodecraft_providers::http::DEFAULT_IDLE_TIMEOUT_MS,
         max_response_bytes: limit,
     };
     let response = http.send(request).await.map_err(|error| Error::new(ErrorKind::Network, format!("the update couldn't be downloaded: {}", error.message)))?;

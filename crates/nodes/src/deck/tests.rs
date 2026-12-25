@@ -19,3 +19,25 @@ fn a_deck_holds_slides_and_never_runs() {
     node.config.insert(CONFIG.into(), Value::Bool(true));
     assert!(stored(&node).is_err());
 }
+
+#[test]
+fn the_first_slides_are_counted_without_reading_the_rest() {
+    let with = |json: &str| {
+        let mut node = Node::new(nodecraft_types::NodeId::from_bytes([9; 16]), ID);
+        node.config.insert(CONFIG.into(), Value::Text(json.into()));
+        first_slides(&node, 3)
+    };
+    assert_eq!(first_slides(&Node::new(nodecraft_types::NodeId::from_bytes([9; 16]), ID), 3), 0);
+    assert_eq!(with(EMPTY), 0);
+    assert_eq!(with(r#"{"version":1,"slides":[{"id":"a","layers":[{}]}]}"#), 1);
+    assert_eq!(with(r#"{"note":[1,{"slides":[1,2,3]}],"slides":[{},{}],"more":{}}"#), 2, "wherever they stand");
+    assert_eq!(with(r#"{"slides":[{},{},{},{},{}]}"#), 3);
+    // What can't be read shows no slides, only why.
+    for broken in ["", "7", "[]", r#"{"slides":7}"#, r#"{"slides":[{},"#, r#"{"slides":[{}"#, r#"{"slides":[{},x]}"#] {
+        assert_eq!(with(broken), 0, "{broken}");
+    }
+    // Only so much is read, however long it is and however deep.
+    let long = format!(r#"{{"slides":[{{"name":"{}"}}]}}"#, "x".repeat(1024 * 1024));
+    assert_eq!(with(&long), 3);
+    assert_eq!(with(&format!(r#"{{"slides":[{}"#, "[".repeat(1024 * 1024))), 3);
+}

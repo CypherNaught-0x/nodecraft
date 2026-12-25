@@ -25,6 +25,16 @@ pub(super) enum Failure {
     Unexpected,
 }
 impl Failure {
+    /// How [`Failure::message`] shows: a cancel is information, a busy reader a warning (wait
+    /// and retry), anything else an error.
+    pub(super) fn kind(self) -> crate::app::notices::NoticeKind {
+        use crate::app::notices::NoticeKind;
+        match self {
+            Self::Cancelled => NoticeKind::Info,
+            Self::Busy => NoticeKind::Warning,
+            Self::Unavailable | Self::Allocation | Self::Timeout | Self::Unexpected => NoticeKind::Error,
+        }
+    }
     pub(super) fn message(self) -> &'static str {
         match self {
             Self::Busy => "File reading is still finishing. Try again later, or restart the app if it remains unavailable.",

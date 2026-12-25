@@ -1,13 +1,14 @@
 # Model selection
 
 The production `generation.image` card opens a provider-grouped model picker. Search matches
-catalog IDs, labels and providers. Disabled options remain visible, with a reason and the
-model's mode/input-role details. Quality and typical latency are catalog hints. Free, usage-based
+catalog IDs, labels and providers. **Fits**, the filter it opens with, hides options that can't be
+chosen and says how many; **All** lists them disabled, with a reason. **Model details** in the header
+shows the highlighted model's modes, input roles, limits and full rate. Quality and typical latency are catalog hints. Free, usage-based
 and per-call/unit rates remain distinct; these are model rates, not a computed run quote.
 Choosing or applying a model never launches a provider or grants paid-run consent.
 
 The controller retains an immutable generation/catalog snapshot. It builds compatibility once
-when opened or explicitly refreshed, reuses query results, and virtualizes rows. Closed pickers
+when opened or explicitly refreshed, reuses query results, and lays out only the rows in view. Closed pickers
 do not scan the catalog. Compatibility uses the kind's actual connected roles and collections:
 several ordered text wires may form one provider prompt. It does not silently delete references
 to make a model fit. Required wired roles must fit; missing executable parameter settings remain
@@ -39,6 +40,11 @@ kind with changing output signatures needs complete candidate endpoint-overlay v
 before using this transaction. Validation, report/admission or persistence-append refusal does
 not publish a partial node prefix. An uncertain append latches the existing checkpoint-required
 state, rather than claiming external storage rollback.
+
+A model its provider has switched off (`retires`, see `docs/catalog.md`) stays on its card and is
+never substituted automatically either. The card says when it ends and what replaces it; clicking
+that opens the preview above for the replacement. After the day, the old model is listed as
+unavailable with that reason, and both commands refuse it as a destination.
 
 An unavailable saved model is never substituted automatically. Its card offers explicit model
 correction. The preview reports every opaque model override as source-unavailable and preserves

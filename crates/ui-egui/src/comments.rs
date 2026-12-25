@@ -136,16 +136,6 @@ pub fn message_count(count: usize) -> String {
     format!("{count} {}", if count == 1 { "message" } else { "messages" })
 }
 
-pub(crate) fn checkbox_visuals(visuals: &mut egui::Visuals, t: &crate::theme::Tokens) {
-    // The shared widget fill matches the panel; an explicit contrasting outline is
-    // essential for an unchecked checkbox, not just its checked glyph.
-    for widget in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active] {
-        widget.bg_stroke = egui::Stroke::new(t.handle_stroke, t.text);
-        widget.fg_stroke = egui::Stroke::new(t.handle_stroke, t.text);
-        widget.corner_radius = egui::CornerRadius::same(t.comment_marker_radius);
-    }
-}
-
 pub(crate) fn pin_bubble(ui: &mut egui::Ui, t: &crate::theme::Tokens, resolved: bool, active: bool, messages: usize) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(t.comment_marker_size), egui::Sense::click_and_drag());
     let body = rect.shrink(t.comment_marker_ring);

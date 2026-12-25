@@ -138,8 +138,15 @@ pub struct AdmittedRunPlan {
     pub(crate) canvas: Canvas,
     pub(crate) witness: Witness,
     pub(crate) usage: Usage,
+    pub(crate) counts: crate::run::SeedCounts,
 }
 impl AdmittedRunPlan {
+    /// Counts the seeds of its workflow cards on in `counts`, which the host shares among its
+    /// runs, from the results on `live`, the document's canvas.
+    pub fn count_seeds(&mut self, counts: &crate::run::SeedCounts, live: &Canvas) {
+        counts.take_up(self.canvas_id, self.plan.steps.iter().filter_map(|step| self.canvas.nodes().get(&step.node)), live);
+        self.counts = counts.clone();
+    }
     /// Borrow the already-admitted node identities, without allocating or reviving work.
     pub fn planned_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.plan.steps.iter().map(|s| s.node)
@@ -484,6 +491,7 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
         let mut total: Option<Money> = None;
         let mut reason = None;
         let mut models = Vec::new();
+        let mut up_to = false;
         for s in selected.iter().filter(|s| s.node == step.node) {
             let model = match &s.model {
                 Ok(model) => *model,
@@ -503,6 +511,7 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
             #[cfg(test)]
             QUOTE_COPIES.with(|n| n.set(n.get() + 1));
             models.push(model.id.clone());
+            up_to |= model.up_to;
             if model.pricing == Pricing::Free && model.parameter_contract.is_none() {
                 continue;
             }
@@ -512,6 +521,8 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
             let input_tokens = document.map_or(0, |document| document.tokens(document_pages(step, document)));
             let input_count = model.input_fee_role().and_then(|role| reference_count(step, role));
             let price = model.quote_inputs_count(&s.source.params, source_ms, input_tokens, input_count).and_then(|price| match price {
+                // The most any text costs, until the text is known.
+                Some(_) if matches!(model.pricing, Pricing::ByTextLength { .. }) => Ok(characters::quote(model, step, &mut text_bytes)?.or(price)),
                 Some(_) => Ok(price),
                 None => characters::quote(model, step, &mut text_bytes),
             });
@@ -529,19 +540,16 @@ fn quote_selected(plan: &RunPlan, selected: &[Selection<'_>]) -> Result<Quote, E
             }
         }
         let per_job = reason.map_or(Ok(total), Err);
-        let item = StepQuote {
-            node: step.node,
-            models,
-            per_job,
-            // A fanned step (#92) planned later runs at least one job per item it runs, and one
-            // of several variations (#81) at least one per variation.
-            jobs: match (&step.jobs, &step.fanout) {
-                (Some(jobs), _) => u64::try_from(jobs.len()).unwrap_or(u64::MAX),
-                (None, Some(fanout)) => u64::try_from(fanout.running().max(1)).unwrap_or(u64::MAX),
-                (None, None) => u64::try_from(step.variations.max(1)).unwrap_or(u64::MAX),
-            },
-            jobs_known: step.jobs.is_some(),
+        // A fanned step (#92) planned later runs at least one job per item it runs, and one of
+        // several variations (#81) at least one per variation; exactly as many as its kind says
+        // where that is fixed. Its items are known now even when what they bring isn't.
+        let jobs = match (&step.jobs, &step.fanout) {
+            (Some(jobs), _) => jobs.len(),
+            (None, Some(fanout)) => step.jobs_each.unwrap_or(1).checked_mul(fanout.running().max(1)).ok_or_else(cap)?,
+            (None, None) => step.jobs_each.unwrap_or(1).checked_mul(step.variations.max(1)).ok_or_else(cap)?,
         };
+        let jobs = u64::try_from(jobs).unwrap_or(u64::MAX);
+        let item = StepQuote { node: step.node, models, per_job, jobs, jobs_known: step.jobs.is_some() || step.jobs_each.is_some(), up_to };
         if let Ok(Some(m)) = item.total() {
             let old = result.totals.get(&m.currency).copied().unwrap_or(Money::zero(m.currency));
             if let Ok(sum) = old.checked_add(m) {
@@ -583,6 +591,7 @@ pub fn admit_run_with_targets(
     work.list_items = work.list_items.min(crate::planner::MAX_LIST_ITEMS);
     work.step_bytes = work.step_bytes.min(crate::planner::MAX_STEP_INPUT_BYTES);
     work.run_bytes = work.run_bytes.min(crate::planner::MAX_PLAN_INPUT_BYTES);
+    work.held_bytes = work.held_bytes.min(crate::run::MAX_HELD_OUTPUT_BYTES);
     let mut usage = Usage { steps: BTreeMap::new(), bytes: measure::add(size_of::<RunPlan>(), size_of::<Usage>())?, limits: work };
     if usage.bytes > work.run_bytes {
         return Err(cap());
@@ -703,7 +712,7 @@ pub fn admit_run_with_targets(
             witness.normalize(step.node, jobs, &mut usage)?;
         }
     }
-    Ok((AdmittedRunPlan { plan, canvas_id, canvas, witness, usage }, priced))
+    Ok((AdmittedRunPlan { plan, canvas_id, canvas, witness, usage, counts: Default::default() }, priced))
 }
 
 #[cfg(test)]

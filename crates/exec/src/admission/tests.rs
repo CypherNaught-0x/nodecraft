@@ -42,6 +42,7 @@ fn catalog(count: u64) -> Catalog {
             audio: None,
             edit: None,
             document: None,
+            reads: None,
         }],
         params: schema(count),
         pricing: Pricing::PerUnit { unit: Unit::Image, price: Price(Money::new(Currency::USD, 10)), count: Some("count".into()), default_count: None },
@@ -50,6 +51,12 @@ fn catalog(count: u64) -> Catalog {
         quality: 1,
         style_family: None,
         cards: true,
+        up_to: false,
+        price_source: None,
+        price_checked: None,
+        retires: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
     };
     Catalog::from_models(vec![model]).unwrap()
 }
@@ -112,6 +119,8 @@ fn plan(jobs: Option<Vec<JobSpec>>) -> RunPlan {
             jobs,
             fanout: None,
             variations: 1,
+            asked: 1,
+            jobs_each: None,
         }],
         edges: vec![],
         inner: Default::default(),
@@ -154,11 +163,14 @@ fn a_result_records_the_settings_its_job_was_submitted_with() {
             provider: "mock".into(),
             instance: None,
             model: "remote".into(),
+            catalog: None,
             params: params.clone(),
             inputs,
             item: None,
             billable_units: None,
-            execution_ms: None
+            execution_ms: None,
+            cut_short: false,
+            drawn: Some(vec![]),
         }]
     );
     assert_eq!(params.get("count"), Some(&Value::Unsigned(Unsigned(2))));
@@ -264,6 +276,7 @@ pub(crate) fn free_catalog(id: &str, provider: &str, remote: &str) -> Catalog {
             audio: None,
             edit: None,
             document: None,
+            reads: None,
         }],
         params: ParamSchema::default(),
         pricing: Pricing::Free,
@@ -272,6 +285,12 @@ pub(crate) fn free_catalog(id: &str, provider: &str, remote: &str) -> Catalog {
         quality: 1,
         style_family: None,
         cards: true,
+        up_to: false,
+        price_source: None,
+        price_checked: None,
+        retires: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
     }])
     .unwrap()
 }
@@ -361,6 +380,8 @@ fn deferred_input_copies_and_jobs_keep_the_same_transferred_ledger() {
             jobs: Some(vec![JobSpec::Source { node: id(2), output: "out".into(), value: Value::Text("upstream".into()) }]),
             fanout: None,
             variations: 1,
+            asked: 1,
+            jobs_each: None,
         },
     );
     plan.edges = vec![(id(2), id(1))];
@@ -585,6 +606,36 @@ fn a_random_seed_is_drawn_per_run_within_its_bound_and_recorded() {
     assert_eq!(eager(3), eager(3), "a run's draw is fixed, so a retry sends the same seed");
     assert_eq!(eager(3), lazy(3), "planned now or at admission, the same job draws the same seed");
     assert_ne!(eager(3), eager(4), "another run draws afresh");
+}
+#[test]
+fn a_run_that_asks_for_the_same_can_be_sent_as_an_earlier_one_with_its_seed() {
+    // #517: an earlier run's job may still be finished at the provider. Its seed was drawn, so
+    // another run asks for the same thing with a seed of its own.
+    let started = |run: u8, jobs: Vec<JobSpec>| {
+        let (canvas, kinds) = fixture();
+        let (admitted, _) = admit_run(plan(Some(jobs)), C, canvas, &kinds, &seeded(), Default::default()).unwrap();
+        let (run, progress) = Run::start_admitted(admitted, &kinds, RunOptions { id: [run; 16], ..options() }).unwrap();
+        (run, progress.jobs.iter().map(|job| job.id).collect::<Vec<_>>(), kinds)
+    };
+    let one = || vec![job(id(1), ParamValues::new())];
+    let (first, sent, _) = started(3, one());
+    let asked = first.job_request(sent[0]).unwrap();
+    assert!(matches!(asked.drawn.get("seed"), Some(Value::Unsigned(_))), "{asked:?}");
+
+    let (mut second, jobs, kinds) = started(4, [one(), one()].concat());
+    let again = second.job_request(jobs[0]).unwrap();
+    assert_eq!(again.digest, asked.digest, "it asks for the same");
+    assert_ne!(again.drawn, asked.drawn, "with a seed of its own");
+    assert!(!second.job_again(jobs[0], "nodecraft:old:1", &ParamValues::new()), "not without the seed it was sent with");
+    let odd: ParamValues = [("seed".into(), Value::Text("7".into()))].into();
+    assert!(!second.job_again(jobs[0], "nodecraft:old:1", &odd), "nor with something that isn't a seed");
+    assert!(second.job_again(jobs[0], "nodecraft:old:1", &asked.drawn));
+    assert_eq!(second.job_request(jobs[0]).unwrap(), asked);
+    assert!(!second.job_again(jobs[1], "nodecraft:old:1", &asked.drawn), "one key, one job");
+    for job in &jobs {
+        second.job_done(&kinds, *job, vec![]);
+    }
+    assert!(!second.job_again(jobs[1], "nodecraft:old:2", &asked.drawn), "not once it is done");
 }
 #[test]
 fn each_job_of_a_step_draws_its_own_seed() {

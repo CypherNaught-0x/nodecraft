@@ -10,6 +10,8 @@ fn non_inline_required_prompt_must_not_run_from_local_text_only() {
     let kind = GenerationKind::new(
         vec![GenerationModel {
             style_family: None,
+            retired_values: Vec::new(),
+            hashed_params: Default::default(),
             id: "fixture/model".into(),
             provider: "fal".into(),
             remote: "remote".into(),
@@ -21,6 +23,7 @@ fn non_inline_required_prompt_must_not_run_from_local_text_only() {
                 audio: None,
                 edit: None,
                 document: None,
+                reads: None,
             }],
         }],
         [1; 32],

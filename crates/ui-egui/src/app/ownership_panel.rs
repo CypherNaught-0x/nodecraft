@@ -9,12 +9,23 @@
 //! `usage.unsettled`). The person states what their provider's records show, the billed amount
 //! or that it was never billed, previews the totals it leaves, and confirms
 //! `usage.resolve_charge`, which is also a person's alone.
+//!
+//! Below those, ordinary charges that may have been billed (#298, from `usage.unresolved`): a
+//! job whose outcome NodeCraft couldn't see (a lost reply, an error after sending) keeps its
+//! estimate. The person resolves one the same way, with an optional note of what they checked,
+//! and confirms `usage.resolve_unresolved`; the host refuses while a run might still settle it.
 use super::*;
+use crate::controls::{self, Look, Size};
+use crate::icons::Icon;
+use crate::type_roles::Role;
+use nodecraft_engine::provider_names::provider_name;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// Charges one page of the panel shows.
 const PAGE: usize = 50;
+/// Characters the note field takes; the command refuses more than 256 bytes.
+const MAX_NOTE_CHARS: usize = 64;
 
 /// Which total holds a group's charges, apart from those marked as the other's.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,14 +59,35 @@ struct Group {
     refused: Option<String>,
 }
 
-/// One reconciled open charge being resolved.
+/// Which list a charge being resolved came from, and so which command decides it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    /// A reconciled legacy charge (#332).
+    Reconciled,
+    /// An ordinary unresolved charge (#298).
+    Unresolved,
+}
+
+impl Path {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Reconciled => "usage.resolve_charge",
+            Self::Unresolved => "usage.resolve_unresolved",
+        }
+    }
+}
+
+/// One open charge being resolved.
 struct Resolving {
-    /// Its `usage.unsettled` row, with the token the decision carries.
+    path: Path,
+    /// Its `usage.unsettled` or `usage.unresolved` row, with the token the decision carries.
     charge: Value,
     /// Billed (at `amount`), or never billed.
     billed: bool,
     /// The billed amount as typed, in the charge's currency.
     amount: String,
+    /// What the person checked (unresolved charges only).
+    note: String,
     /// The dry run of the decision as it stands; any change clears it.
     preview: Option<Value>,
     refused: Option<String>,
@@ -68,6 +100,8 @@ pub(super) struct OwnershipReview {
     groups: Value,
     /// The first `usage.unsettled` page.
     unsettled: Value,
+    /// The first `usage.unresolved` page.
+    unresolved: Value,
     group: Option<Group>,
     resolving: Option<Resolving>,
 }
@@ -81,9 +115,10 @@ enum Action {
     Toggle(String, String),
     Preview,
     Confirm,
-    Resolve(usize),
+    Resolve(Path, usize),
     Billed(bool),
     Amount(String),
+    Note(String),
     ResolvePreview,
     ResolveConfirm,
 }
@@ -125,6 +160,21 @@ fn short(session: &str) -> String {
 }
 
 impl Group {
+    /// What the preview says it changes.
+    fn outcome(&self) -> Option<String> {
+        self.preview.as_ref().map(|preview| {
+            format!(
+                "{}: {} held by this session's total, {} by the earlier one; {} moves from the earlier total. Afterwards this session's total is {} and the earlier one {}.",
+                charges(count(preview, "/charges")),
+                count(preview, "/named"),
+                count(preview, "/earlier"),
+                text(preview, "/moved_from_earlier/text"),
+                text(preview, "/named_total/text"),
+                text(preview, "/earlier_total/text"),
+            )
+        })
+    }
+
     fn decision(&self, dry_run: bool) -> Value {
         let except: Vec<Value> = self.except.iter().map(|(provider, key)| json!({"provider": provider, "key": key})).collect();
         json!({"session": self.session, "currency": self.currency, "token": self.detail.pointer("/group/token"),
@@ -133,9 +183,27 @@ impl Group {
 }
 
 impl Resolving {
+    /// What the preview says it leaves.
+    fn outcome(&self) -> Option<String> {
+        self.preview.as_ref().map(|preview| {
+            let outcome = match text(preview, "/outcome") {
+                "settled" => format!("Settles at {}", text(preview, "/cost/text")),
+                _ => "Leaves the totals".to_owned(),
+            };
+            let (session, project) = (text(preview, "/session_total/text"), text(preview, "/project_total/text"));
+            format!("{outcome}. Afterwards this session's total is {session} and the project's {project}.")
+        })
+    }
+
     fn decision(&self, dry_run: bool) -> Result<Value, String> {
         let c = &self.charge;
         let mut decision = json!({"provider": text(c, "/provider"), "key": text(c, "/key"), "token": text(c, "/token"), "dry_run": dry_run});
+        if self.path == Path::Unresolved {
+            decision["instance"] = c.get("instance").cloned().unwrap_or(Value::Null);
+            if !self.note.trim().is_empty() {
+                decision["note"] = json!(self.note.trim());
+            }
+        }
         if self.billed {
             let micros = micros(&self.amount).ok_or("Enter the billed amount as a number, with at most six decimals")?;
             decision["outcome"] = json!("settled");
@@ -150,20 +218,33 @@ impl Resolving {
 
 impl NodeCraftApp {
     /// Opens the review on the list of groups and the reconciled charges still open.
-    pub(super) fn open_ownership_review(&mut self) {
+    /// Whether it opened: false when a listing failed (the notice says why).
+    pub(super) fn open_ownership_review(&mut self) -> bool {
         match self.ownership_listings() {
-            Ok((groups, unsettled)) => {
+            Ok((groups, unsettled, unresolved)) => {
                 self.notice = None;
-                self.ownership = Some(OwnershipReview { groups, unsettled, group: None, resolving: None });
+                self.ownership = Some(OwnershipReview { groups, unsettled, unresolved, group: None, resolving: None });
+                true
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => {
+                self.notice = self.notices.error(error.message);
+                false
+            }
         }
     }
 
-    fn ownership_listings(&mut self) -> Result<(Value, Value), Error> {
+    fn ownership_listings(&mut self) -> Result<(Value, Value, Value), Error> {
         let groups = self.session.dispatch("usage.ownership", &json!({}))?;
         let unsettled = self.session.dispatch("usage.unsettled", &json!({"limit": PAGE}))?;
-        Ok((groups, unsettled))
+        let unresolved = self.session.dispatch("usage.unresolved", &json!({"limit": PAGE}))?;
+        Ok((groups, unsettled, unresolved))
+    }
+
+    fn refresh_ownership(&mut self, review: &mut OwnershipReview) {
+        match self.ownership_listings() {
+            Ok((groups, unsettled, unresolved)) => (review.groups, review.unsettled, review.unresolved) = (groups, unsettled, unresolved),
+            Err(error) => self.notice = self.notices.error(error.message),
+        }
     }
 
     fn load_group(&mut self, session: String, currency: String, offset: usize) -> Result<Group, Error> {
@@ -175,27 +256,30 @@ impl NodeCraftApp {
         let Some(review) = &self.ownership else { return };
         let mut open = true;
         let mut action = None;
-        let frame =
-            egui::Frame::NONE.inner_margin(t.card_padding).fill(t.panel_fill).stroke(egui::Stroke::new(1.0, t.panel_stroke)).corner_radius(t.panel_radius);
-        egui::Window::new("Quarantined charges")
-            .id(egui::Id::new("nodecraft.ownership"))
-            .open(&mut open)
-            .constrain_to(self.viewport)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, t.navigation_margin + t.navigation_toolbar_height + t.navigation_gap])
-            .collapsible(false)
-            .resizable(false)
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_max_width((3.0 * t.card_width).min(self.viewport.width().max(0.0)));
-                match (&review.group, &review.resolving) {
-                    (Some(group), _) => group_view(ui, group, t, &mut action),
-                    (None, Some(resolving)) => resolve_view(ui, resolving, t, &mut action),
-                    (None, None) => {
-                        groups(ui, &review.groups, t, &mut action);
-                        unsettled(ui, &review.unsettled, t, &mut action);
-                    }
-                }
-            });
+        let panel = crate::floating::panel(ctx, "Charges to review", egui::Id::new("nodecraft.ownership"), crate::floating::Home::CenterTop, t);
+        let panel = panel.open(&mut open).default_width(t.dialog_width.min(crate::floating::body_width(ctx, t)));
+        let mut steps = None;
+        match (&review.group, &review.resolving) {
+            (Some(group), _) => {
+                let body = |ui: &mut egui::Ui| group_view(ui, group, t, &mut action);
+                panel.show_with_footer(ctx, body, |ui| steps = decide(ui, group.preview.is_some(), GROUP_HOVERS, t));
+                action = steps.map(|step| if step == Step::Preview { Action::Preview } else { Action::Confirm }).or(action);
+            }
+            (None, Some(resolving)) => {
+                let body = |ui: &mut egui::Ui| resolve_view(ui, resolving, t, &mut action);
+                panel.show_with_footer(ctx, body, |ui| steps = decide(ui, resolving.preview.is_some(), CHARGE_HOVERS, t));
+                action = steps.map(|step| if step == Step::Preview { Action::ResolvePreview } else { Action::ResolveConfirm }).or(action);
+            }
+            (None, None) => {
+                panel.show(ctx, |ui| {
+                    groups(ui, &review.groups, t, &mut action);
+                    let more = "No run is left to settle these. Check each one against your provider's billing records, then record the \
+                                amount it billed, or that it never billed it.";
+                    open_charges(ui, &review.unsettled, Path::Reconciled, ["Reconciled charges still open", more], t, &mut action);
+                    unresolved(ui, &review.unresolved, t, &mut action);
+                });
+            }
+        }
         if !open {
             self.ownership = None;
             return;
@@ -210,7 +294,7 @@ impl NodeCraftApp {
         match action {
             Action::Review(session, currency) => match self.load_group(session, currency, 0) {
                 Ok(group) => review.group = Some(group),
-                Err(error) => self.notice = Some(error.message),
+                Err(error) => self.notice = self.notices.error(error.message),
             },
             Action::Back => {
                 review.group = None;
@@ -267,15 +351,12 @@ impl NodeCraftApp {
                             if let Some(runs) = &self.runs {
                                 runs.sync_usage(&mut self.session);
                             }
-                            self.notice = Some(format!(
+                            self.notice = self.notices.success(format!(
                                 "Recorded which total holds {} of session {}. Nothing was settled or refunded.",
                                 charges(count(&record, "/charges")),
                                 short(&group.session)
                             ));
-                            match self.ownership_listings() {
-                                Ok((groups, unsettled)) => (review.groups, review.unsettled) = (groups, unsettled),
-                                Err(error) => self.notice = Some(error.message),
-                            }
+                            self.refresh_ownership(&mut review);
                         }
                         Err(error) => {
                             group.preview = None;
@@ -285,10 +366,18 @@ impl NodeCraftApp {
                     }
                 }
             }
-            Action::Resolve(index) => {
-                if let Some(charge) = review.unsettled.get("charges").and_then(|rows| rows.get(index)) {
+            Action::Resolve(path, index) => {
+                let listing = if path == Path::Reconciled { &review.unsettled } else { &review.unresolved };
+                if let Some(charge) = listing.get("charges").and_then(|rows| rows.get(index)) {
                     let amount = decimal(count(charge, "/amount/micros"));
-                    review.resolving = Some(Resolving { charge: charge.clone(), billed: true, amount, preview: None, refused: None });
+                    review.resolving =
+                        Some(Resolving { path, charge: charge.clone(), billed: true, amount, note: String::new(), preview: None, refused: None });
+                }
+            }
+            Action::Note(note) => {
+                if let Some(resolving) = &mut review.resolving {
+                    resolving.note = note;
+                    resolving.preview = None;
                 }
             }
             Action::Billed(billed) => {
@@ -305,7 +394,8 @@ impl NodeCraftApp {
             }
             Action::ResolvePreview => {
                 if let Some(resolving) = &mut review.resolving {
-                    let preview = resolving.decision(true).and_then(|d| self.session.dispatch("usage.resolve_charge", &d).map_err(|e| e.message));
+                    let command = resolving.path.command();
+                    let preview = resolving.decision(true).and_then(|d| self.session.dispatch(command, &d).map_err(|e| e.message));
                     (resolving.preview, resolving.refused) = match preview {
                         Ok(preview) => (Some(preview), None),
                         Err(refused) => (None, Some(refused)),
@@ -314,20 +404,18 @@ impl NodeCraftApp {
             }
             Action::ResolveConfirm => {
                 if let Some(mut resolving) = review.resolving.take() {
-                    let confirmed = resolving.decision(false).and_then(|d| self.session.dispatch("usage.resolve_charge", &d).map_err(|e| e.message));
+                    let command = resolving.path.command();
+                    let confirmed = resolving.decision(false).and_then(|d| self.session.dispatch(command, &d).map_err(|e| e.message));
                     match confirmed {
                         Ok(record) => {
                             if let Some(runs) = &self.runs {
                                 runs.sync_usage(&mut self.session);
                             }
-                            self.notice = Some(match text(&record, "/outcome") {
+                            self.notice = self.notices.success(match text(&record, "/outcome") {
                                 "settled" => format!("Settled the charge {} at {}.", text(&record, "/key"), text(&record, "/cost/text")),
                                 _ => format!("Released the charge {}; it no longer counts toward any total.", text(&record, "/key")),
                             });
-                            match self.ownership_listings() {
-                                Ok((groups, unsettled)) => (review.groups, review.unsettled) = (groups, unsettled),
-                                Err(error) => self.notice = Some(error.message),
-                            }
+                            self.refresh_ownership(&mut review);
                         }
                         Err(refused) => {
                             resolving.preview = None;
@@ -342,237 +430,308 @@ impl NodeCraftApp {
     }
 }
 
+fn quiet(ui: &mut egui::Ui, words: impl Into<String>, t: &Tokens) {
+    ui.add(egui::Label::new(Role::Hint.text(words, t.text_muted)).wrap());
+}
+
+fn rows<'a>(listing: &'a Value, of: &str) -> &'a [Value] {
+    listing.get(of).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()
+}
+
+/// Whether there is more than `listing`'s first page.
+fn goes_on(listing: &Value) -> bool {
+    listing.get("next_offset").is_some_and(|next| !next.is_null())
+}
+
+/// One charge or group: whose it is, `more` about it below, and at the right how much and what `add`
+/// does with it. `hover` says more about the name.
+fn row(ui: &mut egui::Ui, name: &str, hover: &str, amount: &str, t: &Tokens, more: impl FnOnce(&mut egui::Ui), add: impl FnOnce(&mut egui::Ui)) {
+    let line = Vec2::new(ui.available_width(), t.card_row_height);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = t.space_m;
+            add(ui);
+            ui.label(Role::Name.text(amount, t.text));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let name = ui.add(egui::Label::new(Role::Name.text(name, t.text)).truncate());
+                if !hover.is_empty() {
+                    name.on_hover_text(hover);
+                }
+            });
+        });
+        more(ui);
+    });
+    ui.add_space(t.space_xs);
+}
+
+/// A charge's idempotency key.
+fn key_of(ui: &mut egui::Ui, key: &str, t: &Tokens) {
+    let key = ui.add(egui::Label::new(Role::Hint.text(key, t.text_muted)).wrap());
+    key.on_hover_text("The charge's idempotency key, as your provider's records show it");
+}
+
+/// Where a charge comes from, for its name's tooltip.
+fn made_by(charge: &Value) -> String {
+    let session = match text(charge, "/session") {
+        "" => "Node".to_owned(),
+        session => format!("Session {}, node", short(session)),
+    };
+    format!("{session} {}, recorded at {} ms since 1970", text(charge, "/node"), count(charge, "/at_ms"))
+}
+
+fn who(charge: &Value) -> String {
+    format!("{} · {}", provider_name(text(charge, "/provider")), text(charge, "/model"))
+}
+
 fn groups(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Option<Action>) {
-    let rows = listing.get("groups").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    if rows.is_empty() {
-        let reconciled = count(listing, "/reconciled");
-        let done = match reconciled {
+    let groups = rows(listing, "groups");
+    if groups.is_empty() {
+        let done = match count(listing, "/reconciled") {
             0 => String::new(),
             1 => " (1 decision recorded)".into(),
             n => format!(" ({n} decisions recorded)"),
         };
-        ui.label(egui::RichText::new(format!("No quarantined charges are waiting for review{done}.")).color(t.text_muted));
+        quiet(ui, format!("No quarantined charges are waiting for review{done}."), t);
         return;
     }
-    ui.label(
+    quiet(
+        ui,
         "These charges were recorded before NodeCraft kept which session's total held each one, so they are set \
          apart until you decide. Compare them with your provider's billing records, then say which total they belong \
          to. Nothing is settled, released or refunded.",
+        t,
     );
-    ui.add_space(t.control_gap);
-    egui::Grid::new("ownership_groups").num_columns(4).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
-        for row in rows {
-            let session = text(row, "/session");
-            ui.label(format!("Session {}", short(session)));
-            ui.label(charges(count(row, "/charges_total")));
-            ui.label(format!("{} open", text(row, "/original_open/text")));
-            if ui.button("Review").clicked() {
-                *action = Some(Action::Review(session.to_owned(), text(row, "/currency").to_owned()));
-            }
-            ui.end_row();
-        }
-    });
-    if listing.get("next_offset").is_some_and(|next| !next.is_null()) {
-        ui.label(egui::RichText::new(format!("{} groups in all; review these first.", count(listing, "/total"))).color(t.text_muted));
+    ui.add_space(t.space_s);
+    for group in groups {
+        let session = text(group, "/session");
+        let (name, open) = (format!("Session {}", short(session)), format!("{} open", text(group, "/original_open/text")));
+        row(
+            ui,
+            &name,
+            "",
+            &open,
+            t,
+            |ui| quiet(ui, charges(count(group, "/charges_total")), t),
+            |ui| {
+                if controls::button("Review").size(Size::Card).show(ui, t).clicked() {
+                    *action = Some(Action::Review(session.to_owned(), text(group, "/currency").to_owned()));
+                }
+            },
+        );
+    }
+    if goes_on(listing) {
+        quiet(ui, format!("{} groups in all; review these first.", count(listing, "/total")), t);
     }
 }
 
-fn unsettled(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Option<Action>) {
-    let rows = listing.get("charges").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    if rows.is_empty() {
+/// A list of charges a person has to decide, under what they are and what to do.
+fn open_charges(ui: &mut egui::Ui, listing: &Value, path: Path, [title, intro]: [&str; 2], t: &Tokens, action: &mut Option<Action>) {
+    let charges = rows(listing, "charges");
+    if charges.is_empty() {
         return;
     }
-    ui.add_space(t.control_gap * 2.0);
-    ui.heading("Reconciled charges still open");
-    ui.label(
-        "No run is left to settle these. Check each one against your provider's billing records, then record the \
-         amount it billed, or that it never billed it.",
-    );
-    egui::ScrollArea::vertical().id_salt("unsettled_scroll").max_height(t.minimap_height * 2.0).show(ui, |ui| {
-        egui::Grid::new("unsettled_charges").num_columns(4).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
-            for (index, charge) in rows.iter().enumerate() {
-                ui.label(format!("{} · {}", text(charge, "/provider"), text(charge, "/model"))).on_hover_text(format!(
-                    "Session {}, node {}, recorded at {} ms since 1970",
-                    short(text(charge, "/session")),
-                    text(charge, "/node"),
-                    count(charge, "/at_ms")
-                ));
-                ui.label(format!("{} {}", text(charge, "/amount/text"), text(charge, "/status")));
-                ui.label(egui::RichText::new(text(charge, "/key")).color(t.text_muted))
-                    .on_hover_text("The charge's idempotency key, as your provider's records show it");
-                if ui.button("Resolve").clicked() {
-                    *action = Some(Action::Resolve(index));
+    controls::section_head(ui, t, title, "");
+    quiet(ui, intro, t);
+    ui.add_space(t.space_s);
+    for (index, charge) in charges.iter().enumerate() {
+        let held = if path == Path::Unresolved { "held" } else { text(charge, "/status") };
+        let amount = format!("{} {held}", text(charge, "/amount/text"));
+        row(
+            ui,
+            &who(charge),
+            &made_by(charge),
+            &amount,
+            t,
+            |ui| key_of(ui, text(charge, "/key"), t),
+            |ui| {
+                let resolve = controls::button("Resolve").size(Size::Card).show(ui, t);
+                if resolve.on_hover_text("Record what your provider's records show for this charge").clicked() {
+                    *action = Some(Action::Resolve(path, index));
                 }
-                ui.end_row();
-            }
-        });
+            },
+        );
+    }
+    if goes_on(listing) {
+        quiet(ui, format!("{} charges in all; resolve these first.", count(listing, "/total")), t);
+    }
+}
+
+fn unresolved(ui: &mut egui::Ui, listing: &Value, t: &Tokens, action: &mut Option<Action>) {
+    let dropped = count(listing, "/dropped");
+    if dropped > 0 {
+        // Their charges were already settled or released; only the record of the decision went.
+        let older = if dropped == 1 { "1 older decision is".to_owned() } else { format!("{dropped} older decisions are") };
+        quiet(ui, format!("{older} no longer kept in the usage log; the charges they decided were already settled or released."), t);
+    }
+    let intro = "These jobs ended without NodeCraft learning whether your provider billed them (a lost reply, an error after \
+                 the request was sent), so their estimate still counts toward your budgets. Check each one against your \
+                 provider's billing records, then record the amount it billed, or that it never billed it. NodeCraft then \
+                 stops asking for that job's result, so run its card once more first if you still want it.";
+    open_charges(ui, listing, Path::Unresolved, ["Charges that may have been billed", intro], t, action);
+}
+
+/// The way back to the lists, and what is being decided.
+fn head(ui: &mut egui::Ui, back: &str, title: String, t: &Tokens, action: &mut Option<Action>) {
+    if controls::button(back).icon(Icon::Left).size(Size::Card).show(ui, t).clicked() {
+        *action = Some(Action::Back);
+    }
+    ui.add_space(t.space_s);
+    ui.add(egui::Label::new(Role::Title.text(title, t.text)).wrap());
+}
+
+/// What is known, one fact on each line.
+fn known<'a>(ui: &mut egui::Ui, t: &Tokens, facts: impl Iterator<Item = (&'a str, String)>) {
+    crate::floating::facts(ui, t, |ui| {
+        ui.spacing_mut().interact_size.y = Role::Name.line_height();
+        for (label, value) in facts {
+            ui.horizontal(|ui| {
+                ui.label(Role::Body.text(label, t.text_muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(egui::Label::new(Role::Name.text(value, t.text)).truncate()));
+            });
+        }
     });
-    if listing.get("next_offset").is_some_and(|next| !next.is_null()) {
-        ui.label(egui::RichText::new(format!("{} charges in all; resolve these first.", count(listing, "/total"))).color(t.text_muted));
+}
+
+/// A decision is looked at first, then confirmed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Preview,
+    Confirm,
+}
+
+/// What the two steps say on hover, for a group and for a charge.
+const GROUP_HOVERS: [&str; 2] = ["Check the decision and show what it changes, changing nothing", "Record this decision in the usage log"];
+const CHARGE_HOVERS: [&str; 2] = ["Check the decision and show the totals it leaves, changing nothing", "Record this in the usage log"];
+
+/// The panel's footer: the two steps. The second waits for the first.
+fn decide(ui: &mut egui::Ui, previewed: bool, [look, record]: [&str; 2], t: &Tokens) -> Option<Step> {
+    let mut step = None;
+    let why_not = (!previewed).then_some("Preview the decision first");
+    if controls::button("Confirm").look(Look::Primary).enabled(why_not).show(ui, t).on_hover_text(record).clicked() {
+        step = Some(Step::Confirm);
+    }
+    if controls::button("Preview").show(ui, t).on_hover_text(look).clicked() {
+        step = Some(Step::Preview);
+        ui.ctx().data_mut(|data| data.insert_temp(answered(), true));
+    }
+    step
+}
+
+/// Set while the answer to a preview hasn't been scrolled to yet.
+fn answered() -> egui::Id {
+    egui::Id::new("nodecraft.ownership.answered")
+}
+
+/// The last thing above the steps: what the preview found, or why the decision was refused.
+fn found(ui: &mut egui::Ui, outcome: Option<String>, refused: Option<&String>, t: &Tokens) {
+    let said = ui.scope(|ui| {
+        if let Some(outcome) = outcome {
+            ui.add_space(t.space_s);
+            crate::floating::facts(ui, t, |ui| ui.add(egui::Label::new(Role::Body.text(outcome, t.text)).wrap()));
+        }
+        if let Some(refused) = refused {
+            ui.add_space(t.space_s);
+            crate::feedback::inline_error(ui, t, refused);
+        }
+    });
+    if ui.data_mut(|data| data.remove_temp::<bool>(answered())).is_some() {
+        ui.scroll_to_rect_animation(said.response.rect, Some(egui::Align::Max), egui::style::ScrollAnimation::none());
     }
 }
 
 fn resolve_view(ui: &mut egui::Ui, resolving: &Resolving, t: &Tokens, action: &mut Option<Action>) {
     let c = &resolving.charge;
-    if ui.button("All charges").clicked() {
-        *action = Some(Action::Back);
+    head(ui, "All charges", who(c), t, action);
+    let facts = [
+        ("Idempotency key", text(c, "/key").to_owned()),
+        ("Session", short(text(c, "/session"))),
+        ("Open amount", format!("{} ({})", text(c, "/amount/text"), text(c, "/status"))),
+    ];
+    known(ui, t, facts.into_iter());
+    ui.add_space(t.space_s);
+    let question = "Your provider's records show it:";
+    ui.label(Role::Label.text(question, t.text_muted));
+    let mut billed = resolving.billed;
+    if controls::radios(ui, t, question, &mut billed, &[(true, "Billed"), (false, "Never billed")]).changed() {
+        *action = Some(Action::Billed(billed));
     }
-    ui.heading(format!("{} · {}", text(c, "/provider"), text(c, "/model")));
-    egui::Grid::new("resolve_charge").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
-        for (label, value) in [
-            ("Idempotency key", text(c, "/key").to_owned()),
-            ("Session", short(text(c, "/session"))),
-            ("Open amount", format!("{} ({})", text(c, "/amount/text"), text(c, "/status"))),
-        ] {
-            ui.label(label);
-            ui.label(value);
-            ui.end_row();
-        }
-    });
-    ui.add_space(t.control_gap);
-    ui.label("Your provider's records show it:");
-    ui.horizontal(|ui| {
-        for (billed, label) in [(true, "Billed"), (false, "Never billed")] {
-            if ui.radio(resolving.billed == billed, label).clicked() && resolving.billed != billed {
-                *action = Some(Action::Billed(billed));
-            }
-        }
-    });
     if resolving.billed {
-        ui.horizontal(|ui| {
-            ui.label(format!("Billed amount ({})", text(c, "/amount/currency")));
-            let mut amount = resolving.amount.clone();
-            if ui.add(egui::TextEdit::singleline(&mut amount).desired_width(t.card_width * 0.5)).changed() {
-                *action = Some(Action::Amount(amount));
-            }
-        });
-    }
-    if let Some(preview) = &resolving.preview {
-        let outcome = match text(preview, "/outcome") {
-            "settled" => format!("Settles at {}", text(preview, "/cost/text")),
-            _ => "Leaves the totals".to_owned(),
-        };
-        ui.label(format!(
-            "{outcome}. Afterwards this session's total is {} and the project's {}.",
-            text(preview, "/session_total/text"),
-            text(preview, "/project_total/text")
-        ));
-    }
-    if let Some(refused) = &resolving.refused {
-        ui.label(egui::RichText::new(refused).color(t.danger));
-    }
-    ui.horizontal(|ui| {
-        if ui.button("Preview").on_hover_text("Check the decision and show the totals it leaves, changing nothing").clicked() {
-            *action = Some(Action::ResolvePreview);
+        let mut amount = resolving.amount.clone();
+        let label = format!("Billed amount ({})", text(c, "/amount/currency"));
+        if (controls::Field { label: &label, ..Default::default() }).text(ui, t, &mut amount).changed() {
+            *action = Some(Action::Amount(amount));
         }
-        let confirm = ui
-            .add_enabled(resolving.preview.is_some(), egui::Button::new("Confirm"))
-            .on_hover_text("Record this in the usage log")
-            .on_disabled_hover_text("Preview the decision first");
-        if confirm.clicked() {
-            *action = Some(Action::ResolveConfirm);
+    }
+    if resolving.path == Path::Unresolved {
+        let mut note = resolving.note.clone();
+        let field =
+            controls::Field { label: "What you checked (optional)", empty: Some("e.g. invoice line"), limit: Some(MAX_NOTE_CHARS), ..Default::default() };
+        if field.text(ui, t, &mut note).changed() {
+            *action = Some(Action::Note(note));
         }
-    });
+    }
+    found(ui, resolving.outcome(), resolving.refused.as_ref(), t);
 }
 
 fn group_view(ui: &mut egui::Ui, group: &Group, t: &Tokens, action: &mut Option<Action>) {
     let d = &group.detail;
-    if ui.button("All groups").clicked() {
-        *action = Some(Action::Back);
-    }
-    ui.heading(format!("Session {} · {}", short(&group.session), group.currency));
-    ui.label(egui::RichText::new("When these charges were imported").color(t.text_muted));
-    egui::Grid::new("ownership_evidence").num_columns(2).spacing([t.control_gap * 2.0, t.control_gap]).show(ui, |ui| {
-        for (label, pointer) in [
-            ("This session's total", "/group/evidence/original_named/text"),
-            ("The earlier total", "/group/evidence/original_earlier/text"),
-            ("Open charges", "/group/evidence/original_open/text"),
-            ("Project total", "/group/evidence/original_project/text"),
-            ("This session's total could hold up to", "/group/max_named/text"),
-            ("The earlier total could hold up to", "/group/max_earlier/text"),
-        ] {
-            ui.label(label);
-            ui.label(text(d, pointer));
-            ui.end_row();
-        }
-    });
-    ui.add_space(t.control_gap);
-    let total = count(d, "/total");
-    ui.label(format!("{}. Tick the ones that belong to the other total.", charges(total)));
-    let rows = d.get("charges").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    egui::ScrollArea::vertical().max_height(t.minimap_height * 2.0).show(ui, |ui| {
-        egui::Grid::new("ownership_charges").num_columns(5).spacing([t.control_gap * 2.0, t.control_gap]).striped(true).show(ui, |ui| {
-            for charge in rows {
-                let (provider, key) = (text(charge, "/provider").to_owned(), text(charge, "/key").to_owned());
-                let mut other = group.except.contains(&(provider.clone(), key.clone()));
-                if ui.checkbox(&mut other, "Other total").changed() {
-                    *action = Some(Action::Toggle(provider.clone(), key.clone()));
-                }
-                ui.label(format!("{provider} · {}", text(charge, "/model"))).on_hover_text(format!(
-                    "Node {}, recorded at {} ms since 1970",
-                    text(charge, "/node"),
-                    count(charge, "/at_ms")
-                ));
-                ui.label(text(charge, "/amount/text"));
-                let kept = match text(charge, "/location") {
-                    "pending" => "waiting to settle",
-                    "evicted" => "only in the totals",
-                    _ => "in the usage list",
-                };
-                ui.label(format!("{}, {kept}", text(charge, "/status")));
-                ui.label(egui::RichText::new(&key).color(t.text_muted)).on_hover_text("The charge's idempotency key, as your provider's records show it");
-                ui.end_row();
+    head(ui, "All groups", format!("Session {} · {}", short(&group.session), group.currency), t, action);
+    controls::section_head(ui, t, "When these charges were imported", "");
+    let facts = [
+        ("This session's total", "/group/evidence/original_named/text"),
+        ("The earlier total", "/group/evidence/original_earlier/text"),
+        ("Open charges", "/group/evidence/original_open/text"),
+        ("Project total", "/group/evidence/original_project/text"),
+        ("This session's total could hold up to", "/group/max_named/text"),
+        ("The earlier total could hold up to", "/group/max_earlier/text"),
+    ];
+    known(ui, t, facts.into_iter().map(|(label, pointer)| (label, text(d, pointer).to_owned())));
+    controls::section_head(ui, t, &charges(count(d, "/total")), "");
+    quiet(ui, "Tick the ones that belong to the other total.", t);
+    ui.add_space(t.space_xs);
+    for charge in rows(d, "charges") {
+        let (provider, key) = (text(charge, "/provider"), text(charge, "/key"));
+        let kept = match text(charge, "/location") {
+            "pending" => "waiting to settle",
+            "evicted" => "only in the totals",
+            _ => "in the usage list",
+        };
+        let more = |ui: &mut egui::Ui| {
+            quiet(ui, format!("{}, {kept}", text(charge, "/status")), t);
+            key_of(ui, key, t);
+        };
+        row(ui, &who(charge), &made_by(charge), text(charge, "/amount/text"), t, more, |ui| {
+            let charge = (provider.to_owned(), key.to_owned());
+            let mut other = group.except.contains(&charge);
+            if controls::checkbox(ui, t, "Other total", &mut other).changed() {
+                *action = Some(Action::Toggle(charge.0, charge.1));
             }
         });
-    });
+    }
     let next = d.get("next_offset").and_then(Value::as_u64).and_then(|next| usize::try_from(next).ok());
     if group.offset > 0 || next.is_some() {
         ui.horizontal(|ui| {
-            if ui.add_enabled(group.offset > 0, egui::Button::new("Previous")).clicked() {
+            let first = (group.offset == 0).then_some("These are the first");
+            if controls::button("Previous").size(Size::Card).enabled(first).show(ui, t).clicked() {
                 *action = Some(Action::Page(group.offset.saturating_sub(PAGE)));
             }
             if let Some(next) = next
-                && ui.button("Next").clicked()
+                && controls::button("Next").size(Size::Card).show(ui, t).clicked()
             {
                 *action = Some(Action::Page(next));
             }
         });
     }
-    ui.add_space(t.control_gap);
-    ui.label("The rest are held by:");
-    ui.horizontal(|ui| {
-        for (holder, label) in [(Holder::Named, "This session's total"), (Holder::Earlier, "The earlier total")] {
-            if ui.radio(group.holder == holder, label).clicked() && group.holder != holder {
-                *action = Some(Action::Holder(holder));
-            }
-        }
-    });
-    if let Some(preview) = &group.preview {
-        ui.label(format!(
-            "{}: {} held by this session's total, {} by the earlier one; {} moves from the earlier total. Afterwards this session's total is {} and the earlier one {}.",
-            charges(count(preview, "/charges")),
-            count(preview, "/named"),
-            count(preview, "/earlier"),
-            text(preview, "/moved_from_earlier/text"),
-            text(preview, "/named_total/text"),
-            text(preview, "/earlier_total/text"),
-        ));
+    ui.add_space(t.space_s);
+    let question = "The rest are held by:";
+    ui.label(Role::Label.text(question, t.text_muted));
+    let mut holder = group.holder;
+    let holders = [(Holder::Named, "This session's total"), (Holder::Earlier, "The earlier total")];
+    if controls::radios(ui, t, question, &mut holder, &holders).changed() {
+        *action = Some(Action::Holder(holder));
     }
-    if let Some(refused) = &group.refused {
-        ui.label(egui::RichText::new(refused).color(t.danger));
-    }
-    ui.horizontal(|ui| {
-        if ui.button("Preview").on_hover_text("Check the decision and show what it changes, changing nothing").clicked() {
-            *action = Some(Action::Preview);
-        }
-        let confirm = ui
-            .add_enabled(group.preview.is_some(), egui::Button::new("Confirm"))
-            .on_hover_text("Record this decision in the usage log")
-            .on_disabled_hover_text("Preview the decision first");
-        if confirm.clicked() {
-            *action = Some(Action::Confirm);
-        }
-    });
+    found(ui, group.outcome(), group.refused.as_ref(), t);
 }
 
 #[cfg(test)]

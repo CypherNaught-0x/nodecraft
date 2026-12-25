@@ -12,7 +12,6 @@ description = "NodeCraft: session, command registry, undo stack, event bus and s
 workspace = true
 
 [dependencies]
-nodecraft-template-data.workspace = true
 nodecraft-exec = { workspace = true }
 nodecraft-catalog = { workspace = true }
 # Plugin data packages (#172): the store behind the plugin.* commands.
@@ -21,7 +20,7 @@ nodecraft-plugin-store = { workspace = true }
 nodecraft-nodes = { workspace = true }
 nodecraft-comfy = { workspace = true }
 # Adapters the catalog names (#409); the host builds them in `provider_setup`.
-nodecraft-providers = { workspace = true, features = ["openai-audio", "openai-images", "replicate", "runway", "seedream", "bfl", "gemini-images", "gemini-llm", "huggingface", "gemini-video", "google-veo", "google-tts", "google-gemini-images", "seedance", "fal", "tripo", "meshy", "higgsfield", "kling", "elevenlabs", "deepgram", "stability", "magnific", "comfy-cloud"] }
+nodecraft-providers = { workspace = true, features = ["all-adapters"] }
 nodecraft-gpu = { workspace = true }
 nodecraft-format = { workspace = true }
 craft-settings = { workspace = true }
@@ -32,6 +31,8 @@ nodecraft-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
+# The desktop log (rec-6) is the logger behind the `log` macros every crate uses.
+log.workspace = true
 nodecraft-media = { workspace = true, features = ["pdf"] }
 # Action nodes run their operations locally (#410).
 nodecraft-actions.workspace = true
@@ -41,6 +42,8 @@ ed25519-dalek = { workspace = true }
 # Fallible live execution identities; Web Crypto on wasm, OS entropy natively.
 getrandom = { version = "=0.3.4", features = ["wasm_js"] }
 serde_path_to_error.workspace = true
+# Today's date (when a model retires) on the web too, where std's clock panics.
+web-time = "=1.1.0"
 # Element bundles (#765): one library entry and its images in a stored ZIP.
 zip.workspace = true
 
@@ -48,38 +51,74 @@ zip.workspace = true
 # platform wrappers come from small audited crates). Native only: the browser has no keychain.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
+# This computer's fonts, for characters a card's fonts and Lato lack.
+fontdb.workspace = true
 # The run journal (#508) is replaced atomically, so a crash mid-save keeps the last one.
 craft-atomic.workspace = true
+# The bundled templates (#952); the browser unpacks its own copy.
+nodecraft-template-data.workspace = true
 # One bounded private verification workspace per process-wide background export slot.
 tempfile.workspace = true
 # Timeline renders (#109) run the ffmpeg the settings name; browsers have no video service.
 nodecraft-media = { workspace = true, features = ["video"] }
 
+[target.'cfg(windows)'.dependencies]
+# Which Windows this is, for the diagnostics report (rec-6). Microsoft's own small crate around the
+# system call, so there is no unsafe code here.
+windows-version = "=0.1.7"
+
+# The browser build carries the bundled templates compressed (build.rs, src/templates/packed.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+flate2 = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }
+nodecraft-template-data.workspace = true
+
 # Safe, pinned descriptor-relative filesystem calls for folder-authorized exports (#98).
 # rustix is audited and hides platform unsafe; NodeCraft code contains no unsafe.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["fs", "std"] }
+rustix = { version = "=1.1.6", features = ["fs", "std"] }
 
 [dev-dependencies]
+flate2 = { workspace = true }
 # Guard against allocations proportional to input-derived nested Timeline results.
 allocation-counter = "=0.8.1"
 nodecraft-media = { workspace = true, features = ["fixtures"] }
 nodecraft-provider-testkit = { workspace = true }
 # Exercise the real image adapter through the runner, not only a policy fixture.
-nodecraft-providers = { workspace = true, features = ["openai-audio", "openai-images", "replicate", "runway", "seedream", "bfl", "gemini-images", "gemini-llm", "huggingface", "gemini-video", "google-veo", "google-tts", "google-gemini-images", "seedance", "fal", "tripo", "meshy", "higgsfield", "kling", "elevenlabs", "deepgram", "stability", "magnific", "comfy-cloud"] }
+nodecraft-providers = { workspace = true, features = ["all-adapters"] }
 nodecraft-format = { workspace = true, features = ["validation-metrics"] }
 tempfile = { workspace = true }
+# Read back what an edit sends base64-encoded (#1060); the version providers pins.
+base64 = "=0.22.1"
 futures = { workspace = true, features = ["executor"] }
 serde_json = { workspace = true }
+# Read exported FCPXML back as an editor would, to check the rules editors enforce on import (#1066).
+roxmltree = "=0.20.0"
+# Write to a shared document as a newer version would.
+yrs = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Real native Reqwest/Driver fixtures need an entered reactor, not the virtual test runtime.
 tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }
+# Its helper crates don't build for the browser tests (`cargo xtask browser`).
+proptest.workspace = true
 
 # Integration tests: one binary, tests/it.rs, plus the ones that must run as their own binary.
 [[test]]
 name = "it"
 path = "tests/it.rs"
+
+# The example plugin import run in a real browser (#1038): wasm32 only, under wasm-bindgen-test.
+[[test]]
+name = "browser_plugins_wasm"
+path = "tests/browser_plugins_wasm.rs"
+
+# Installs the process's logger and panic hook (rec-6).
+[[test]]
+name = "desktop_log"
+path = "tests/desktop_log.rs"
 
 [[test]]
 name = "panic_hunt"
@@ -92,3 +131,8 @@ path = "tests/physical_zip64147.rs"
 [[test]]
 name = "template_catalog"
 path = "tests/template_catalog.rs"
+
+# Runs `tests/browser_plugins_wasm.rs` in a headless browser (#1038). Pinned to the release built
+# against the locked wasm-bindgen, which the runner (wasm-bindgen-cli) must match too.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "=0.3.79"

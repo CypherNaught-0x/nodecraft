@@ -1,4 +1,4 @@
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 struct View {
     catalog: Catalog,
@@ -29,7 +29,7 @@ fn ideogram34_real_picker_shows_the_fixed_price_and_selects_in_both_themes() {
         crate::theme::apply(&h.ctx, theme);
         h.run();
         assert_eq!(price_label(h.state().catalog.get("fal.ideogram-v3").unwrap()), "0.06 USD / call");
-        assert!(h.query_all_by_label_contains("0.06 USD / call").next().is_some());
+        assert!(facts(&h, "Ideogram V3 Balanced (fal)").contains("0.06 USD, per call"));
         h.get_by_label("Ideogram V3 Balanced (fal)").click();
         h.run();
         assert_eq!(h.state().outcome, Outcome::Chosen("fal.ideogram-v3".into()));

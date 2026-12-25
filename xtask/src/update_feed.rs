@@ -17,9 +17,11 @@ const SIGNATURE_FILE: &str = "nodecraft-update.json.sig";
 const PUBLIC_KEYS: &str = "packaging/update-key.pub";
 const SECRET_ENV: &str = "NODECRAFT_UPDATE_SIGNING_KEY";
 
-/// Each platform's payload: its feed target and its file name's ending after the version.
+/// Each platform's payload: its feed target and its file name's ending after the version. macOS is
+/// Apple Silicon only; the retired `macos-universal` payload is deliberately not mapped, so an Intel
+/// Mac is never offered an arm64 app (docs/decisions/2026-12-18-macos-apple-silicon-only.md).
 const PAYLOADS: &[(&str, &str)] = &[
-    ("macos-universal", "-macos-universal.app.zip"),
+    ("macos-arm64", "-macos-arm64.app.zip"),
     ("linux-x86_64", "-linux-x86_64.AppImage"),
     ("linux-aarch64", "-linux-aarch64.AppImage"),
     ("windows-x64", "-windows-x64.msi"),
@@ -28,31 +30,92 @@ const PAYLOADS: &[(&str, &str)] = &[
 
 pub fn key(root: &Path, rest: &[&str]) -> Result<(), String> {
     let [secret] = rest else {
-        return Err("usage: cargo xtask update-key <file for the private key, outside the repository>".into());
+        return Err("usage: cargo xtask update-key <file for the private key, outside the repository> | --check".into());
     };
+    if *secret == "--check" {
+        let public = std::fs::read_to_string(root.join(PUBLIC_KEYS)).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
+        println!("{}", check(&public, &std::env::var(SECRET_ENV).unwrap_or_default())?);
+        return Ok(());
+    }
     let secret = Path::new(secret);
+    let public = new_pair(root, &Pair { public: PUBLIC_KEYS, secret: SECRET_ENV }, secret)?;
+    println!("public key {public} added to {PUBLIC_KEYS}; commit it.");
+    println!("private key written to {}. Store it as the release secret, then delete the file:", secret.display());
+    println!("  gh secret set {SECRET_ENV} --env release < {}", secret.display());
+    println!("Do both before the next release, and take the \"can't install updates yet\" note out of docs/install.md (docs/releasing.md, owner checklist).");
+    Ok(())
+}
+
+/// Where a signing key's two halves live.
+pub struct Pair {
+    /// The committed file of public keys.
+    pub public: &'static str,
+    /// The secret holding the private key.
+    pub secret: &'static str,
+}
+
+/// Makes a key pair: the private key goes in the new file `secret`, the public one, returned as
+/// hex, is added to `pair`'s file.
+pub fn new_pair(root: &Path, pair: &Pair, secret: &Path) -> Result<String, String> {
+    let keys = root.join(pair.public);
+    let mut text = std::fs::read_to_string(&keys).map_err(|e| format!("{}: {e}", pair.public))?;
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).map_err(|e| format!("no randomness for a key: {e}"))?;
-    let signing = SigningKey::from_bytes(&seed);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(secret).map_err(|e| format!("{}: {e} (it must not exist yet)", secret.display()))?;
     std::io::Write::write_all(&mut file, format!("{}\n", hex(&seed)).as_bytes()).map_err(|e| format!("{}: {e}", secret.display()))?;
-    let public = hex(signing.verifying_key().as_bytes());
-    let keys = root.join(PUBLIC_KEYS);
-    let mut text = std::fs::read_to_string(&keys).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
+    let public = hex(SigningKey::from_bytes(&seed).verifying_key().as_bytes());
     if !text.ends_with('\n') {
         text.push('\n');
     }
     text.push_str(&public);
     text.push('\n');
-    std::fs::write(&keys, text).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
-    println!("public key {public} added to {PUBLIC_KEYS}; commit it.");
-    println!("private key written to {}. Store it as the release secret, then delete the file:", secret.display());
-    println!("  gh secret set {SECRET_ENV} --env release < {}", secret.display());
-    Ok(())
+    std::fs::write(&keys, text).map_err(|e| format!("{}: {e}", pair.public))?;
+    Ok(public)
+}
+
+/// The keys in the committed file `public`, as written.
+pub fn public_keys(root: &Path, public: &str) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(root.join(public)).map_err(|e| format!("{public}: {e}"))?;
+    Ok(key_lines(&text).map(str::to_owned).collect())
+}
+
+fn key_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// What a release built now can say about updates: the two halves of the key must both be there and
+/// belong together, or both be missing. With only one, the app would claim it can install updates
+/// no release provides, or a release would carry a feed every installed copy refuses.
+fn check(public: &str, secret: &str) -> Result<&'static str, String> {
+    let keys: Vec<&str> = key_lines(public).collect();
+    let secret = secret.trim();
+    match (keys.is_empty(), secret.is_empty()) {
+        (true, true) => Ok("No update key: this release has no update feed, and the app links its release notes instead of installing."),
+        (false, true) => Err(format!(
+            "{PUBLIC_KEYS} has a key but {SECRET_ENV} is not set, so the app would offer to install updates that no release signs. Store the private key in the `release` environment (docs/releasing.md), or remove the public key."
+        )),
+        (true, false) => Err(format!(
+            "{SECRET_ENV} is set but {PUBLIC_KEYS} has no key, so no copy of the app would accept the feed. Commit the public key first (docs/releasing.md)."
+        )),
+        (false, false) => {
+            let public = hex(signing_key(secret, SECRET_ENV)?.verifying_key().as_bytes());
+            if keys.iter().any(|key| key.eq_ignore_ascii_case(&public)) {
+                Ok("The update signing key matches: this release gets a signed update feed.")
+            } else {
+                Err(format!("{SECRET_ENV}'s public key {public} isn't in {PUBLIC_KEYS}, so the app would refuse this release's feed"))
+            }
+        }
+    }
+}
+
+/// The private key in `secret`, the value of the variable `name`.
+pub fn signing_key(secret: &str, name: &str) -> Result<SigningKey, String> {
+    let seed: [u8; 32] = unhex(secret.trim()).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| format!("{name} isn't 64 hex digits"))?;
+    Ok(SigningKey::from_bytes(&seed))
 }
 
 pub fn feed(root: &Path, rest: &[&str]) -> Result<(), String> {
@@ -61,14 +124,9 @@ pub fn feed(root: &Path, rest: &[&str]) -> Result<(), String> {
     };
     crate::version::validate(version)?;
     let secret = std::env::var(SECRET_ENV).map_err(|_| format!("{SECRET_ENV} is not set"))?;
-    let seed: [u8; 32] = unhex(secret.trim()).and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| format!("{SECRET_ENV} isn't 64 hex digits"))?;
-    let signing = SigningKey::from_bytes(&seed);
+    let signing = signing_key(&secret, SECRET_ENV)?;
     // A feed the app can't verify would only fail on people's machines: refuse it here.
-    let public = hex(signing.verifying_key().as_bytes());
-    let keys = std::fs::read_to_string(root.join(PUBLIC_KEYS)).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?;
-    if !keys.lines().map(str::trim).any(|line| line.eq_ignore_ascii_case(&public)) {
-        return Err(format!("{SECRET_ENV}'s public key {public} isn't in {PUBLIC_KEYS}, so the app would refuse this feed"));
-    }
+    check(&std::fs::read_to_string(root.join(PUBLIC_KEYS)).map_err(|e| format!("{PUBLIC_KEYS}: {e}"))?, &secret)?;
     let dir = Path::new(dir);
     let (body, found) = build(dir, version)?;
     std::fs::write(dir.join(FEED_FILE), &body).map_err(|e| format!("{FEED_FILE}: {e}"))?;
@@ -106,7 +164,7 @@ fn sign(key: &SigningKey, feed: &[u8]) -> String {
     hex(&key.sign(&message).to_bytes())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -137,15 +195,45 @@ mod tests {
     }
 
     #[test]
+    fn a_release_needs_both_halves_of_the_key_or_neither() {
+        // The seed the tests above sign with; no real key.
+        let secret = hex(&[7; 32]);
+        let public = hex(SigningKey::from_bytes(&[7; 32]).verifying_key().as_bytes());
+        let comments = "# Only comments.\n\n";
+        let with_key = format!("{comments}{}\n", public.to_uppercase());
+        assert!(check(comments, "").unwrap().starts_with("No update key"));
+        assert!(check(&with_key, &format!("{secret}\n")).unwrap().contains("signed update feed"));
+        for (keys, secret, why) in [
+            (with_key.as_str(), "", "is not set"),
+            (with_key.as_str(), " \n", "is not set"),
+            (comments, secret.as_str(), "has no key"),
+            (with_key.as_str(), &hex(&[8; 32]), "isn't in"),
+            (with_key.as_str(), "not a key", "64 hex digits"),
+        ] {
+            let error = check(keys, secret).unwrap_err();
+            assert!(error.contains(why), "{error}");
+            assert!(secret.trim().is_empty() || !error.contains(secret), "the private key must not be printed");
+        }
+    }
+
+    #[test]
     fn the_feed_lists_the_payloads_present() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("nodecraft-0.3.0-linux-x86_64.AppImage"), b"appimage").unwrap();
         std::fs::write(dir.path().join("nodecraft-0.3.0-windows-x64.msi"), b"msi").unwrap();
         // Another version's payload and other artifacts are left out.
         std::fs::write(dir.path().join("nodecraft-0.2.0-windows-arm64.msi"), b"old").unwrap();
-        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-universal.dmg"), b"dmg").unwrap();
+        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-arm64.dmg"), b"dmg").unwrap();
         let (body, found) = build(dir.path(), "0.3.0").unwrap();
         assert_eq!(found, ["linux-x86_64", "windows-x64"]);
+        // The macOS app bundle is the arm64 payload; a universal one is no longer published.
+        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-arm64.app.zip"), b"app").unwrap();
+        std::fs::write(dir.path().join("nodecraft-0.3.0-macos-universal.app.zip"), b"universal").unwrap();
+        let (with_mac, found) = build(dir.path(), "0.3.0").unwrap();
+        assert_eq!(found, ["linux-x86_64", "macos-arm64", "windows-x64"]);
+        let mac: serde_json::Value = serde_json::from_slice(&with_mac).unwrap();
+        assert_eq!(mac["targets"]["macos-arm64"]["file"], "nodecraft-0.3.0-macos-arm64.app.zip");
+        assert!(mac["targets"].get("macos-universal").is_none());
         let feed: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(feed["version"], "0.3.0");
         assert_eq!(feed["format"], 1);

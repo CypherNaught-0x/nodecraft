@@ -25,6 +25,8 @@ pub enum ErrorKind {
     Server,
     /// The provider replied with something that can't be read.
     Malformed,
+    /// The reply, or a finished file, is larger than NodeCraft takes.
+    TooLarge,
     /// The job no longer exists on the provider.
     NotFound,
     /// The job was cancelled.
@@ -39,7 +41,7 @@ pub enum ErrorKind {
 
 impl ErrorKind {
     /// Every kind, for lookups.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::BlockedContent,
         Self::UnsupportedInput,
         Self::Busy,
@@ -50,6 +52,7 @@ impl ErrorKind {
         Self::Network,
         Self::Server,
         Self::Malformed,
+        Self::TooLarge,
         Self::NotFound,
         Self::Cancelled,
         Self::JobFailed,
@@ -69,6 +72,7 @@ impl ErrorKind {
             Self::Network => "network error",
             Self::Server => "provider error",
             Self::Malformed => "unexpected reply",
+            Self::TooLarge => "too large",
             Self::NotFound => "job not found",
             Self::Cancelled => "cancelled",
             Self::Expired => "took too long",
@@ -88,6 +92,18 @@ impl ErrorKind {
     }
 }
 
+/// What a context-window refusal's message starts with (#84), so hosts that keep only the text can
+/// still tell it from other unsupported inputs. Planning's own refusal carries it too.
+pub const CONTEXT_LIMIT: &str = nodecraft_types::CONTEXT_LIMIT;
+/// What to do about a context-window refusal.
+pub const CONTEXT_LIMIT_FIX: &str = nodecraft_types::CONTEXT_LIMIT_FIX;
+
+/// Whether a failure's text tells of a context-window refusal: it carries
+/// [`ProviderError::context_limit`]'s message, whatever a host put before it.
+pub fn is_context_limit_text(text: &str) -> bool {
+    text.contains(CONTEXT_LIMIT)
+}
+
 /// A provider failure. The message is safe to show: it never contains keys or auth headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderError {
@@ -104,6 +120,17 @@ impl ProviderError {
 
     pub fn is_transient(&self) -> bool {
         self.kind.is_transient()
+    }
+
+    /// A refusal because the prompt and its inputs don't fit the model's context window (#84):
+    /// unsupported input, never retried, with what to do about it and the provider's own words.
+    pub fn context_limit(detail: &str) -> Self {
+        Self::new(ErrorKind::UnsupportedInput, format!("{CONTEXT_LIMIT}; {CONTEXT_LIMIT_FIX} (the provider said: {})", excerpt(detail.as_bytes())))
+    }
+
+    /// Whether this is a [`Self::context_limit`] refusal.
+    pub fn is_context_limit(&self) -> bool {
+        self.kind == ErrorKind::UnsupportedInput && self.message.starts_with(CONTEXT_LIMIT)
     }
 
     /// The error for an HTTP status from a provider API, with a short excerpt of the body.
@@ -155,6 +182,21 @@ mod tests {
     }
 
     #[test]
+    fn a_context_limit_says_what_to_do_and_is_never_retried() {
+        let e = ProviderError::context_limit("maximum context length is 8192 tokens\nyou sent 9000");
+        assert_eq!(e.kind, ErrorKind::UnsupportedInput);
+        assert!(!e.is_transient(), "running it again unchanged would fail the same way");
+        assert!(e.is_context_limit());
+        let shown = e.to_string();
+        assert!(shown.starts_with("input not supported: the prompt and its inputs are longer"), "{shown}");
+        assert!(shown.contains(CONTEXT_LIMIT_FIX) && shown.contains("8192 tokens you sent 9000"), "{shown}");
+        assert!(is_context_limit_text(&shown) && is_context_limit_text(&format!("the model failed: {shown}")));
+        assert!(!ProviderError::new(ErrorKind::UnsupportedInput, "bad format").is_context_limit());
+        assert!(!is_context_limit_text("input not supported: bad format"));
+        assert!(ProviderError::context_limit(&"x".repeat(10_000)).message.len() < 600, "the provider's words are capped");
+    }
+
+    #[test]
     fn all_lists_every_kind() {
         // Exhaustive, so a new kind fails to compile here until it is numbered and added to ALL.
         let position = |kind: ErrorKind| match kind {
@@ -168,10 +210,11 @@ mod tests {
             ErrorKind::Network => 7,
             ErrorKind::Server => 8,
             ErrorKind::Malformed => 9,
-            ErrorKind::NotFound => 10,
-            ErrorKind::Cancelled => 11,
-            ErrorKind::JobFailed => 12,
-            ErrorKind::Expired => 13,
+            ErrorKind::TooLarge => 10,
+            ErrorKind::NotFound => 11,
+            ErrorKind::Cancelled => 12,
+            ErrorKind::JobFailed => 13,
+            ErrorKind::Expired => 14,
         };
         for (i, kind) in ErrorKind::ALL.into_iter().enumerate() {
             assert_eq!(position(kind), i, "{kind:?}");

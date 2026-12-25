@@ -13,6 +13,8 @@ description = "Create one image with optional MagicPrompt. Fixed Balanced render
 latency_s=45
 quality=3
 pricing={type="per_call",price="0.06 USD"}
+price_source="https://fal.ai/models/fal-ai/ideogram/v3"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-image"
@@ -42,15 +44,22 @@ name="seed"
 label="Seed (optional)"
 control={type="unsigned",min="0",max="2147483647",step="1"}
 
+# Unit prices read 2026-12-22 on the model pages (https://fal.ai/models/<provider_model>). fal bills
+# FLUX by the megapixel, rounded up, without saying how many pixels that is, and Wan 2.2 by the
+# video second at 16 frames a second, without saying how a part of one counts. Quotes take the
+# larger reading, so they are the most a run can cost (`up_to`).
 [[model]]
 id="fal.flux-schnell"
 provider="fal"
 provider_model="fal-ai/flux/schnell"
 label="FLUX Schnell (fal)"
-description = "Quick image drafts from text in one to four steps. Usage pricing."
+description = "Quick image drafts from text in one to four steps. Priced per started megapixel."
 latency_s=30
 quality=3
-pricing={type="by_usage",currency="USD"}
+pricing={type="per_output_megapixel",width="width",height="height",images="num_images",decimal=true,first="0.003 USD",additional="0.003 USD"}
+price_source="https://fal.ai/models/fal-ai/flux/schnell"
+price_checked="2026-12-22"
+up_to=true
 
 [[model.modes]]
 id="text-to-image"
@@ -91,10 +100,13 @@ id="fal.wan22"
 provider="fal"
 provider_model="fal-ai/wan/v2.2-a14b/text-to-video"
 label="Wan 2.2 (fal)"
-description = "Create video from a text prompt with Wan 2.2. Usage pricing; waiting time depends on the clip."
+description = "Create video from a text prompt with Wan 2.2. Priced per second of video; waiting time depends on the clip."
 latency_s=30
 quality=3
-pricing={type="by_usage",currency="USD"}
+pricing={type="per_unit",unit="second_of_16_frames",price="0.04 USD",count="num_frames"}
+price_source="https://fal.ai/models/fal-ai/wan/v2.2-a14b/text-to-video"
+price_checked="2026-12-22"
+up_to=true
 
 [[model.modes]]
 id="text-to-video"
@@ -123,10 +135,13 @@ id="fal.wan22-i2v"
 provider="fal"
 provider_model="fal-ai/wan/v2.2-a14b/image-to-video"
 label="Wan 2.2 image to video (fal)"
-description = "Animate a first frame toward an optional last frame with Wan 2.2. Usage pricing."
+description = "Animate a first frame toward an optional last frame with Wan 2.2. Priced per second of video."
 latency_s=45
 quality=3
-pricing={type="by_usage",currency="USD"}
+pricing={type="per_unit_by_choice",unit="second_of_16_frames",count="num_frames",param="resolution",prices={"480p"="0.04 USD","580p"="0.06 USD","720p"="0.08 USD"}}
+price_source="https://fal.ai/models/fal-ai/wan/v2.2-a14b/image-to-video"
+price_checked="2026-12-22"
+up_to=true
 
 [[model.modes]]
 id="image-to-video"
@@ -161,10 +176,13 @@ id="fal.wan22-s2v"
 provider="fal"
 provider_model="fal-ai/wan/v2.2-14b/speech-to-video"
 label="Wan 2.2 speech to video (fal)"
-description = "Animate a portrait to a speech recording with Wan 2.2. Usage pricing; an output soundtrack is not yet verified."
+description = "Animate a portrait to a speech recording with Wan 2.2. Priced per second of video; an output soundtrack is not yet verified."
 latency_s=60
 quality=3
-pricing={type="by_usage",currency="USD"}
+pricing={type="per_unit_by_choice",unit="second_of_16_frames",count="num_frames",param="resolution",prices={"480p"="0.10 USD","580p"="0.15 USD","720p"="0.20 USD"}}
+price_source="https://fal.ai/models/fal-ai/wan/v2.2-14b/speech-to-video"
+price_checked="2026-12-22"
+up_to=true
 
 [[model.modes]]
 id="speech-to-video"
@@ -194,10 +212,13 @@ id="fal.kokoro"
 provider="fal"
 provider_model="fal-ai/kokoro/american-english"
 label="Kokoro (fal)"
-description = "Lightweight American English speech generation with voice and speed controls. Usage pricing."
+description = "Lightweight American English speech generation with voice and speed controls. Priced per 1,000 characters."
 latency_s=30
 quality=3
-pricing={type="by_usage",currency="USD"}
+pricing={type="per_unit",unit="thousand_characters",price="0.02 USD"}
+price_source="https://fal.ai/models/fal-ai/kokoro/american-english"
+price_checked="2026-12-22"
+up_to=true
 
 [[model.modes]]
 id="text-to-audio"
@@ -225,6 +246,8 @@ description = "Turn one image into a 3D model at the supported 512 resolution. P
 latency_s=30
 quality=3
 pricing={type="per_call",price="0.25 USD"}
+price_source="https://fal.ai/models/fal-ai/trellis-2"
+price_checked="2026-10-18"
 
 [[model.modes]]
 id="image-to-mesh"
@@ -236,6 +259,8 @@ name="seed"
 label="Seed (optional)"
 control={type="unsigned",min="0",max="4294967295",step="1"}
 
+# 0.00111 USD per compute second (read 2026-12-22): the time an image takes isn't published, so no
+# upper bound can be given.
 [[model]]
 id="fal.esrgan"
 provider="fal"
@@ -263,6 +288,8 @@ description = "Remove an image background without a prompt. Per-call estimate fo
 latency_s=30
 quality=3
 pricing={type="per_call",price="0.018 USD"}
+price_source="https://fal.ai/models/fal-ai/bria/background/remove"
+price_checked="2026-10-22"
 
 [[model.modes]]
 id="remove-background"
@@ -281,6 +308,8 @@ latency_s=600
 quality=3
 style_family="flux-1"
 pricing={type="per_unit",unit="thousand_steps",price="2 USD",count="steps"}
+price_source="https://fal.ai/models/fal-ai/flux-lora-fast-training"
+price_checked="2026-10-21"
 
 [[model.modes]]
 id="images-to-style"
@@ -304,11 +333,14 @@ id="fal.flux-lora"
 provider="fal"
 provider_model="fal-ai/flux-lora"
 label="FLUX with a style (fal)"
-description = "Generate images with a trained FLUX style. Usage pricing; the style must come from the supported trainer."
+description = "Generate images with a trained FLUX style. Priced per started megapixel; the style must come from the supported trainer."
 latency_s=30
 quality=4
 style_family="flux-1"
-pricing={type="by_usage",currency="USD"}
+pricing={type="per_output_megapixel",width="width",height="height",images="num_images",decimal=true,first="0.035 USD",additional="0.035 USD"}
+price_source="https://fal.ai/models/fal-ai/flux-lora"
+price_checked="2026-12-22"
+up_to=true
 
 [[model.modes]]
 id="styled"

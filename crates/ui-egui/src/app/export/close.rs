@@ -1,5 +1,7 @@
 //! Hold a native close request until the user chooses and the export releases its files.
 use super::NodeCraftApp;
+use crate::controls::{self, Look};
+use crate::type_roles::Role;
 use nodecraft_engine::export_job::{ExportPhase, ExportWatch};
 use std::time::Duration;
 
@@ -34,7 +36,10 @@ impl NodeCraftApp {
             }
             return;
         }
-        let busy = self.exports.work.is_some() || self.results_watch().is_some() || self.session.export_status().is_some_and(|status| status.result.is_none());
+        let busy = self.exports.work.is_some()
+            || self.results_watch().is_some()
+            || self.card_watch().is_some()
+            || self.session.export_status().is_some_and(|status| status.result.is_none());
         if matches!(self.exports.closing, Closing::Asking) && !busy {
             self.exports.closing = Closing::Idle;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -48,8 +53,16 @@ impl NodeCraftApp {
         }
     }
 
+    fn card_watch(&self) -> Option<ExportWatch> {
+        self.exports.card.as_ref().map(|card| &card.watch).filter(|watch| watch.status().result.is_none()).cloned()
+    }
+
     fn cancel_export_and_close(&mut self, ctx: &egui::Context) {
-        let watch = self.results_watch().or_else(|| self.session.export_watch());
+        let watch = self
+            .results_watch()
+            .or_else(|| self.exports.work.as_ref().and_then(|work| work.watch()).filter(|watch| watch.status().result.is_none()))
+            .or_else(|| self.card_watch())
+            .or_else(|| self.session.export_watch());
         if let Some(watch) = &watch {
             let status = watch.status();
             if status.result.is_none()
@@ -58,13 +71,14 @@ impl NodeCraftApp {
                 && let Err(error) = self.session.dispatch("export.cancel", &serde_json::json!({"id": status.id}))
                 && watch.status().cancellable
             {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         }
         // Do not start another numbered item or accept a later save-dialog answer.
         self.exports.pending = None;
         self.exports.results = None;
+        self.exports.card = None;
         self.exports.work = None;
         if let Some(watch) = watch {
             self.exports.closing = Closing::Waiting(watch);
@@ -84,28 +98,44 @@ impl NodeCraftApp {
         let tokens = *self.theme.tokens();
         let mut cancel_and_quit = false;
         let mut stay = false;
-        egui::Modal::new(egui::Id::new("export_close"))
-            .frame(egui::Frame::NONE.fill(tokens.panel_fill).inner_margin(tokens.card_padding))
-            .backdrop_color(tokens.canvas_bg)
-            .show(ctx, |ui| {
-                ui.heading(if asking {
-                    "An export is still running."
-                } else if finishing {
-                    "Finishing export before quitting…"
+        let restoring = self.restoring_backup();
+        let title = if asking && restoring {
+            "A backup is still being restored."
+        } else if asking {
+            "An export is still running."
+        } else if finishing {
+            "Finishing export before quitting…"
+        } else {
+            "Cancelling export before quitting…"
+        };
+        crate::floating::ask(ctx, egui::Id::new("export_close"), title, &tokens, |ui| {
+            let kept = if restoring {
+                "Nothing is restored if you cancel it."
+            } else if self.zip_running() {
+                "Nothing is saved if you cancel it."
+            } else {
+                "Completed files will be kept."
+            };
+            ui.label(Role::Body.text(kept, tokens.text));
+            if !asking {
+                ui.add(egui::Label::new(Role::Hint.text("NodeCraft will quit after the export releases its files.", tokens.text_muted)).wrap());
+            }
+            crate::floating::answers(ui, &tokens, |ui| {
+                let (words, look) = if asking && restoring {
+                    ("Keep restoring", Look::Primary)
+                } else if asking {
+                    ("Keep exporting", Look::Primary)
                 } else {
-                    "Cancelling export before quitting…"
-                });
-                ui.label("Completed files will be kept.");
-                if !asking {
-                    ui.label("NodeCraft will quit after the export releases its files.");
+                    ("Keep app open", Look::Secondary)
+                };
+                stay = controls::button(words).look(look).show(ui, &tokens).clicked();
+                if asking {
+                    let words = if restoring { "Cancel restoring and quit" } else { "Cancel export and quit" };
+                    let quit = controls::button(words).look(Look::Danger);
+                    cancel_and_quit = crate::floating::apart(ui, &tokens, quit).clicked();
                 }
-                ui.horizontal(|ui| {
-                    if asking {
-                        cancel_and_quit = ui.button("Cancel export and quit").clicked();
-                    }
-                    stay = ui.button(if asking { "Keep exporting" } else { "Keep app open" }).clicked();
-                });
             });
+        });
         if stay {
             self.exports.closing = Closing::Idle;
         } else if cancel_and_quit {

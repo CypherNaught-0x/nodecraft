@@ -112,6 +112,8 @@ fn identity_provider() -> MockProvider {
         tokens: None,
         billable_units: None,
         execution_ms: None,
+        silent: false,
+        cut_short: None,
         fail,
     };
     MockProvider::new(

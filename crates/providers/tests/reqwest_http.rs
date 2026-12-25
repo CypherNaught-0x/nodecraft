@@ -63,7 +63,7 @@ async fn replies_over_the_cap_are_refused() {
     let (url, _heads) = serve(vec![response("200 OK", "", &big)]);
     let http = ReqwestHttp::new().unwrap();
     let e = http.send(HttpRequest::get(url).max_response_bytes(1000)).await.unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Malformed);
+    assert_eq!(e.kind, ErrorKind::TooLarge);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -101,7 +101,7 @@ async fn streamed_bodies_without_a_length_are_capped() {
     let (url, _heads) = serve(vec![raw]);
     let http = ReqwestHttp::new().unwrap();
     let e = http.send(HttpRequest::get(url).max_response_bytes(1000)).await.unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Malformed);
+    assert_eq!(e.kind, ErrorKind::TooLarge);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -126,7 +126,7 @@ async fn downloads_through_the_transport_are_capped_and_hashed() {
     let d = nodecraft_providers::fetch_output(&http, &url, Some(nodecraft_media::MediaKind::Image), 1024).await.unwrap();
     assert_eq!(d.hash, nodecraft_media::ContentHash::of(png));
     let e = nodecraft_providers::fetch_output(&http, &url, None, 4).await.unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Malformed);
+    assert_eq!(e.kind, ErrorKind::TooLarge);
 }
 
 #[tokio::test(flavor = "current_thread")]

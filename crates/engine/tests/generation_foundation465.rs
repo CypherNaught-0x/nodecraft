@@ -55,6 +55,7 @@ fn catalog(unknown: bool) -> Catalog {
         message: "Choose two images for this fixture".into(),
     });
     model.parameter_contract = Some(contract);
+    (model.up_to, model.price_source, model.price_checked) = (false, None, None);
     model.pricing = if unknown {
         Pricing::ByUsage { currency: Currency::USD }
     } else {
@@ -512,8 +513,9 @@ fn production_missing_route_key_and_finite_budget_refuse_before_provider_work() 
     assert_eq!(q["allowed"], false);
     assert!(missing.captured.lock().unwrap().is_empty());
     assert_eq!(missing.http.calls.load(Ordering::SeqCst), 0);
-    let setup =
-        nodecraft_engine::provider_setup::build(&catalog(false), |_| Err(nodecraft_engine::provider_setup::Readiness::NeedsKey { account: "fal".into() }));
+    let setup = nodecraft_engine::provider_setup::build(&catalog(false), |_| {
+        Err::<Arc<dyn nodecraft_providers::Provider>, _>(nodecraft_engine::provider_setup::Readiness::NeedsKey { account: "fal".into() })
+    });
     assert!(setup.routing([(N, "fal")]).is_err());
     assert_eq!(missing.http.calls.load(Ordering::SeqCst), 0);
     let mut capped = fixture(false);

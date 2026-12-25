@@ -1,5 +1,5 @@
 //! Grok image/video rows and reference fees in the real picker.
-use super::*;
+use super::{tests::facts, *};
 use egui_kittest::{Harness, kittest::Queryable};
 struct View {
     catalog: Catalog,
@@ -45,7 +45,7 @@ fn grok31_picker_selects_the_matching_image_and_video_mode_and_shows_input_fees(
             if images > 0 {
                 assert!(price_label(h.state().catalog.get(id).unwrap()).contains("+ 0.01 USD / input image"));
             }
-            assert!(h.query_all_by_label_contains("Moderation failures may be billed").next().is_some());
+            assert!(facts(&h, label).contains("Moderation failures may be billed"));
             h.get_by_label(label).click();
             h.run();
             assert_eq!(h.state().outcome, Outcome::Chosen(id.into()));

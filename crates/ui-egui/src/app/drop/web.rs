@@ -102,7 +102,7 @@ impl NodeCraftApp {
             return;
         };
         if !pending.current(self) {
-            self.notice = Some("The document changed while reading files; nothing was added. Drop them again.".into());
+            self.notice = self.notices.warning("The document changed while reading files; nothing was added. Drop them again.");
             return;
         }
         let other_owner = crate::canvas::text_input_focused(ctx)
@@ -127,14 +127,14 @@ impl NodeCraftApp {
             // The deadline limits an unfinished read, not already-completed bytes.
             let now = ctx.input(|i| i.time);
             if !now.is_finite() || !pending.deadline.is_finite() || now >= pending.deadline {
-                self.notice = Some("The browser didn't finish reading files; nothing was added. Drop them again.".into());
+                self.notice = self.notices.error("The browser didn't finish reading files; nothing was added. Drop them again.");
                 return;
             }
             self.web_drop = Some(pending);
             return;
         }
         let Ok(reads) = pending.reads.try_borrow() else {
-            self.notice = Some("File reading failed unexpectedly; nothing was added.".into());
+            self.notice = self.notices.error("File reading failed unexpectedly; nothing was added.");
             return;
         };
         let mut skipped = pending.skipped.clone();
@@ -165,7 +165,7 @@ impl NodeCraftApp {
                 ids::node_id(self.session.document(), ("drop", self.session.revision(), index, pending.position.x.to_bits(), pending.position.y.to_bits()))
                     .filter(|id| !new_ids.contains(id));
             let Some(id) = fresh else {
-                self.notice = Some("Couldn't allocate node ids; try again.".into());
+                self.notice = self.notices.error("Couldn't make IDs for the new cards; try again.");
                 return;
             };
             new_ids.push(id);
@@ -175,6 +175,7 @@ impl NodeCraftApp {
             Ok(Imported::default())
         } else {
             let t = self.theme.tokens();
+            let heights = self.card_heights();
             nodecraft_engine::import::import_files_positioned(
                 &mut self.session,
                 pending.canvas,
@@ -183,7 +184,7 @@ impl NodeCraftApp {
                 &incoming,
                 &new_ids,
                 &[],
-                &|node, kinds| Self::creation_position(node, kinds, t),
+                &|node, kinds| Self::creation_position(node, kinds, heights, t),
             )
         };
         match result {
@@ -193,34 +194,39 @@ impl NodeCraftApp {
                 }
                 skipped.append(&mut imported.skipped);
                 imported.skipped = skipped;
-                self.notice = imported.notice();
+                // Only files left out are told: a partial drop is a warning.
+                self.notice = imported.notice().and_then(|notice| self.notices.warning(notice));
+                let at = pending.position;
+                drop(reads);
+                self.offer_rebuilds(imported.offers, imported.unoffered, at);
             }
-            Err(e) => self.notice = Some(e.message),
+            Err(e) => self.notice = self.notices.error(e.message),
         }
     }
 
-    /// Starts reading a browser drop at `position`.
+    /// Starts reading files dropped or chosen in the browser, the first of which goes to `position`. A
+    /// name comes without its file where the browser has none.
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn start_web_drop(&mut self, ctx: &egui::Context, files: &[egui::DroppedFileHandle], position: Position, step: f32) {
+    pub(super) fn start_web_drop(&mut self, ctx: &egui::Context, files: Vec<(String, Option<web_sys::File>)>, position: Position, step: f32) {
         if self.web_drop.is_some() {
-            self.notice = Some("File reading is still finishing. Try again in a moment.".into());
+            self.notice = self.notices.warning("File reading is still finishing. Try again in a moment.");
             return;
         }
-        let admissions = admit(files.iter().take(MAX_FILES).map(|file| file.web_file().map(|f| f.size())));
+        let admissions = admit(files.iter().take(MAX_FILES).map(|(_, file)| file.as_ref().map(|file| file.size())));
         let mut skipped = Vec::new();
         let mut reads = Vec::new();
         let mut started = Vec::new();
-        for (file, admission) in files.iter().zip(admissions) {
-            let name = name(file.path());
+        let more = files.len() > MAX_FILES;
+        for ((name, file), admission) in files.into_iter().zip(admissions) {
             match admission {
                 Admission::Skip(why) => skipped.push((name, why)),
                 Admission::Read => {
-                    started.push((reads.len(), file.web_file().cloned()));
+                    started.push((reads.len(), file));
                     reads.push((name, None));
                 }
             }
         }
-        if files.len() > MAX_FILES {
+        if more {
             skipped.push(("More files".into(), format!("at most {MAX_FILES} files are added at once")));
         }
         let reads = Rc::new(RefCell::new(reads));
@@ -252,7 +258,7 @@ impl NodeCraftApp {
             deadline: ctx.input(|i| i.time) + READ_SECONDS,
             _readers: readers,
         });
-        self.notice = Some("Reading dropped files…".into());
+        self.notice = Some("Reading files…".into());
     }
 }
 

@@ -1,0 +1,103 @@
+# Z.AI's general API (GLM; `providers::llm`, rig's Z.AI dialect, sending earlier turns' reasoning back as
+# `reasoning_content`, as Z.AI asks when tools are used), #1152.
+# Prices: https://docs.z.ai/guides/overview/pricing (read 2026-12-18). GLM-5.3's limits:
+# https://docs.z.ai/guides/llm/glm-5.3 (read 2026-12-18). Base URL: https://api.z.ai/api/paas/v4, per
+# https://docs.z.ai/guides/capabilities/thinking-mode (read 2026-12-18).
+# No up-front quote: both models always think, reasoning is billed as reply tokens, and these docs
+# don't say that `max_tokens` caps reasoning as well as the answer, so a quote on it might not be an
+# upper bound. Runs are admitted as of unknown price (as Groq's and xAI's are) and settle at the
+# per-token rates below once the reply reports its usage, reasoning included.
+
+# GLM-5.3: 1.40 USD / 1M input, 4.40 USD / 1M output (cached input 0.26); context 1M; max output 128K.
+[[model]]
+id = "zai.glm-5.3"
+provider = "zai"
+provider_model = "glm-5.3"
+label = "GLM-5.3"
+description = "Z.AI's GLM-5.3 for text reasoning and tool use. Usage pricing: no up-front quote."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 15
+quality = 4
+pricing = { type = "by_usage", currency = "USD" }
+price_source = "https://docs.z.ai/guides/overview/pricing"
+price_checked = "2026-12-18"
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.0014 USD", output = "0.0044 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+reads = { context_tokens = 1000000, max_output_tokens = 131072 }
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Reasoning may count against it, or come on top."
+control = { type = "unsigned", min = "1", max = "131072" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "zai.glm-5.3"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Reasoning may count against it, or come on top."
+control = { type = "unsigned", min = "1", max = "131072" }
+default = { type = "unsigned", value = "8192" }
+
+# GLM-5.3-Flash: 0.15 USD / 1M input, 0.50 USD / 1M output (cached input 0.03). Its limits aren't
+# stated on the pages read; 32,768 is NodeCraft's own cap on the request.
+[[model]]
+id = "zai.glm-5.3-flash"
+provider = "zai"
+provider_model = "glm-5.3-flash"
+label = "GLM-5.3 Flash"
+description = "Z.AI's fast GLM-5.3 Flash for text reasoning and tool use. Usage pricing: no up-front quote."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 8
+quality = 3
+pricing = { type = "by_usage", currency = "USD" }
+price_source = "https://docs.z.ai/guides/overview/pricing"
+price_checked = "2026-12-18"
+# Charged at these per-1000-token rates once the reply reports its usage.
+usage = { input = "0.00015 USD", output = "0.0005 USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Reasoning may count against it, or come on top."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "zai.glm-5.3-flash"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Requested completion limit. Reasoning may count against it, or come on top."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }

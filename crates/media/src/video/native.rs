@@ -1,3 +1,4 @@
+use super::foreign;
 use super::quota::{Budget, Usage};
 use super::*;
 use crate::ContentHash;
@@ -59,14 +60,23 @@ impl Drop for DirectoryGuard {
     }
 }
 const MAX_CACHE_ENTRIES: usize = 256;
-/// The one fixed VP9 encoding every output uses.
+/// The most things FFmpeg is remembered to have.
+const MAX_PRESENT: usize = 256;
+/// How long taking in a file may take, and how long reading a frame or a piece of one may.
+const STAGING: Duration = Duration::from_secs(10);
+const READING: Duration = Duration::from_secs(15);
+/// How long an encoder may get nowhere before it is stopped: long enough for a slow machine to
+/// work through a heavy stretch, short enough that a stuck one doesn't hold the queue.
+const STALLED: Duration = Duration::from_secs(300);
+/// The one VP9 encoding every output uses; [`compose::encoding`] sets the threads, the columns
+/// and the quality.
 const VP9: &[&str] = &[
     "-c:v",
     "libvpx-vp9",
     "-threads:v",
     "2",
     "-row-mt",
-    "0",
+    "1",
     "-tile-columns",
     "0",
     "-tile-rows",
@@ -86,22 +96,28 @@ const VP9: &[&str] = &[
     "-pix_fmt",
     "yuv420p",
 ];
-/// No input metadata survives into an output; colour is always declared BT.709 limited range.
-const TAGS: &[&str] = &[
-    "-map_metadata",
-    "-1",
-    "-map_chapters",
-    "-1",
-    "-color_primaries",
-    "bt709",
-    "-color_trc",
-    "bt709",
-    "-colorspace",
-    "bt709",
-    "-color_range",
-    "tv",
-    "-f",
-    "webm",
+/// What an encoder's arguments start with, so it writes how far it is to its output.
+const REPORT: &[&str] = &["-nostats", "-progress", "pipe:1"];
+/// No input metadata survives into an output, whatever its container.
+const METADATA: &[&str] = &["-map_metadata", "-1", "-map_chapters", "-1"];
+/// What is encoded always declares BT.709 limited range.
+const COLOR: &[&str] = &["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"];
+/// What decoding frames for a picture starts with. With `-copyts -start_at_zero` a frame's time is
+/// its time in the asset plus what the stream starts after the file.
+const FRAME_ARGS: &[&str] = &[
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-nostdin",
+    "-max_alloc",
+    "134217728",
+    "-filter_threads",
+    "1",
+    "-filter_complex_threads",
+    "1",
+    "-copyts",
+    "-start_at_zero",
+    "-noautorotate",
 ];
 #[derive(Default)]
 struct FrameCache {
@@ -232,6 +248,9 @@ impl RenderedVideo {
     }
     pub fn asset(&self) -> &VideoAsset {
         &self.asset
+    }
+    pub fn format(&self) -> VideoFormat {
+        if self.asset.mov { VideoFormat::Mp4 } else { VideoFormat::WebM }
     }
     pub fn hash(&self) -> ContentHash {
         self.asset.hash
@@ -401,7 +420,14 @@ impl VideoService {
             .map_err(|_| VideoError::Unavailable)?;
         Ok(VideoOpening { rx, cancel, consumed: false })
     }
-    fn submit<T: Send + 'static>(&self, work: impl FnOnce(&mut Context, &Arc<AtomicBool>) -> Result<T> + Send + 'static) -> Result<VideoJob<T>> {
+    /// Queues `work`. Its `budget` starts when a worker picks it up, so waiting for other videos
+    /// never uses it up: what is ahead in the queue has a limit of its own, and the job can still
+    /// be cancelled while it waits.
+    fn submit<T: Send + 'static>(
+        &self,
+        budget: Duration,
+        work: impl FnOnce(&mut Context, &Arc<AtomicBool>, Instant) -> Result<T> + Send + 'static,
+    ) -> Result<VideoJob<T>> {
         if self.control.closed.load(Ordering::Acquire) {
             return Err(VideoError::Closed);
         }
@@ -410,24 +436,37 @@ impl VideoService {
         let (tx, rx) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let c = Arc::clone(&cancel);
+        let status = Arc::new(JobStatus::default());
+        let working = Arc::clone(&status);
         let job = Box::new(move |ctx: &mut Context| {
             let _work_slot = work_slot;
-            let result = if c.load(Ordering::Acquire) || ctx.control.closed.load(Ordering::Acquire) { Err(VideoError::Cancelled) } else { work(ctx, &c) };
+            let result = if c.load(Ordering::Acquire) || ctx.control.closed.load(Ordering::Acquire) {
+                Err(VideoError::Cancelled)
+            } else {
+                working.start();
+                ctx.status = working;
+                deadline_after(budget).and_then(|deadline| work(ctx, &c, deadline))
+            };
             let result = if c.load(Ordering::Acquire) || ctx.control.closed.load(Ordering::Acquire) { Err(VideoError::Cancelled) } else { result };
             let _ = tx.send(result);
         });
         match self.tx.try_send(job) {
-            Ok(()) => Ok(VideoJob { rx, cancel, consumed: false, _slot: slot }),
+            Ok(()) => Ok(VideoJob { rx, cancel, status, consumed: false, _slot: slot }),
             Err(TrySendError::Full(_)) => Err(VideoError::Busy),
             Err(TrySendError::Disconnected(_)) => Err(VideoError::Closed),
         }
     }
     pub fn import(&self, source: Arc<[u8]>, policy: ColorPolicy) -> std::result::Result<VideoJob<VideoAsset>, (VideoError, Arc<[u8]>)> {
-        self.stage(source, move |ctx, bytes, c, deadline| ctx.import(bytes, policy, c, deadline))
+        self.stage(source, STAGING, move |ctx, bytes, c, deadline| ctx.import(bytes, policy, c, deadline))
     }
     /// Stage a sound-only file (WAV, Ogg, FLAC, MP3, AAC, M4A, or the sound of a video file).
     pub fn import_audio(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
-        self.stage(source, |ctx, bytes, c, deadline| ctx.import_audio(bytes, c, deadline))
+        self.stage(source, STAGING, |ctx, bytes, c, deadline| ctx.import_audio(bytes, probe::parse_audio, c, deadline))
+    }
+    /// Stage the sound of a video file to hear with its picture: its time 0 is the picture's
+    /// first frame, so sound that starts later has silence before it.
+    pub fn import_soundtrack(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
+        self.stage(source, STAGING, |ctx, bytes, c, deadline| ctx.import_audio(bytes, probe::parse_soundtrack, c, deadline))
     }
     /// Stage a decoded `width`×`height` RGBA picture to hold on a timeline.
     pub fn stage_still(&self, rgba: Arc<[u8]>, width: u32, height: u32) -> std::result::Result<VideoJob<StillAsset>, (VideoError, Arc<[u8]>)> {
@@ -435,7 +474,7 @@ impl VideoService {
         if width == 0 || height == 0 || width > 8192 || height > 8192 || expected != u64::try_from(rgba.len()).ok() {
             return Err((VideoError::Invalid, rgba));
         }
-        self.stage(rgba, move |ctx, bytes, c, deadline| {
+        self.stage(rgba, STAGING, move |ctx, bytes, c, deadline| {
             let (pin, _, hash) = ctx.write_staged(bytes, &[b"still", &width.to_le_bytes(), &height.to_le_bytes()], c, deadline)?;
             Ok(StillAsset { pin, width, height, hash })
         })
@@ -443,6 +482,7 @@ impl VideoService {
     fn stage<T: Send + 'static>(
         &self,
         source: Arc<[u8]>,
+        budget: Duration,
         work: impl FnOnce(&mut Context, &[u8], &Arc<AtomicBool>, Instant) -> Result<T> + Send + 'static,
     ) -> std::result::Result<VideoJob<T>, (VideoError, Arc<[u8]>)> {
         if source.len() > self.control.budget.limits.input {
@@ -452,12 +492,8 @@ impl VideoService {
             Ok(v) => v,
             Err(e) => return Err((e, source)),
         };
-        let deadline = match deadline_after(Duration::from_secs(10)) {
-            Ok(value) => value,
-            Err(error) => return Err((error, source)),
-        };
         let retained = Arc::clone(&source);
-        match self.submit(move |ctx, c| {
+        match self.submit(budget, move |ctx, c, deadline| {
             let _input = lease;
             work(ctx, &retained, c, deadline)
         }) {
@@ -467,20 +503,19 @@ impl VideoService {
     }
     /// Read at most 1 MiB without exposing the scratch path or doing filesystem I/O on this thread.
     pub fn read_chunk(&self, asset: &VideoAsset, offset: u64, length: usize) -> Result<VideoJob<VideoChunk>> {
-        self.read_pin(&asset.pin, offset, length)
+        self.read_pin(&asset.pin, offset, length, READING)
     }
     /// [`VideoService::read_chunk`] for a staged sound.
     pub fn read_audio_chunk(&self, asset: &AudioAsset, offset: u64, length: usize) -> Result<VideoJob<VideoChunk>> {
-        self.read_pin(&asset.pin, offset, length)
+        self.read_pin(&asset.pin, offset, length, READING)
     }
-    fn read_pin(&self, pin: &Arc<Pin>, offset: u64, length: usize) -> Result<VideoJob<VideoChunk>> {
+    fn read_pin(&self, pin: &Arc<Pin>, offset: u64, length: usize, budget: Duration) -> Result<VideoJob<VideoChunk>> {
         self.check_pin(pin)?;
         if length == 0 || length > 1024 * 1024 {
             return Err(VideoError::Invalid);
         }
-        let deadline = deadline_after(Duration::from_secs(15))?;
         let pin = Arc::clone(pin);
-        self.submit(move |ctx, c| {
+        self.submit(budget, move |ctx, c, deadline| {
             check_deadline(deadline)?;
             use std::io::{Seek, SeekFrom};
             let lease = ctx.control.budget.reserve(Usage { bytes: length.saturating_add(64), ..Usage::default() })?;
@@ -507,9 +542,8 @@ impl VideoService {
     }
     pub fn frame(&self, asset: &VideoAsset, request: FrameRequest) -> Result<VideoJob<VideoFrame>> {
         self.check(asset)?;
-        let deadline = deadline_after(Duration::from_secs(15))?;
         let asset = asset.clone();
-        self.submit(move |ctx, c| ctx.frame(&asset, request, c, deadline))
+        self.submit(READING, move |ctx, c, deadline| ctx.frame(&asset, request, c, deadline))
     }
     fn check(&self, a: &VideoAsset) -> Result<()> {
         self.check_pin(&a.pin)
@@ -539,13 +573,15 @@ impl VideoService {
             }
         };
         let admission = Arc::new(RenderAdmission { control: Arc::clone(&self.control), writer_ready: AtomicBool::new(false), _lease: lease });
-        let deadline = deadline_after(Duration::from_secs(600))?;
+        // The frames may take a while to arrive: never less than ten minutes for them all.
+        let duration_us = u64::from(spec.count).saturating_mul(u64::from(spec.fps.1)).saturating_mul(1_000_000) / u64::from(spec.fps.0.max(1));
+        let budget = compose::render_budget(spec.width, spec.height, spec.fps, duration_us).max(Duration::from_secs(600));
         let (tx, rx) = mpsc::sync_channel(2);
         let control = Arc::clone(&self.control);
         let finish = Arc::new(AtomicBool::new(false));
         let worker_finish = Arc::clone(&finish);
         let worker_admission = Arc::clone(&admission);
-        let job = self.submit(move |ctx, c| ctx.render(spec, rx, worker_finish, c, deadline, worker_admission))?;
+        let job = self.submit(budget, move |ctx, c, deadline| ctx.render(spec, rx, worker_finish, c, deadline, worker_admission))?;
         let cancel = Arc::clone(&job.cancel);
         Ok((FrameSender { tx, spec, next: 0, cancel, control, finish, finished: false, admission }, job))
     }
@@ -678,10 +714,12 @@ struct Context {
     control: Arc<Control>,
     registry: Arc<Mutex<RecordRegistry>>,
     cache: Arc<Mutex<FrameCache>>,
-    /// The `ffmpeg -h` topics already found present, so sound checks each one once.
+    /// The `ffmpeg -h` topics and encoders already found to work, so each is checked once.
     present: Arc<Mutex<BTreeSet<String>>>,
     /// Successfully parsed file-loading syntax for complex filters, checked on first compose.
     filter_script_option: Option<&'static str>,
+    /// The job being worked on.
+    status: Arc<JobStatus>,
 }
 impl Context {
     fn open(config: ServiceConfig, closed: Arc<AtomicBool>, deadline: Instant) -> Result<Self> {
@@ -748,6 +786,7 @@ impl Context {
             cache: Arc::new(Mutex::new(cache)),
             present: Arc::new(Mutex::new(BTreeSet::new())),
             filter_script_option: None,
+            status: Arc::default(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         for (tool, arg) in [(ctx.config.tools.ffmpeg.clone(), "-version"), (ctx.config.tools.ffprobe.clone(), "-version")] {
@@ -897,18 +936,47 @@ impl Context {
             &dir,
             input,
             cap,
-            process::Watchdog { cancel, closed: &closed, deadline, counters: Some(Arc::clone(&self.control.counters)) },
+            process::Watchdog {
+                cancel,
+                closed: &closed,
+                deadline,
+                counters: Some(Arc::clone(&self.control.counters)),
+                status: &self.status,
+                progress: None,
+                sink: None,
+            },
             &mut || {},
         )
         .map(|r| r.bytes)
     }
+    /// [`Context::run`], with the tool's output handed to `sink` as it comes.
+    fn hand(&mut self, tool: &Path, args: &[std::ffi::OsString], sink: process::Sink, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
+        check_deadline(deadline)?;
+        let _capture = self.control.budget.reserve(Usage { bytes: 65536, ..Usage::default() })?;
+        let closed = Arc::clone(&self.control.closed);
+        let dir = self.dir.clone();
+        let watchdog = process::Watchdog {
+            cancel,
+            closed: &closed,
+            deadline,
+            counters: Some(Arc::clone(&self.control.counters)),
+            status: &self.status,
+            progress: None,
+            sink: Some(sink),
+        };
+        process::run(tool, args, &dir, None, 0, watchdog, &mut || {}).map(|_| ())
+    }
     fn record(&mut self, bytes: u64) -> Result<(Arc<Pin>, PathBuf)> {
+        self.record_as(bytes, "")
+    }
+    /// [`Context::record`], its name ending in `suffix` for a tool that goes by it.
+    fn record_as(&mut self, bytes: u64, suffix: &'static str) -> Result<(Arc<Pin>, PathBuf)> {
         let lease = self.control.budget.reserve(Usage { bytes: 4608, disk: bytes, records: 1, ..Usage::default() })?;
         let (pin, path, guard) = {
             let mut registry = self.registry.lock().map_err(|_| VideoError::Closed)?;
             registry.next = registry.next.checked_add(1).ok_or(VideoError::Limit)?;
             let id = registry.next;
-            let path = self.dir.join(format!("asset-{id}"));
+            let path = self.dir.join(format!("asset-{id}{suffix}"));
             let pin = Arc::new(Pin { control: Arc::clone(&self.control), id });
             registry.records.push(Record {
                 id,
@@ -925,6 +993,19 @@ impl Context {
         created?;
         Ok((pin, path))
     }
+    /// Whether something was [`Context::remember`]ed.
+    fn known(&self, key: &str) -> bool {
+        self.present.lock().is_ok_and(|present| present.contains(key))
+    }
+    /// Notes that FFmpeg has something, so it is asked for once. There are few codecs, filters and
+    /// picture sizes, but the set stays small whatever comes in.
+    fn remember(&self, key: String) {
+        if let Ok(mut present) = self.present.lock()
+            && present.len() < MAX_PRESENT
+        {
+            present.insert(key);
+        }
+    }
     fn path(&self, a: &VideoAsset) -> Result<PathBuf> {
         self.pin_path(&a.pin)
     }
@@ -939,38 +1020,57 @@ impl Context {
             .ok_or(VideoError::Invalid)
     }
     fn probe(&mut self, path: &Path, mov: bool, policy: ColorPolicy, count: bool, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<VideoMetadata> {
+        probe::parse(&self.report(path, mov, count, cancel, deadline)?, policy)
+    }
+    /// What `ffprobe` says about the video at `path`, with its frames counted when `count`.
+    fn report(&mut self, path: &Path, mov: bool, count: bool, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<Vec<u8>> {
         let _parse = self.control.budget.reserve(Usage { bytes: 2 * 1024 * 1024, ..Usage::default() })?;
         let mut args = process::args(&["-v", "error", "-max_alloc", "134217728"]);
         args.extend(probe::input_args(mov));
         if count {
             args.extend(process::args(&["-count_frames"]));
         }
-        args.extend(process::args(&["-show_entries","stream=index,codec_name,codec_type,width,height,pix_fmt,field_order,color_space,color_primaries,color_transfer,color_range,sample_aspect_ratio,time_base,start_pts,start_time,duration_ts,duration,avg_frame_rate,nb_read_frames:stream_tags=rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration","-of","json","-i"]));
+        args.extend(process::args(&["-show_entries","stream=index,codec_name,codec_type,width,height,pix_fmt,field_order,color_space,color_primaries,color_transfer,color_range,sample_aspect_ratio,time_base,start_pts,start_time,duration_ts,duration,avg_frame_rate,nb_read_frames:stream_tags=rotate,DURATION:stream_side_data=rotation,displaymatrix,dv_profile:format=start_time,duration","-of","json","-i"]));
         args.push(path.as_os_str().to_owned());
         let tool = self.config.tools.ffprobe.clone();
-        let bytes = self.run(&tool, &args, None, 262144, cancel, deadline)?;
-        probe::parse(&bytes, policy)
+        self.run(&tool, &args, None, 262144, cancel, deadline)
     }
     fn import(&mut self, source: &[u8], policy: ColorPolicy, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<VideoAsset> {
-        let mov = match crate::sniff(source).map(|s| s.mime) {
-            Some("video/mp4" | "video/quicktime") => true,
-            Some("video/webm" | "video/x-matroska") => false,
-            _ => return Err(VideoError::Unsupported),
-        };
+        let mov = convert::container(source)?;
         let (pin, path, hash) = self.write_staged(source, &[], cancel, deadline)?;
-        let metadata = self.probe(&path, mov, policy, false, cancel, deadline)?;
+        let report = self.report(&path, mov, false, cancel, deadline)?;
+        let metadata = match probe::parse(&report, policy) {
+            Ok(metadata) => metadata,
+            // Not one that is edited: say what it is when it could be made one.
+            Err(error) => {
+                let undeclared = policy == ColorPolicy::RequireDeclared && probe::parse(&report, ColorPolicy::default()).is_ok();
+                let Ok(video) = foreign::parse(&report) else { return Err(error) };
+                if undeclared {
+                    return Err(error);
+                }
+                self.status.explain(Some(video.name));
+                return Err(VideoError::NeedsConversion);
+            }
+        };
         check_deadline(deadline)?;
         Ok(VideoAsset { pin, metadata: Arc::new(metadata), hash, mov })
     }
-    fn import_audio(&mut self, source: &[u8], cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<AudioAsset> {
+    fn import_audio(&mut self, source: &[u8], parse: fn(&[u8]) -> Result<AudioMetadata>, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<AudioAsset> {
         let demuxer = crate::sniff(source).and_then(|s| probe::audio_demuxer(s.mime)).ok_or(VideoError::Unsupported)?;
         let (pin, path, hash) = self.write_staged(source, &[], cancel, deadline)?;
-        let metadata = self.probe_audio(&path, demuxer, cancel, deadline)?;
+        let metadata = self.probe_audio(&path, demuxer, parse, cancel, deadline)?;
         check_deadline(deadline)?;
         Ok(AudioAsset { pin, metadata: Arc::new(metadata), hash, demuxer })
     }
     /// The first decodable sound in the file at `path`, read with `demuxer`.
-    fn probe_audio(&mut self, path: &Path, demuxer: &'static str, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<AudioMetadata> {
+    fn probe_audio(
+        &mut self,
+        path: &Path,
+        demuxer: &'static str,
+        parse: fn(&[u8]) -> Result<AudioMetadata>,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<AudioMetadata> {
         let _parse = self.control.budget.reserve(Usage { bytes: 2 * 1024 * 1024, ..Usage::default() })?;
         let mut args = process::args(&["-v", "error", "-max_alloc", "134217728"]);
         args.extend(probe::audio_input_args(demuxer));
@@ -984,7 +1084,7 @@ impl Context {
         args.push(path.as_os_str().to_owned());
         let tool = self.config.tools.ffprobe.clone();
         let bytes = self.run(&tool, &args, None, 262144, cancel, deadline)?;
-        probe::parse_audio(&bytes)
+        parse(&bytes)
     }
     /// Copy `source` into a fresh scratch record, hashing `salt` and then the bytes.
     fn write_staged(&mut self, source: &[u8], salt: &[&[u8]], cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<(Arc<Pin>, PathBuf, ContentHash)> {
@@ -1023,51 +1123,15 @@ impl Context {
         }
         let cache_request = r;
         let m = &asset.metadata;
-        let mut r = r;
-        if !r.upscale {
-            let dw = (u64::from(m.width) * u64::from(m.sar.0)).div_ceil(u64::from(m.sar.1));
-            let dh = u64::from(m.height);
-            let (dw, dh) = if matches!(m.rotation, 90 | 270) { (dh, dw) } else { (dw, dh) };
-            r.width = r.width.min(u32::try_from(dw.min(2048)).map_err(|_| VideoError::Limit)?);
-            r.height = r.height.min(u32::try_from(dh.min(2048)).map_err(|_| VideoError::Limit)?);
-        }
-        let mut w = u64::from(m.width) * u64::from(m.sar.0);
-        let mut h = u64::from(m.height) * u64::from(m.sar.1);
-        if matches!(m.rotation, 90 | 270) {
-            std::mem::swap(&mut w, &mut h)
-        }
-        let (w, h) = if w * u64::from(r.height) > h * u64::from(r.width) {
-            (u64::from(r.width), (h * u64::from(r.width) / w).max(1))
-        } else {
-            ((w * u64::from(r.height) / h).max(1), u64::from(r.height))
-        };
-        let (w, h) = (u32::try_from(w).map_err(|_| VideoError::Limit)?, u32::try_from(h).map_err(|_| VideoError::Limit)?);
-        if u64::from(w) * u64::from(h) > self.config.limits.preview_pixels {
-            return Err(VideoError::Limit);
-        }
+        let (w, h) = fitted(m, r, self.config.limits.preview_pixels)?;
         let bytes = usize::try_from(u64::from(w) * u64::from(h) * 4).map_err(|_| VideoError::Limit)?;
         let lease = self.control.budget.reserve(Usage { bytes: bytes.saturating_add(128), ..Usage::default() })?;
-        let mut args = process::args(&[
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-max_alloc",
-            "134217728",
-            "-filter_threads",
-            "1",
-            "-filter_complex_threads",
-            "1",
-            "-copyts",
-            "-start_at_zero",
-            "-noautorotate",
-        ]);
+        let mut args = process::args(FRAME_ARGS);
         args.extend(probe::input_args(asset.mov));
         // Seeking on the input jumps to the keyframe before the time and decodes only from
         // there (still exactly to the time), so a late frame costs no more than an early one.
         let u = m.stream_start - m.format_start + i128::from(r.time_us);
-        let time = format!("{}.{:06}", u / 1_000_000, u % 1_000_000);
-        args.extend(process::args(&["-ss", &time, "-i"]));
+        args.extend(process::args(&["-ss", &frames::plain_seconds(u), "-i"]));
         args.push(self.path(asset)?.into_os_string());
         let map = format!("0:{}", m.stream);
         args.extend(process::args(&[
@@ -1124,13 +1188,16 @@ impl Context {
         }
         Ok(())
     }
-    /// Run an encoder writing `path`, stopping it once the file outgrows `quota`.
+    /// Run an encoder writing `path`, stopping it once the file outgrows `quota` or it has got
+    /// nowhere for a while. It reports how much of the `total` it has done, so `args` has [`REPORT`].
+    #[expect(clippy::too_many_arguments, reason = "one call per kind of output, each with its own of every one")]
     fn encode(
         &mut self,
         args: &[std::ffi::OsString],
         path: &Path,
         quota: u64,
         input: Option<process::Input>,
+        (unit, total): (process::Unit, u64),
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<()> {
@@ -1145,7 +1212,15 @@ impl Context {
             &dir,
             input,
             0,
-            process::Watchdog { cancel: &process_cancel, closed: &closed, deadline, counters: Some(Arc::clone(&self.control.counters)) },
+            process::Watchdog {
+                cancel: &process_cancel,
+                closed: &closed,
+                deadline,
+                counters: Some(Arc::clone(&self.control.counters)),
+                status: &self.status,
+                progress: Some(process::Progress { unit, total, stall: STALLED }),
+                sink: None,
+            },
             &mut || {
                 if cancel.load(Ordering::Acquire) {
                     process_cancel.store(true, Ordering::Release);
@@ -1163,9 +1238,17 @@ impl Context {
         Ok(())
     }
     /// Hash a finished output and shrink its disk reservation to the `size` it took.
-    fn seal(&mut self, pin: Arc<Pin>, path: &Path, metadata: VideoMetadata, size: u64, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<VideoAsset> {
+    fn seal(
+        &mut self,
+        pin: Arc<Pin>,
+        path: &Path,
+        (metadata, mov): (VideoMetadata, bool),
+        size: u64,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<VideoAsset> {
         let hash = self.seal_file(&pin, path, size, cancel, deadline)?;
-        Ok(VideoAsset { pin, metadata: Arc::new(metadata), hash, mov: false })
+        Ok(VideoAsset { pin, metadata: Arc::new(metadata), hash, mov })
     }
     /// The hash of the finished output at `path`, its disk reservation shrunk to `size`.
     fn seal_file(&mut self, pin: &Pin, path: &Path, size: u64, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<ContentHash> {
@@ -1202,6 +1285,7 @@ impl Context {
         deadline: Instant,
         admission: Arc<RenderAdmission>,
     ) -> Result<RenderedVideo> {
+        let output = self.output((spec.format, spec.quality), (spec.width, spec.height), spec.fps, false, cancel, deadline)?;
         let quota = self.config.limits.output;
         let (pin, path) = self.record(quota.checked_add(64 * 1024 * 1024).ok_or(VideoError::Limit)?)?;
         let rgb_len = spec.bytes()?.checked_div(4).and_then(|n| n.checked_mul(3)).ok_or(VideoError::Limit)?;
@@ -1210,6 +1294,7 @@ impl Context {
         let closed = Arc::clone(&self.control.closed);
         let stop = Arc::new(AtomicBool::new(false));
         let writer_stop = Arc::clone(&stop);
+        let status = Arc::clone(&self.status);
         let input = process::Input {
             stop,
             write: Box::new(move |out| {
@@ -1239,7 +1324,10 @@ impl Context {
                             composite(&frame.packet.rgba, &mut rgb, spec.background)?;
                             out.write_all(&rgb).map_err(|_| VideoError::Io)?;
                             next += 1;
+                            status.touch();
                         }
+                        // Waiting for the next frame isn't the encoder being stuck.
+                        Err(mpsc::RecvTimeoutError::Timeout) if next < spec.count => status.touch(),
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
                             return if next == spec.count && finish.load(Ordering::Acquire) { Ok(()) } else { Err(VideoError::Cancelled) };
@@ -1260,6 +1348,9 @@ impl Context {
             "1",
             "-filter_complex_threads",
             "1",
+        ]);
+        args.extend(output.device.iter().map(Into::into));
+        args.extend(process::args(&[
             "-f",
             "rawvideo",
             "-pixel_format",
@@ -1276,14 +1367,16 @@ impl Context {
             "-sn",
             "-dn",
             "-vf",
-            "scale=iw:ih:flags=bilinear:in_range=pc:out_range=pc:out_color_matrix=bt709,format=yuv444p,colorspace=iall=bt709:itrc=srgb:irange=pc:all=bt709:range=tv:format=yuv420p:fast=0:dither=none",
-        ]);
-        args.extend(process::args(&compose::encoding(spec.quality)));
+        ]));
+        const FILTER: &str = "scale=iw:ih:flags=bilinear:in_range=pc:out_range=pc:out_color_matrix=bt709,format=yuv444p,colorspace=iall=bt709:itrc=srgb:irange=pc:all=bt709:range=tv:format=yuv420p:fast=0:dither=none";
+        args.push(output.filter.map_or_else(|| FILTER.to_owned(), |last| format!("{FILTER},{last}")).into());
+        args.extend(process::args(REPORT));
+        args.extend(output.video.iter().map(Into::into));
         args.extend(process::args(&["-fps_mode", "passthrough", "-frames:v", &spec.count.to_string()]));
-        args.extend(process::args(TAGS));
+        args.extend(output.container.iter().map(Into::into));
         args.extend(process::args(&["-fs", &quota.to_string()]));
         args.push(path.as_os_str().to_owned());
-        self.encode(&args, &path, quota, Some(input), cancel, deadline)?;
+        self.encode(&args, &path, quota, Some(input), (process::Unit::Frames, u64::from(spec.count)), cancel, deadline)?;
         if Instant::now() >= deadline {
             return Err(VideoError::Timeout);
         }
@@ -1291,22 +1384,56 @@ impl Context {
         if size == 0 || size > quota {
             return Err(VideoError::Limit);
         }
-        let metadata = self.probe(&path, false, ColorPolicy::RequireDeclared, true, cancel, deadline)?;
+        let metadata = self.probe(&path, output.mov(), ColorPolicy::RequireDeclared, true, cancel, deadline)?;
         if metadata.frames != Some(u64::from(spec.count))
             || metadata.width != spec.width
             || metadata.height != spec.height
             || !metadata.frame_rate.is_some_and(|(n, d)| u128::from(n) * u128::from(spec.fps.1) == u128::from(d) * u128::from(spec.fps.0))
         {
+            self.status.explain(Some(unexpected(&metadata, u64::from(spec.count), (spec.width, spec.height))));
             return Err(VideoError::Process);
         }
         let expected = u64::from(spec.count) * u64::from(spec.fps.1) * 1_000_000 / u64::from(spec.fps.0);
         let tolerance = u64::from(spec.fps.1) * 1_000_000 / u64::from(spec.fps.0) + metadata.timebase.0 * 1_000_000 / metadata.timebase.1 + 1;
         if metadata.duration_us.abs_diff(expected) > tolerance {
+            self.status.explain(Some(unexpected(&metadata, u64::from(spec.count), (spec.width, spec.height))));
             return Err(VideoError::Process);
         }
-        let asset = self.seal(pin, &path, metadata, size, cancel, deadline)?;
+        let asset = self.seal(pin, &path, (metadata, output.mov()), size, cancel, deadline)?;
         Ok(RenderedVideo { asset, frames: spec.count, bytes: size })
     }
+}
+/// The size `r` shows a video at: within the request, no larger than the video unless it asks for
+/// that, at most `most` pixels.
+fn fitted(m: &VideoMetadata, r: FrameRequest, most: u64) -> Result<(u32, u32)> {
+    let mut r = r;
+    if !r.upscale {
+        let dw = (u64::from(m.width) * u64::from(m.sar.0)).div_ceil(u64::from(m.sar.1));
+        let dh = u64::from(m.height);
+        let (dw, dh) = if matches!(m.rotation, 90 | 270) { (dh, dw) } else { (dw, dh) };
+        r.width = r.width.min(u32::try_from(dw.min(2048)).map_err(|_| VideoError::Limit)?);
+        r.height = r.height.min(u32::try_from(dh.min(2048)).map_err(|_| VideoError::Limit)?);
+    }
+    let mut w = u64::from(m.width) * u64::from(m.sar.0);
+    let mut h = u64::from(m.height) * u64::from(m.sar.1);
+    if matches!(m.rotation, 90 | 270) {
+        std::mem::swap(&mut w, &mut h)
+    }
+    let (w, h) = if w * u64::from(r.height) > h * u64::from(r.width) {
+        (u64::from(r.width), (h * u64::from(r.width) / w).max(1))
+    } else {
+        ((w * u64::from(r.height) / h).max(1), u64::from(r.height))
+    };
+    let (w, h) = (u32::try_from(w).map_err(|_| VideoError::Limit)?, u32::try_from(h).map_err(|_| VideoError::Limit)?);
+    if u64::from(w) * u64::from(h) > most {
+        return Err(VideoError::Limit);
+    }
+    Ok((w, h))
+}
+/// What came out instead of the video that was asked for.
+fn unexpected(m: &VideoMetadata, frames: u64, (width, height): (u32, u32)) -> String {
+    let got = m.frames.unwrap_or(0);
+    format!("The finished file isn't what was asked for: {got} frames at {}×{} instead of {frames} at {width}×{height}.", m.width, m.height)
 }
 fn linear(v: u8) -> f64 {
     let s = f64::from(v) / 255.;
@@ -1334,7 +1461,12 @@ fn composite(rgba: &[u8], rgb: &mut [u8], background: [u8; 3]) -> Result<()> {
 }
 
 mod compose;
+mod convert;
 mod extract;
+mod frames;
+mod output;
+pub use convert::ForeignVideo;
+pub use frames::{FrameStream, NextFrame};
 mod sound;
 #[cfg(test)]
 mod tests;

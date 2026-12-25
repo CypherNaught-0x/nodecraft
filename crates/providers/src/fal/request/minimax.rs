@@ -240,7 +240,7 @@ pub(in crate::fal) fn prepare(j: &ProviderJob, l: Limits, model: Model) -> Resul
         observe(0);
         drop(nodecraft_media::decode_image(bytes, &l.image(true)).map_err(|_| invalid("MiniMax frame codec refused"))?);
     }
-    let image_uri = image.zip(encoded_len).map(|((mime, bytes), n)| uri(mime, bytes, n)).transpose()?;
+    let image_uri = image.map(|(mime, bytes)| uri(mime, bytes)).transpose()?;
     body.image_url = image_uri.as_deref();
     let out = encode(&body, l)?;
     if out.len() != extent {

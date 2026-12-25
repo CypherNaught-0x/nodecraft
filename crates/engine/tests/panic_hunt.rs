@@ -14,6 +14,11 @@ fn panic_hunt() {
     let original = common::project();
     let mut session = Session::new(original.clone()).unwrap();
     plugins::register(&mut session);
+    // The window's interface size (#1107), so its commands reach their real checks.
+    nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
+    nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
+    // Likewise whether the app checks for updates at startup.
+    nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(true)).unwrap();
     // The generic corpus also reaches actual result-service parameter/identity checks.
     let mut result_services = nodecraft_engine::commands::Services::default();
     let worker = nodecraft_engine::plugin_cmds::PluginWorker::spawn(
@@ -25,6 +30,11 @@ fn panic_hunt() {
     // keep the real synchronous memory store and private file acquisition fixture.
     nodecraft_engine::plugin_cmds::register_plugin_worker(&mut result_services, worker).unwrap();
     let mut results = Session::new(original.clone()).unwrap().with_services(result_services);
+    // run.jobs and run.cancel reach a real run host's job board.
+    let mut run_services = nodecraft_engine::commands::Services::default();
+    let run_host = runs::host();
+    run_host.register(&mut run_services).unwrap();
+    let mut runs_session = Session::new(original.clone()).unwrap().with_services(run_services);
     let ids: Vec<_> = session.registry().specs().map(|spec| spec.id).collect();
     let mut deep = Value::Null;
     for _ in 0..128 {
@@ -43,6 +53,13 @@ fn panic_hunt() {
         deep,
         json!("x".repeat(1024 * 1024 + 1)),
         json!(vec![Value::Null; 16_385]),
+        // Sizes (#1107): zero, huge, negative, fractional and NaN (which JSON writes as null).
+        json!({"percent":0}),
+        json!({"percent":1e9}),
+        json!({"percent":-1}),
+        json!({"percent":0.5}),
+        json!({"percent":f64::NAN}),
+        json!({"percent":f64::MAX}),
     ];
     // Exercise typed parameter decoding and graph validation, not only top-level JSON errors.
     for raw in [json!("not-an-id"), Value::Null, json!(u64::MAX), json!({}), json!([])] {
@@ -95,7 +112,13 @@ fn panic_hunt() {
     corpus.push(json!({"canvas":common::canvas(),"ids":vec![common::node_id(1);257],"revision":0,"name":"text","value":null}));
     corpus.push(json!({"canvas":common::canvas(),"ids":[common::node_id(1),common::node_id(1)],"revision":0,"name":"text","value":null}));
     for id in ids {
-        let session = if matches!(id, "plugins.result" | "plugins.forget") { &mut results } else { &mut session };
+        let session = if matches!(id, "plugins.result" | "plugins.forget") {
+            &mut results
+        } else if matches!(id, "run.jobs" | "run.cancel" | "run.cancel_all") {
+            &mut runs_session
+        } else {
+            &mut session
+        };
         for params in &corpus {
             let before = session.document().clone();
             let revision = session.revision();
@@ -164,8 +187,10 @@ fn template(id: &str) -> (Session, Value) {
     if id == "run.start" {
         document = nodecraft_graph::Project::new(nodecraft_types::ProjectId::from_bytes([0; 16]), "Run corpus").unwrap();
         nodecraft_graph::Change::AddCanvas { canvas: nodecraft_graph::Canvas::new(canvas(), "Canvas") }.apply(&mut document).unwrap();
-        let source = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(1), &std::collections::BTreeMap::new()).unwrap();
-        nodecraft_graph::Change::AddNode { canvas: canvas(), node: source }.apply(&mut document).unwrap();
+        for n in [1, 2] {
+            let source = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(n), &std::collections::BTreeMap::new()).unwrap();
+            nodecraft_graph::Change::AddNode { canvas: canvas(), node: source }.apply(&mut document).unwrap();
+        }
     }
     if id == "edge.connect" {
         nodecraft_graph::Change::Disconnect { canvas: canvas(), id: edge().id }.apply(&mut document).unwrap();
@@ -189,6 +214,31 @@ fn template(id: &str) -> (Session, Value) {
         }
         document = seed.document().clone();
     }
+    if id.starts_with("export.node_") {
+        // An image result wired into an Export to folder card (#746), so a hunt reaches source
+        // resolution, naming and the write path rather than stopping at an unwired card.
+        let mut image = nodecraft_graph::Node::new(node_id(0x74), "test.gen");
+        image.outputs.push(nodecraft_graph::Port {
+            name: "out".into(),
+            port_type: nodecraft_types::PortType { modality: nodecraft_types::Modality::Image, many: false },
+        });
+        let asset =
+            nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([0x74; 32]), mime: "image/png".parse().unwrap(), meta: Default::default() };
+        let result = nodecraft_graph::Generation::new(gen_id(0x74), vec![nodecraft_types::Value::Media(asset)]);
+        image.active = Some(result.id);
+        image.history.push(result);
+        nodecraft_graph::Change::AddNode { canvas: canvas(), node: image }.apply(&mut document).unwrap();
+        let kinds = nodecraft_nodes::Registry::builtins().unwrap();
+        let card = kinds.get(nodecraft_nodes::export::ID).unwrap().instantiate_instance(node_id(0x75), Default::default(), &Default::default()).unwrap();
+        nodecraft_graph::Change::AddNode { canvas: canvas(), node: card }.apply(&mut document).unwrap();
+        let wire = nodecraft_graph::Edge {
+            id: nodecraft_types::EdgeId::from_bytes([0x76; 16]),
+            from: nodecraft_graph::Endpoint { node: node_id(0x74), port: "out".into() },
+            to: nodecraft_graph::Endpoint { node: node_id(0x75), port: "image".into() },
+            order: 0,
+        };
+        nodecraft_graph::Change::Connect { canvas: canvas(), edge: wire }.apply(&mut document).unwrap();
+    }
     if id == "document.use_pages" {
         let mut seed = Session::new(document.clone()).unwrap();
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(5),"kind":"document.pages","pos":{"x":0,"y":0}})).unwrap();
@@ -197,6 +247,28 @@ fn template(id: &str) -> (Session, Value) {
     if matches!(id, "image.tools" | "image.tool") {
         let mut seed = Session::new(document.clone()).unwrap();
         seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(5),"kind":"source.image","pos":{"x":0,"y":0}})).unwrap();
+        document = seed.document().clone();
+    }
+    if id == "image.reduce" {
+        // A photo of 48 megapixels wired into a blur, by what its reference says.
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.image"), (7, "image.blur")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let meta = nodecraft_types::MediaMeta { width: Some(8064), height: Some(6048), ..Default::default() };
+        let photo = nodecraft_types::AssetRef { hash: nodecraft_types::Blake3::from_bytes([0x74; 32]), mime: "image/jpeg".parse().unwrap(), meta };
+        seed.dispatch("node.param_set", &json!({"canvas":canvas(),"id":node_id(5),"name":"asset","value":nodecraft_types::Value::Media(photo)})).unwrap();
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"image"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
+        document = seed.document().clone();
+    }
+    if id == "video.convert" {
+        let mut seed = Session::new(document.clone()).unwrap();
+        for (n, kind) in [(5, "source.video"), (7, "video.trim")] {
+            seed.dispatch("node.create", &json!({"canvas":canvas(),"id":node_id(n),"kind":kind,"pos":{"x":0,"y":0}})).unwrap();
+        }
+        let edge = json!({"id":nodecraft_types::EdgeId::from_bytes([0x78; 16]),"from":{"node":node_id(5),"port":"out"},"to":{"node":node_id(7),"port":"video"},"order":0});
+        seed.dispatch("edge.connect", &json!({"canvas":canvas(),"edge":edge})).unwrap();
         document = seed.document().clone();
     }
     if id.starts_with("shader.") {
@@ -219,7 +291,7 @@ fn template(id: &str) -> (Session, Value) {
         let node = seed.kinds().get("generation.image").unwrap().instantiate_instance(node_id(7), Default::default(), &supplied).unwrap();
         nodecraft_graph::Change::AddNode { canvas: canvas(), node }.apply(&mut document).unwrap();
     }
-    if id == "comfy.server.use" {
+    if id == "comfy.server.use" || id.starts_with("comfy.models.") {
         let seed = Session::new(document.clone()).unwrap();
         let supplied = [("model".into(), nodecraft_types::Value::Text("comfyui.sdxl".into()))].into();
         let node = seed.kinds().get("generation.image").unwrap().instantiate_instance(node_id(7), Default::default(), &supplied).unwrap();
@@ -283,6 +355,44 @@ fn template(id: &str) -> (Session, Value) {
             let generation = nodecraft_graph::Generation::new(gen_id(n), vec![nodecraft_types::Value::Text(format!("take {n}"))]);
             nodecraft_graph::Change::AddGeneration { canvas: canvas(), id: node_id(1), index: usize::from(n - 0x21), generation }.apply(&mut document).unwrap();
         }
+        if matches!(id, "history.settings" | "history.compare_settings" | "history.restore_settings") {
+            // A model card with a recorded result, so a hunt reaches the reading, the fitting and
+            // the new card's wiring rather than stopping at a result without settings.
+            let asset = nodecraft_types::AssetRef {
+                hash: nodecraft_types::Blake3::from_bytes([0x74; 32]),
+                mime: "image/png".parse().unwrap(),
+                meta: Default::default(),
+            };
+            let (kinds, _) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+            let kind = kinds.get(nodecraft_nodes::generation::KIND).unwrap();
+            let values =
+                [("model".into(), nodecraft_types::Value::Text("comfyui.flux-dev".into())), ("prompt".into(), nodecraft_types::Value::Text("a cat".into()))]
+                    .into();
+            let mut card = kind.instantiate_instance(node_id(0x23), Default::default(), &values).unwrap();
+            let mut result = nodecraft_graph::Generation::new(gen_id(0x23), vec![nodecraft_types::Value::Media(asset.clone())]);
+            result.settings.push(nodecraft_graph::JobSettings {
+                provider: "fal".into(),
+                instance: None,
+                model: "gone".into(),
+                catalog: Some(nodecraft_graph::CatalogEntry { model: "comfyui.flux-dev".into(), version: "old".into() }),
+                params: [("seed".into(), nodecraft_types::Value::Unsigned(nodecraft_types::Unsigned(7))), ("odd".into(), nodecraft_types::Value::Bool(true))]
+                    .into(),
+                inputs: vec![
+                    nodecraft_graph::JobInput { role: "prompt".into(), value: nodecraft_types::Value::Text("a red fox".into()) },
+                    nodecraft_graph::JobInput { role: "image".into(), value: nodecraft_types::Value::Media(asset) },
+                ],
+                item: None,
+                billable_units: None,
+                execution_ms: Some(u64::MAX),
+                cut_short: true,
+                drawn: Some(vec!["seed".into()]),
+            });
+            // Keys come from the file too: no run, a number past any job, and nothing after the prefix.
+            result.job_keys = Some(["nodecraft:", "nodecraft:zz:1", "nodecraft:07070707070707070707070707070707:99999999999"].map(str::to_owned).into());
+            card.active = Some(result.id);
+            card.history.push(result);
+            nodecraft_graph::Change::AddNode { canvas: canvas(), node: card }.apply(&mut document).unwrap();
+        }
         let active = if id == "history.next" { 0x21 } else { 0x22 };
         nodecraft_graph::Change::SetActiveGeneration { canvas: canvas(), id: node_id(1), generation: Some(gen_id(active)) }.apply(&mut document).unwrap();
     }
@@ -298,6 +408,14 @@ fn template(id: &str) -> (Session, Value) {
         let mut session = Session::with_storage(snapshot, Box::new(storage)).unwrap();
         session.dispatch("file.save_as", &json!({"location":"template.ncraft"})).unwrap();
         session
+    } else if id == "sheet.rows_import" {
+        // Its cells are read by the model's settings, which come with the catalog.
+        let (kinds, catalog) = nodecraft_engine::generation_catalog::default_registry().unwrap();
+        let mut resources = nodecraft_engine::commands::Resources::default();
+        resources.insert(catalog.run_catalog());
+        resources.insert(catalog);
+        let commands = nodecraft_engine::commands::Registry::builtins().unwrap();
+        Session::with_registries(document, commands, kinds).unwrap().with_resources(resources)
     } else {
         Session::new(document).unwrap()
     };
@@ -326,6 +444,18 @@ fn template(id: &str) -> (Session, Value) {
         )
         .unwrap();
     }
+    if id == "image.use_profile" {
+        let bytes = nodecraft_media::display_p3_png(4, 4, [200, 100, 50]).unwrap();
+        nodecraft_engine::import::import_files(
+            &mut session,
+            canvas(),
+            nodecraft_graph::Position::default(),
+            0.0,
+            &[nodecraft_engine::import::Incoming { name: "p3.png", bytes: &bytes }],
+            &[node_id(5)],
+        )
+        .unwrap();
+    }
     if id.starts_with("canvas.search_") {
         session.swap_resource(Some(nodecraft_engine::search_cmds::SearchContext {
             canvas: canvas(),
@@ -348,7 +478,7 @@ fn template(id: &str) -> (Session, Value) {
         }));
         session.register_host_service(nodecraft_engine::comment_cmds::SERVICE, |_| Ok(json!({"accepted":true}))).unwrap();
     }
-    if matches!(id, "template.refresh" | "template.retrieve") {
+    if matches!(id, "template.refresh" | "template.retrieve" | "templates.update" | "templates.clear_cache") {
         session
             .register_host_service(nodecraft_engine::templates::fetch::SERVICE, |request| {
                 let _: nodecraft_engine::templates::fetch::Request = serde_json::from_value(request.clone()).unwrap();
@@ -356,7 +486,7 @@ fn template(id: &str) -> (Session, Value) {
             })
             .unwrap();
     }
-    if id.starts_with("export.local_") || id.starts_with("export.results_") {
+    if id.starts_with("export.local_") || id.starts_with("export.results_") || id.starts_with("export.node_") {
         // A real destination, so the hunt reaches name rendering and the write path rather than
         // stopping at the host check. It is in the system temporary folder, never the repository.
         session.swap_resource(Some(nodecraft_engine::local_export::ExportHost::authorize(&export_destination()).unwrap()));
@@ -379,6 +509,19 @@ fn template(id: &str) -> (Session, Value) {
         let log = std::sync::Mutex::new(log);
         session.register_host_service(RESOLUTION_SERVICE, move |request| resolve(&mut log.lock().unwrap(), request, 0)).unwrap();
     }
+    if id == "usage.summary" {
+        // One charge, so adversarial periods, offsets and limits reach the adding up.
+        session.swap_resource(Some(nodecraft_engine::run_cmds::UsageSnapshot(std::sync::Arc::new(unresolved_charge()))));
+        session.swap_resource(Some(nodecraft_engine::run_cmds::RunCatalog::new(nodecraft_catalog::Catalog::builtin().unwrap()).unwrap()));
+    }
+    if id == "usage.unresolved" || id == "usage.resolve_unresolved" {
+        use nodecraft_engine::billing_cmds::*;
+        // One unresolved charge, so adversarial params reach the token, amount and note checks.
+        let log = unresolved_charge();
+        session.swap_resource(Some(nodecraft_engine::run_cmds::UsageSnapshot(std::sync::Arc::new(log.clone()))));
+        let log = std::sync::Mutex::new(log);
+        session.register_host_service(BILLING_SERVICE, move |request| resolve(&mut log.lock().unwrap(), request, 0)).unwrap();
+    }
     if id.starts_with("usage.ownership") || id == "usage.reconcile_ownership" {
         use nodecraft_engine::ownership_cmds::*;
         // One quarantined group, so adversarial params reach token and holder checks.
@@ -400,6 +543,10 @@ fn template(id: &str) -> (Session, Value) {
         }));
         session.register_host_service(nodecraft_engine::tag_filter_cmds::SERVICE, |_| Ok(json!({"accepted":true}))).unwrap();
     }
+    if id == "canvas.remove" {
+        // The last canvas is refused, so the one to go needs company.
+        session.dispatch("canvas.create", &json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])})).unwrap();
+    }
     // A Batch Generate sheet with two rows and a text source to wire into them.
     let sheet = nodecraft_types::CanvasId::from_bytes([0x51; 16]);
     let sheet_rows: Vec<Value> = if id.starts_with("sheet.") && id != "sheet.create" {
@@ -416,6 +563,7 @@ fn template(id: &str) -> (Session, Value) {
     };
     // A text source on the canvas, and a published technique version of it.
     let technique_canvas = nodecraft_types::CanvasId::from_bytes([0x61; 16]);
+    let second_technique = nodecraft_types::CanvasId::from_bytes([0x6b; 16]);
     let technique = nodecraft_types::TechniqueId::from_bytes([0x62; 16]);
     if id.starts_with("library.") {
         nodecraft_engine::library::install(&mut session, Box::new(nodecraft_engine::library::MemoryLibrary::default())).unwrap();
@@ -431,6 +579,17 @@ fn template(id: &str) -> (Session, Value) {
         let image = json!({"hash": hash, "mime": "image/png"});
         store.save(&serde_json::to_vec(&json!({"version": 1, "elements": [{"name": "hero", "category": "character", "images": [image]}]})).unwrap()).unwrap();
         nodecraft_engine::element_library::install(&mut session, std::rc::Rc::new(store));
+    }
+    if matches!(id, "library.saved" | "library.save_assets" | "library.unsave_assets" | "library.place_saved" | "library.repair_saved") {
+        // My library holding one image, kept by its hash.
+        use nodecraft_engine::asset_library::{AssetLibraryStore, MemoryAssetLibrary};
+        let store = MemoryAssetLibrary::default();
+        let png = nodecraft_media::encode_png(2, 2, &[30, 60, 90, 255].repeat(4), &nodecraft_media::Limits::default()).unwrap();
+        let hash = nodecraft_types::Blake3::from_bytes(*blake3::hash(&png).as_bytes());
+        store.put_media(&hash, &png).unwrap();
+        let entry = json!({"asset": {"hash": hash, "mime": "image/png"}, "name": "Saved", "origin": "Elsewhere", "bytes": png.len()});
+        store.save(&serde_json::to_vec(&json!({"version": 1, "assets": [entry]})).unwrap()).unwrap();
+        nodecraft_engine::asset_library::install(&mut session, std::rc::Rc::new(store));
     }
     if matches!(id, "shader.save" | "shader.place" | "shader.update" | "library.shaders" | "library.remove_shader") {
         // A shader library holding "Glow" version 1.
@@ -449,11 +608,16 @@ fn template(id: &str) -> (Session, Value) {
             session.dispatch("skill.create", &json!({"scope":"project","id":skill,"name":"Storyboard","instructions":"Six panels."})).unwrap();
         }
     }
+    let version = nodecraft_types::VersionId::from_bytes([0x71; 16]);
+    if id.starts_with("version.") && !matches!(id, "version.save" | "version.list") {
+        session.dispatch("version.save", &json!({"id":version,"name":"First","at_ms":1})).unwrap();
+        session.dispatch("node.move", &json!({"canvas":canvas(),"id":node_id(1),"pos":{"x":9,"y":9}})).unwrap();
+    }
     let app_form = matches!(id, "app.form" | "app.input_set");
     if id.starts_with("technique.") || id.starts_with("library.") || app_form {
         let note = nodecraft_nodes::text::kind().descriptor().instantiate(node_id(0x63), &std::collections::BTreeMap::new()).unwrap();
         session.dispatch("node.add", &json!({"canvas":canvas(),"node":note})).unwrap();
-        if !matches!(id, "technique.check" | "technique.publish" | "technique.list") {
+        if !matches!(id, "technique.publish" | "technique.list") {
             let mut publish = json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]});
             if app_form {
                 // A technique with an input: the note feeding a replace.
@@ -471,14 +635,24 @@ fn template(id: &str) -> (Session, Value) {
             session.dispatch("library.add", &json!({"canvas":technique_canvas})).unwrap();
             session.dispatch("library.list", &json!({})).unwrap();
         }
-        if matches!(id, "technique.upgrade" | "technique.detach") || app_form {
+        if matches!(id, "technique.upgrade" | "technique.upgrade_all" | "technique.detach") || app_form {
             let place = json!({"canvas":canvas(),"version":technique_canvas,"id":node_id(0x65),"pos":{"x":0,"y":0}});
             session.dispatch("technique.place", &place).unwrap();
+            if id == "technique.upgrade_all" {
+                let again = json!({"canvas":canvas(),"published":second_technique,"seed":node_id(0x6a),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]});
+                session.dispatch("technique.publish", &again).unwrap();
+            }
         }
     }
     if matches!(id, "comfy.workflow.import" | "comfy.workflow.mapping" | "comfy.workflow.mapping_set") {
         // The server's nodes as comfy.nodes.refresh installs them, so the import succeeds.
         let info = br#"{"CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}]}}, "output": ["IMAGE"]}, "SaveImage": {"input": {"required": {"images": ["IMAGE", {}]}}, "output": [], "output_node": true}}"#;
+        let catalog = nodecraft_comfy::NodeCatalog::parse(info).unwrap().0;
+        nodecraft_engine::comfy_workflow_cmds::finish(&mut session, 1, Ok(std::sync::Arc::new(catalog).into()));
+    }
+    if id.starts_with("comfy.models.") {
+        // A default server listing one SDXL-style checkpoint and one LoRA (#970).
+        let info = br#"{"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["juggernaut_xl.safetensors"], {}]}}, "output": ["MODEL", "CLIP", "VAE"]}, "LoraLoader": {"input": {"required": {"lora_name": [["detail.safetensors"], {}]}}, "output": ["MODEL", "CLIP"]}}"#;
         let catalog = nodecraft_comfy::NodeCatalog::parse(info).unwrap().0;
         nodecraft_engine::comfy_workflow_cmds::finish(&mut session, 1, Ok(std::sync::Arc::new(catalog).into()));
     }
@@ -494,6 +668,28 @@ fn template(id: &str) -> (Session, Value) {
     let plugin_old =
         if id.starts_with("plugins.") && !matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register(&mut session)) } else { None };
     let pending = if matches!(id, "plugins.result" | "plugins.forget") { Some(plugins::register_results(&mut session)) } else { None };
+    if id == "app.open_log_folder" {
+        let log = nodecraft_engine::diagnostics::Diagnostics::default();
+        log.keep_files(Some(&export_destination()));
+        nodecraft_engine::diagnostics_cmds::install(&mut session, log);
+        session.register_host_service(nodecraft_engine::diagnostics_cmds::SERVICE, |_| Ok(json!({"opened": true}))).unwrap();
+    }
+    if id.starts_with("view.ui_scale.") {
+        nodecraft_engine::ui_scale_cmds::install(&mut session, Default::default()).unwrap();
+    }
+    if matches!(id, "view.theme.set" | "view.motion.set") {
+        nodecraft_engine::appearance_cmds::install(&mut session, Default::default()).unwrap();
+    }
+    if id.starts_with("settings.") {
+        // As a window has it: with every setting there is.
+        let desk = nodecraft_engine::settings_cmds::Desk::new(Default::default(), Default::default());
+        desk.offer(|_| true);
+        nodecraft_engine::settings_cmds::install(&mut session, desk).unwrap();
+    }
+    if id.starts_with("app.update_checks_") {
+        let on = id == "app.update_checks_off";
+        nodecraft_engine::update_checks::install(&mut session, nodecraft_engine::update_checks::UpdateChecks::new(on)).unwrap();
+    }
     let movement = json!({"canvas":canvas(),"id":node_id(1),"pos":{"x":12,"y":0}});
     let params = match id {
         "tag.put" => json!({"canvas":canvas(),"tag":{"id":nodecraft_types::TagId::from_bytes([9;16]),"title":"After","color":"blue"}}),
@@ -540,22 +736,51 @@ fn template(id: &str) -> (Session, Value) {
         // The fixture's inputs take one noodle each, so this is refused; the hunt checks it never panics.
         "edge.reorder" => json!({"canvas":canvas(),"to":{"node":node_id(2),"port":"in"},"edges":[edge().id]}),
         "canvas.stale" => json!({"canvas":canvas()}),
+        "canvas.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x51; 16]),"title":"Second"}),
+        "canvas.rename" => json!({"canvas":canvas(),"title":"Renamed"}),
+        "canvas.duplicate" => json!({"canvas":canvas(),"copy":nodecraft_types::CanvasId::from_bytes([0x52; 16]),"title":"Copy"}),
+        "canvas.remove" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x53; 16])}),
         "sheet.create" => json!({"canvas":nodecraft_types::CanvasId::from_bytes([0x50; 16]),"title":"Sheet"}),
         "sheet.list" => json!({}),
         "sheet.rows" => json!({"canvas":sheet}),
         "sheet.rows_add" => json!({"canvas":sheet,"seed":node_id(0x54),"prompts":["three"],"after":sheet_rows[0]}),
+        "sheet.rows_import" => json!({"canvas":sheet,"seed":node_id(0x58),"after":sheet_rows[0],"template":"a {{colour}} fox","skip_unusable":true,
+            "columns":[{"to":"variable","name":"colour"},{"to":"model"},{"to":"setting","name":"seed"}],
+            "rows":[["red","",""],["blue","no such model",7],[null,true,"1,500"]]}),
         "sheet.rows_duplicate" => json!({"canvas":sheet,"seed":node_id(0x54),"rows":[sheet_rows[0]]}),
         "sheet.rows_remove" => json!({"canvas":sheet,"rows":[sheet_rows[0], sheet_rows[1]]}),
         "sheet.row_move" => json!({"canvas":sheet,"row":sheet_rows[1],"index":0}),
         "sheet.reference_wire" => json!({"canvas":sheet,"seed":node_id(0x54),"reference":node_id(0x53),"rows":[sheet_rows[1]]}),
         "sheet.reference_unwire" => json!({"canvas":sheet,"reference":node_id(0x53),"rows":[sheet_rows[0]]}),
-        "technique.check" => json!({"canvas":canvas(),"outputs":[{"node":node_id(0x63)}]}),
+        // The rows have no results, so this reaches the "nothing to place" refusal; the
+        // engine's own tests place real results.
+        "sheet.place" => json!({"canvas":sheet,"seed":node_id(0x57),"rows":[sheet_rows[0]],"target":canvas(),"pos":{"x":1,"y":2}}),
+        "sheet.rename" => json!({"canvas":sheet,"title":"Renamed batch"}),
+        "sheet.expand" => {
+            json!({"canvas":sheet,"seed":node_id(0x56),"template":"a {{colour}} fox","variables":[{"name":"colour","text":["red","blue"]}],"copies":2})
+        }
+        // Against the version already published, so both compare with it.
+        "technique.draft" => json!({"canvas":canvas(),"nodes":[node_id(0x63)],"technique":technique}),
+        "technique.check" => json!({"canvas":canvas(),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63),"name":"Text"}]}),
         "technique.publish" => {
             json!({"canvas":canvas(),"published":technique_canvas,"seed":node_id(0x64),"technique":technique,"name":"Note","outputs":[{"node":node_id(0x63)}]})
         }
         "technique.list" => json!({}),
         "technique.show" | "technique.remove" => json!({"canvas":technique_canvas}),
         "technique.place" => json!({"canvas":canvas(),"version":technique_canvas,"id":node_id(0x65),"pos":{"x":0,"y":0}}),
+        "file.versions" => json!({}),
+        "file.restore_version" => json!({"id":"1-2-1","discard_dirty":true}),
+        "file.forget_versions" => json!({"confirm":true}),
+        "recovery.list" => json!({}),
+        "recovery.open_copy" => json!({"id":"1-2-3","discard_dirty":true}),
+        "recovery.delete" => json!({"id":"1-2-3","confirm":true}),
+        "version.list" => json!({}),
+        "version.save" => json!({"id":version,"name":"First","note":"Before the client call","at_ms":1}),
+        "version.compare" => json!({"id":version,"with":version}),
+        "version.restore" => json!({"id":version,"keep_current":true,"at_ms":2}),
+        "version.open" => json!({"id":version,"discard_dirty":true}),
+        "version.rename" => json!({"id":version,"name":"Draft"}),
+        "version.delete" => json!({"id":version}),
         "skill.list" => json!({"query":"story"}),
         "skill.read" | "skill.export" => json!({"id":skill}),
         "skill.create" => json!({"scope":"user","id":skill,"name":"Storyboard","instructions":"Six panels.","requires":{"commands":["node.add"]}}),
@@ -567,9 +792,20 @@ fn template(id: &str) -> (Session, Value) {
             json!({"scope":"user","id":skill,"text":text,"origin":"a file"})
         }
         "library.list" => json!({}),
+        "library.assets" => json!({"kind":"image","query":"photo","canvas":canvas(),"offset":0,"limit":200}),
+        "library.history" => json!({"canvas":canvas(),"node":node_id(1),"query":"x","offset":1,"limit":1}),
+        "library.styles" => json!({"query":"ink","offset":0,"limit":50}),
+        "library.attach" => json!({"canvas":canvas(),"items":[{"from":{"canvas":canvas(),"node":node_id(1),"generation":gen_id(0x21)}},
+            {"hash":"00".repeat(32)}],"ids":[node_id(7),node_id(8)],"at":{"x":1,"y":2},"step":320}),
+        "library.saved" => json!({"kind":"image","query":"saved","offset":0,"limit":200}),
+        "library.repair_saved" => json!({}),
+        "library.save_assets" => json!({"items":[{"hash":"00".repeat(32)}]}),
+        "library.unsave_assets" => json!({"hashes":["00".repeat(32)]}),
+        "library.place_saved" => json!({"canvas":canvas(),"items":[{"hash":"00".repeat(32)}],"ids":[node_id(7)],"at":{"x":1,"y":2},"step":320}),
         "template.list" => json!({}),
         "template.add" => json!({"id":"generate-text"}),
         "template.refresh" => json!({}),
+        "templates.update" | "templates.status" | "templates.clear_cache" => json!({}),
         "template.retrieve" => {
             let entry = nodecraft_engine::templates::entries().unwrap().into_iter().find(|entry| entry.id == "generate-text").unwrap();
             json!({"id":entry.id,"version":entry.version,"blake3":entry.blake3})
@@ -579,6 +815,8 @@ fn template(id: &str) -> (Session, Value) {
         "library.place" => {
             json!({"canvas":canvas(),"technique":technique,"version":1,"id":node_id(0x65),"pos":{"x":0,"y":0},"copy":nodecraft_types::CanvasId::from_bytes([0x66; 16])})
         }
+        // A second version, for the card on the first one.
+        "technique.upgrade_all" => json!({"version":second_technique}),
         "technique.upgrade" => json!({"canvas":canvas(),"node":node_id(0x65),"version":technique_canvas}),
         "technique.detach" => json!({"canvas":canvas(),"node":node_id(0x65),"seed":node_id(0x66)}),
         "app.form" => json!({"canvas":canvas(),"id":node_id(0x65)}),
@@ -589,6 +827,18 @@ fn template(id: &str) -> (Session, Value) {
         // No fetch service here: the refresh must be refused cleanly.
         "comfy.nodes.refresh" | "comfy.nodes.status" => json!({}),
         "comfy.server.use" => json!({"canvas":canvas(),"id":node_id(7),"server":"studio"}),
+        "comfy.models.list" => json!({"canvas":canvas(),"nodes":[node_id(7)]}),
+        "comfy.models.preview" => json!({"canvas":canvas(),"nodes":[node_id(7)],"group":"checkpoints","name":"juggernaut_xl.safetensors"}),
+        "comfy.models.use" => {
+            let mut request = json!({"canvas":canvas(),"nodes":[node_id(7)],"group":"checkpoints","name":"juggernaut_xl.safetensors"});
+            let preview = session.dispatch("comfy.models.preview", &request).unwrap();
+            request["expected_revision"] = preview["revision"].clone();
+            request["preview_binding"] = preview["binding"].clone();
+            request
+        }
+        "comfy.models.add" => {
+            json!({"canvas":canvas(),"id":node_id(0x6a),"pos":{"x":0,"y":0},"group":"checkpoints","name":"juggernaut_xl.safetensors"})
+        }
         "comfy.workflow.import" => json!({"canvas":canvas(),"id":node_id(0x69),"pos":{"x":0,"y":0},"workflow":
             r#"{"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "a fox"}}, "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0]}}}"#}),
         "comfy.workflow.mapping" => json!({"canvas":canvas(),"id":node_id(0x69)}),
@@ -600,24 +850,47 @@ fn template(id: &str) -> (Session, Value) {
                 "output_names":[{"modality":"image","name":"images"}],"disconnect":false,"clear_history":false})
         }
         "providers.settings_get" => json!({}),
-        "providers.settings_set" => json!({"comfyui_url":"http://127.0.0.1:8188","litellm_url":"https://proxy.example"}),
+        "providers.settings_set" => {
+            json!({"comfyui_url":"http://127.0.0.1:8188","comfyui_allow_insecure_token":true,"litellm_url":"https://proxy.example","base_urls":{"openai":"http://127.0.0.1:4000/v1"}})
+        }
         // The updates service isn't registered here: the check must be refused cleanly.
-        "app.check_updates" | "app.update_status" | "app.install_update" | "app.restart_to_update" => json!({}),
+        "app.check_updates" | "app.update_checks_on" | "app.update_checks_off" | "app.update_status" | "app.install_update" | "app.restart_to_update" => {
+            json!({})
+        }
+        // Nor is there a window: opening the palette, the shortcuts or a panel must be refused cleanly.
+        "view.palette" | "view.shortcuts" | "view.project_menu" | "view.sheets" | "view.techniques" | "view.elements" | "view.app" | "view.queue"
+        | "view.share" | "view.budgets" | "view.spending" | "view.versions" | "view.details" | "view.viewer" | "view.api_keys" | "view.comfyui"
+        | "view.providers" | "view.automation" | "view.settings" | "view.plugins" | "view.agent" => json!({}),
+        "app.diagnostics" | "app.open_log_folder" => json!({}),
+        // No MCP server host here either (#116): refused cleanly, never started.
+        "automation.mcp_server_set" => json!({"enabled": true}),
+        "automation.mcp_server_status" => json!({}),
+        // Interface size (#1107): the hunt's session has the frontend's scale installed.
+        "view.ui_scale.increase" | "view.ui_scale.decrease" | "view.ui_scale.reset" => json!({}),
+        "view.ui_scale.set" => json!({"percent": 150}),
+        // And the frontend's theme and motion.
+        "view.theme.set" => json!({"theme": "light"}),
+        "view.motion.set" => json!({"motion": "less"}),
+        "settings.get" => json!({"name": "canvas.zoom_speed"}),
+        "settings.set" => json!({"name": "canvas.zoom_speed", "value": 2}),
         "edge.rewire" => {
             let moved = nodecraft_graph::Edge { id: nodecraft_types::EdgeId::from_bytes([9; 16]), ..edge() };
             json!({"canvas":canvas(),"edge":moved,"replace":[edge().id]})
         }
         "canvas.paste" => json!({"canvas":canvas(),"nodes":[node(3)],"edges":[]}),
-        "run.quote" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
-        "run.estimate" => json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]}),
+        "run.quote" | "run.estimate" => {
+            json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1),node_id(2)],"variations":{(node_id(1).to_string()):2},"if_outdated":[node_id(2)]})
+        }
+        "run.changed" | "run.workflow" => json!({"canvas":canvas()}),
+        "run.from_here" => json!({"canvas":canvas(),"nodes":[node_id(1)]}),
         "run.start" => {
-            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1)]});
+            let mut request = json!({"canvas":canvas(),"mode":"selected","nodes":[node_id(1),node_id(2)],"variations":{(node_id(1).to_string()):2},"if_outdated":[node_id(2)]});
             let quote = session.dispatch("run.quote", &request).unwrap();
-            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true});
+            request["accept"] = json!({"token":quote["token"],"amounts":{},"partial":true,"stop_at":{"USD":250_000}});
             request
         }
         "run.record" => {
-            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]}}]})
+            json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":{"id":"0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b","outputs":[{"type":"text","value":"x"}]},"fill":true}]})
         }
         "usage.export_csv" => json!({}),
         // A real folder plus the fixture's own node, so a hunt reaches name rendering, collision
@@ -628,13 +901,35 @@ fn template(id: &str) -> (Session, Value) {
             "destination":export_destination().display().to_string(),
             "template":"{title}-{index}",
             "on_collision":"numbered",
-            "format":{"mode":"original"}
+            "format":{"mode":"original"},
+            "recipe":true
         }),
+        "export.node_plan" | "export.node_run" => json!({"canvas":canvas(),"node":node_id(0x75),"recipe":true}),
+        "export.node_zip_plan" | "export.node_zip" => json!({
+            "canvas":canvas(),"node":node_id(0x75),"recipe":true,"path":export_destination().join("card.zip"),"overwrite":true
+        }),
+        "export.results_zip_plan" | "export.results_zip" => json!({
+            "canvas":canvas(),"nodes":[node_id(1)],"history":"all","template":"{title}-{generation}-{index}","recipe":true,
+            "path":export_destination().join("results.zip"),"overwrite":true
+        }),
+        "export.recipe_preview" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
+        "recipe.read" => json!({"asset":"0b".repeat(32)}),
+        // A whole recipe, so mutations reach the catalog lookup, the settings and the wiring.
+        "recipe.rebuild" => json!({"canvas":canvas(),"id":node_id(0x7a),"at":{"x":0,"y":0},"recipe":json!({
+            "nodecraft_recipe":1,"app":"0.6.0","jobs":[{"kind":"generation.image","provider":"comfyui","model":"comfyui.flux-dev",
+            "catalog_version":"0","params":{"seed":7,"aspect_ratio":"1:1","steps":1.5},
+            "inputs":[{"role":"prompt","text":"a fox"},{"role":"image","blake3":"0b".repeat(32),"type":"image/png"}]}]}).to_string()}),
         "export.results_plan" | "export.results_start" => json!({
             "canvas":canvas(),"nodes":[node_id(1)],"history":"all",
-            "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}"
+            "destination":export_destination().display().to_string(),"template":"{title}-{generation}-{index}","recipe":true
         }),
         "perf.start" | "perf.clear" | "perf.report" => json!({}),
+        "project.storage" => json!({}),
+        // With something to remove, so the hunt gets past the check for it.
+        "project.remove_unused_media" => {
+            session.import_asset(b"media nothing shows").unwrap();
+            json!({"confirm":true})
+        }
         // Stop needs a running capture; the hunt checks the refusal never panics.
         "perf.stop" => json!({}),
         "usage.ownership" => json!({"session":"a","currency":"USD","offset":0,"limit":1}),
@@ -647,6 +942,7 @@ fn template(id: &str) -> (Session, Value) {
             let token: String = legacy.ownership_group("a", nodecraft_types::Currency::USD).unwrap().token.iter().map(|b| format!("{b:02x}")).collect();
             json!({"session":"a","currency":"USD","token":token,"holder":"earlier","except":[{"provider":"t","key":"old"}],"only":[{"provider":"t","key":"old"}],"dry_run":false})
         }
+        "usage.summary" => json!({"by":"day","from_ms":0,"to_ms":1,"utc_offset_minutes":120,"limit":1}),
         "usage.unsettled" => json!({"offset":0,"limit":1}),
         "usage.resolve_charge" => {
             // A real token for the fixture's reconciled charge; not a dry run, so the service's
@@ -654,16 +950,36 @@ fn template(id: &str) -> (Session, Value) {
             let token: String = reconciled_legacy().resolvable_charges()[0].token.iter().map(|b| format!("{b:02x}")).collect();
             json!({"provider":"t","key":"old","token":token,"outcome":"settled","currency":"USD","micros":1,"dry_run":false})
         }
+        "usage.unresolved" => json!({"offset":0,"limit":1}),
+        "usage.resolve_unresolved" => {
+            // A real token for the fixture's unresolved charge; not a dry run, so the service's
+            // path is hunted too.
+            let token: String = unresolved_charge().unresolved_charges()[0].token.iter().map(|b| format!("{b:02x}")).collect();
+            json!({"provider":"t","key":"lost","token":token,"outcome":"settled","currency":"USD","micros":1,"note":"checked","dry_run":false})
+        }
         "history.select" | "history.delete" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
         "history.previous" | "history.next" | "history.clear" => json!({"canvas":canvas(),"id":node_id(1)}),
         "history.extract" => {
             json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"node":node_id(7),"pos":{"x":1,"y":2}})
         }
+        "history.continue" => json!({"canvas":canvas(),"results":[{"node":node_id(1),"generation":gen_id(0x21),"port":"out"}],
+            "id":node_id(7),"at":{"x":1,"y":2},"step":320}),
         "history.copy" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21)}),
+        "history.settings" => json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0}),
+        "history.compare_settings" => {
+            let result = json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0});
+            json!({"first":result,"second":result})
+        }
+        "history.restore_settings" => {
+            json!({"canvas":canvas(),"id":node_id(0x23),"generation":gen_id(0x23),"call":0,"what":"both","node":node_id(0x24),"pos":{"x":1,"y":2}})
+        }
         // A text result never writes, so the hunt leaves no files behind.
-        "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png"}),
+        "history.export" => json!({"canvas":canvas(),"id":node_id(1),"generation":gen_id(0x21),"path":"/nodecraft-panic-hunt/out.png","recipe":true}),
         "export.status" => json!({}),
         "export.cancel" => json!({"id":1}),
+        "run.jobs" => json!({}),
+        "run.cancel" => json!({"run":1,"job":1}),
+        "run.cancel_all" => json!({"accept_loss":false}),
         "node.create" => json!({"canvas":canvas(),"id":node_id(7),"kind":"source.text","pos":{"x":1,"y":2}}),
         "node.create_connected" => json!({"canvas":canvas(),"id":node_id(7),"kind":"structure.router","pos":{"x":1,"y":2},
             "from":{"node":node_id(1),"port":"out"},"edge":nodecraft_types::EdgeId::from_bytes([0x77; 16])}),
@@ -684,10 +1000,11 @@ fn template(id: &str) -> (Session, Value) {
         // The keys service isn't registered here: dispatch must fail cleanly, never panic.
         "keys.set" => json!({"account":"openai","key":"sk-test-123456789"}),
         "keys.remove" | "keys.status" | "keys.test" => json!({"account":"openai"}),
+        "file.new" => json!({"discard_dirty":true}),
         "file.open" => json!({"location":"template.ncraft","discard_dirty":true}),
-        "file.save" => Value::Null,
-        "file.save_as" => json!({"location":"new.ncraft"}),
-        "file.cancel" | "file.focus_owner" => json!({}),
+        "file.save" => json!({"background":false,"overwrite":true}),
+        "file.save_as" => json!({"location":"new.ncraft","overwrite":true}),
+        "file.cancel" | "file.focus_owner" | "file.status" => json!({}),
         // Real memory store and private package files, never caller-selected filesystem paths.
         "plugins.list" | "plugins.prune" => json!({}),
         "plugins.import" | "plugins.update" => json!({"location":"palette.ncraft-plugin","dry_run":true}),
@@ -699,6 +1016,7 @@ fn template(id: &str) -> (Session, Value) {
         "plugins.result" | "plugins.forget" => json!({"pending":pending.unwrap()}),
         "run.reuse" => json!({"canvas":canvas()}),
         "run.held" => json!({}),
+        "run.held_place_all" => json!({}),
         "run.held_retry" | "run.held_place" | "run.held_discard" => json!({"id":1}),
         "share.links" => json!({}),
         "share.link_create" => json!({"role":"comment","name":"Ana"}),
@@ -707,13 +1025,16 @@ fn template(id: &str) -> (Session, Value) {
         "canvas.set_private" => json!({"canvas":canvas(),"private":true}),
         "share.start" => json!({"relay":"ws://127.0.0.1:9"}),
         "share.join" => json!({"link":format!("ws://127.0.0.1:9/#room={}", "0".repeat(64))}),
-        "share.stop" | "share.status" => json!({}),
+        "share.set_name" => json!({"name":"Ana"}),
+        "share.stop" | "share.status" | "share.resume" => json!({}),
         "node.shader_set" => json!({"canvas":canvas(),"id":node_id(1),"source":"fn effect(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32> { return color; }"}),
         "shader.write" => json!({"canvas":canvas(),"node":node_id(0x5a),"id":node_id(0x5b),"request":"Blur the image a little"}),
         "shader.apply" => json!({"canvas":canvas(),"id":node_id(0x5a),"from":node_id(1)}),
         "node.cache_set" => json!({"canvas":canvas(),"id":node_id(1),"enabled":true}),
+        "node.bypass_set" => json!({"canvas":canvas(),"nodes":[node_id(1)],"bypassed":true}),
         "node.variations_set" => json!({"canvas":canvas(),"id":node_id(1),"count":3}),
         "canvas.set_variation_cards" => json!({"canvas":canvas(),"cards":true}),
+        "canvas.set_card_layout" => json!({"canvas":canvas(),"layout":"roomy"}),
         "node.mask_set" => json!({"canvas":canvas(),"id":node_id(1),"strokes":[{"size":0.1,"hardness":0.5,"points":[[0.5,0.5]]}]}),
         "mask.create" => json!({"canvas":canvas(),"from":{"node":node_id(1),"port":"out"},"expand":node_id(7),"mask":node_id(8),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16]),nodecraft_types::EdgeId::from_bytes([0x78; 16])],"pos":{"x":1,"y":2}}),
@@ -723,6 +1044,13 @@ fn template(id: &str) -> (Session, Value) {
         "image.tools" => json!({"canvas":canvas(),"from":{"node":node_id(5),"port":"out"}}),
         "image.tool" => json!({"canvas":canvas(),"tool":"grade","from":{"node":node_id(5),"port":"out"},"id":node_id(7),
             "edges":[nodecraft_types::EdgeId::from_bytes([0x77; 16])],"pos":{"x":1,"y":2}}),
+        "image.reduce" => {
+            json!({"canvas":canvas(),"id":node_id(7),"resize":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "video.convert" => {
+            json!({"canvas":canvas(),"id":node_id(5),"convert":node_id(8),"edge":nodecraft_types::EdgeId::from_bytes([0x79; 16]),"pos":{"x":1,"y":2}})
+        }
+        "image.use_profile" => json!({"canvas":canvas(),"id":node_id(5),"apply":false}),
         "mask.refit" => json!({"canvas":canvas(),"id":node_id(1),"fit":true}),
         "mask.status" => json!({"canvas":canvas()}),
         "layers.list" => json!({"canvas":canvas(),"id":node_id(9)}),
@@ -748,7 +1076,12 @@ fn template(id: &str) -> (Session, Value) {
         "deck.slide_remove" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1"}),
         "deck.slide_move" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","index":3}),
         "deck.layer_update" => json!({"canvas":canvas(),"id":node_id(9),"slide":"s1","layer":"t1","set":{"x":10,"content":{"text":"Hello"}}}),
-        "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf"}),
+        "file.save_copy" => json!({"path":"/nodecraft-panic-hunt/copy.ncraft"}),
+        "backup.create" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","passphrase":"correct horse battery","libraries":false}),
+        "backup.inspect" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","passphrase":"correct horse battery"}),
+        "backup.restore" => json!({"path":"/nodecraft-panic-hunt/all.ncbackup","folder":"/nodecraft-panic-hunt","libraries":false}),
+        "deck.export" => json!({"canvas":canvas(),"id":node_id(9),"format":"pdf","path":"/nodecraft-panic-hunt/deck.pdf","background":true}),
+        "deck.export_images" => json!({"canvas":canvas(),"id":node_id(9),"slides":["s1"],"folder":"/nodecraft-panic-hunt","name":"Talk","background":true}),
         "timeline.list" => json!({"canvas":canvas(),"id":node_id(9)}),
         "timeline.interchange" => json!({"canvas":canvas(),"id":node_id(9)}),
         "timeline.export_interchange" => json!({"canvas":canvas(),"id":node_id(9),"path":"/nodecraft-panic-hunt/cut.zip"}),
@@ -762,6 +1095,8 @@ fn template(id: &str) -> (Session, Value) {
         "timeline.caption_add" => json!({"canvas":canvas(),"id":node_id(9),"text":"Hello","start_us":0,"end_us":500_000,"stroke_width":2}),
         "timeline.caption_update" => json!({"canvas":canvas(),"id":node_id(9),"caption":"c1","set":{"text":"Bye","position":"top"}}),
         "timeline.caption_remove" => json!({"canvas":canvas(),"id":node_id(9),"caption":"c1"}),
+        "timeline.font_add" => json!({"canvas":canvas(),"id":node_id(9),"font":{"hash":"00".repeat(32),"mime":"font/ttf"}}),
+        "timeline.font_remove" => json!({"canvas":canvas(),"id":node_id(9),"name":"Lato"}),
         "element.create" => json!({"canvas":canvas(),"id":node_id(6),"name":"hero","category":"character","guidelines":"red scarf",
             "from":[{"node":node_id(5),"port":"out"}],"edges":[nodecraft_types::EdgeId::from_bytes([0x76; 16])],"pos":{"x":1,"y":2}}),
         "element.sheet" => json!({"canvas":canvas(),"element":node_id(6),"id":node_id(7),
@@ -862,6 +1197,11 @@ fn typed_template_panic_hunt() {
             "/tags/0",
             "/rows/0",
             "/rows/1",
+            "/rows/0/0",
+            "/rows/0/1",
+            "/rows/0/2",
+            "/columns/0/to",
+            "/columns/2",
             "/prompts/0",
         ] {
             if valid.pointer(path).is_some() {
@@ -879,7 +1219,7 @@ fn typed_template_panic_hunt() {
             if id == "run.start" && params.pointer("/accept/token") == valid.pointer("/accept/token") {
                 params["accept"]["token"] = fresh["accept"]["token"].clone();
             }
-            if id == "node.set_model" && params.get("preview_binding") == valid.get("preview_binding") {
+            if matches!(id, "node.set_model" | "comfy.models.use") && params.get("preview_binding") == valid.get("preview_binding") {
                 params["preview_binding"] = fresh["preview_binding"].clone();
             }
             if matches!(id, "plugins.result" | "plugins.forget") && params.get("pending") == valid.get("pending") {
@@ -895,15 +1235,24 @@ fn typed_template_panic_hunt() {
             }
             // The font commands need a font file the template's project doesn't hold; their own
             // tests cover a valid add and remove.
-            let needs_font = matches!(id, "layers.font_add" | "layers.font_remove");
+            let needs_font = matches!(id, "layers.font_add" | "layers.font_remove" | "timeline.font_add" | "timeline.font_remove");
             if (id.starts_with("layers.") || id == "node.layers_set") && params == valid && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the layer code: {result:?}");
+            }
+            if id.starts_with("image.") && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the edit: {result:?}");
+            }
+            if id == "usage.summary" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the adding up: {result:?}");
             }
             // The interchange commands need media the template's Timeline doesn't have; their
             // own tests cover a valid export.
             let needs_media = matches!(id, "timeline.interchange" | "timeline.export_interchange");
-            if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media {
+            if (id.starts_with("timeline.") || id == "node.timeline_set") && params == valid && !needs_media && !needs_font {
                 assert!(result.is_ok(), "the valid {id} template reaches the clip code: {result:?}");
+            }
+            if id == "sheet.rows_import" && params == valid {
+                assert!(result.is_ok(), "the valid {id} template reaches the cells: {result:?}");
             }
             match result {
                 Err(error) => {
@@ -938,10 +1287,37 @@ fn typed_template_panic_hunt() {
                             | "options.status"
                             | "comfy.nodes.refresh"
                             | "comfy.nodes.status"
+                            | "comfy.models.list"
+                            | "comfy.models.preview"
                             | "app.check_updates"
+                            | "app.update_checks_on"
+                            | "app.update_checks_off"
+                            | "app.diagnostics"
+                            | "app.open_log_folder"
                             | "app.update_status"
                             | "app.install_update"
                             | "app.restart_to_update"
+                            | "view.palette"
+                            | "view.shortcuts"
+                            | "view.project_menu"
+                            | "view.sheets"
+                            | "view.techniques"
+                            | "view.elements"
+                            | "view.app"
+                            | "view.queue"
+                            | "view.share"
+                            | "view.budgets"
+                            | "view.spending"
+                            | "view.versions"
+                            | "view.details"
+                            | "view.viewer"
+                            | "view.settings"
+                            | "view.api_keys"
+                            | "view.comfyui"
+                            | "view.providers"
+                            | "view.automation"
+                            | "view.plugins"
+                            | "view.agent"
                             | "node.model_preview"
                             | "canvas.search_open"
                             | "canvas.search_query"
@@ -949,6 +1325,9 @@ fn typed_template_panic_hunt() {
                             | "canvas.search_previous"
                             | "canvas.search_close"
                             | "run.quote"
+                            | "run.changed"
+                            | "run.workflow"
+                            | "run.from_here"
                             | "run.estimate"
                             // Applies cached results first (#91); the fixture has none to reuse.
                             | "run.start"
@@ -957,10 +1336,14 @@ fn typed_template_panic_hunt() {
                             | "perf.stop"
                             | "perf.clear"
                             | "perf.report"
+                            | "project.storage"
                             | "usage.ownership"
                             | "usage.reconcile_ownership"
+                            | "usage.summary"
                             | "usage.unsettled"
                             | "usage.resolve_charge"
+                            | "usage.unresolved"
+                            | "usage.resolve_unresolved"
                             // The fixture has no results to reuse: nothing changes.
                             | "run.reuse"
                     ) {
@@ -982,6 +1365,12 @@ fn typed_template_panic_hunt() {
                     if id == "canvas.paste" {
                         assert_ne!(after, before, "a successful paste is a document edit");
                         assert_eq!(session.revision(), revision + 1);
+                    }
+                    if id == "file.new" {
+                        // The one that puts another project in this one's place, with nothing to undo.
+                        assert_ne!(after.id(), before.id());
+                        assert!(!session.can_undo() && !session.can_redo());
+                        continue;
                     }
                     if id.starts_with("file.") || id.starts_with("export.") {
                         // File and export commands write outside the project; neither edits it.
@@ -1024,6 +1413,23 @@ fn model_templates_reach_the_production_kind_and_current_preview_binding() {
             assert_eq!(session.document(), &before);
         } else {
             assert_ne!(session.document(), &before);
+        }
+    }
+}
+
+#[test]
+fn comfy_model_templates_reach_the_server_list_and_change_only_on_use_and_add() {
+    for id in ["comfy.models.list", "comfy.models.preview", "comfy.models.use", "comfy.models.add"] {
+        let (mut session, params) = template(id);
+        let before = session.document().clone();
+        let result = session.dispatch(id, &params).unwrap();
+        if matches!(id, "comfy.models.list" | "comfy.models.preview") {
+            assert_eq!(session.document(), &before, "{id}");
+        } else {
+            assert_ne!(session.document(), &before, "{id}");
+        }
+        if id == "comfy.models.list" {
+            assert_eq!(result["groups"][0]["models"][0]["model"], "comfyui.sdxl");
         }
     }
 }
@@ -1073,6 +1479,30 @@ fn plugin_templates_reach_the_real_store_and_results_without_document_edits() {
 }
 
 /// The legacy fixture with its one quarantined group reconciled.
+/// One ordinary charge a 401 left unresolved (#298).
+fn unresolved_charge() -> nodecraft_exec::cost::UsageLog {
+    use nodecraft_exec::cost::{Charge, UsageEntry, UsageLog};
+    let mut log = UsageLog::default();
+    let cost = nodecraft_types::Money::new(nodecraft_types::Currency::USD, 5);
+    log.record(UsageEntry {
+        at_ms: 0,
+        session: "a".into(),
+        node: common::node_id(1),
+        provider: "t".into(),
+        instance: None,
+        project: None,
+        model: "m".into(),
+        cost,
+        idempotency_key: "lost".into(),
+        status: Charge::Estimate,
+        basis: None,
+        quoted: None,
+    })
+    .unwrap();
+    log.settle("t", "lost", cost, Charge::Unresolved).unwrap();
+    log
+}
+
 fn reconciled_legacy() -> nodecraft_exec::cost::UsageLog {
     let mut log: nodecraft_exec::cost::UsageLog =
         serde_json::from_str(include_str!("../../exec/src/cost/fixtures/legacy-folded-open-reused-actual.json")).unwrap();
@@ -1083,17 +1513,46 @@ fn reconciled_legacy() -> nodecraft_exec::cost::UsageLog {
 
 #[test]
 fn template_fetch_corpus_reaches_shared_commands_without_project_mutation() {
-    for id in ["template.refresh", "template.retrieve"] {
+    for id in ["template.refresh", "template.retrieve", "templates.update", "templates.clear_cache", "templates.status"] {
         let (mut session, params) = template(id);
         let before = session.document().clone();
         let revision = session.revision();
         let result = session.dispatch(id, &params).unwrap();
-        if id == "template.refresh" {
-            assert_eq!(result, json!({"pending":1}));
-        } else {
+        if id == "template.retrieve" {
             assert_eq!(result, json!({"available":true}));
+        } else if id == "templates.status" {
+            assert_eq!(result["pending"], json!(false));
+        } else {
+            assert_eq!(result, json!({"pending":1}));
         }
         assert_eq!(session.document(), &before);
         assert_eq!(session.revision(), revision);
+    }
+}
+
+/// A run host whose runtime runs nothing, for the commands that only read or queue on it.
+mod runs {
+    use nodecraft_exec::driver::{Runtime, TaskFuture};
+    use std::sync::{Arc, Mutex};
+
+    struct Idle;
+    impl Runtime for Idle {
+        fn spawn(&self, _: TaskFuture<()>) {}
+        fn sleep(&self, _: u64) -> TaskFuture<()> {
+            Box::pin(async {})
+        }
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+
+    pub(super) fn host() -> nodecraft_engine::run_host::RunHost {
+        let budget = nodecraft_engine::jobs::JobBudget {
+            log: Arc::new(Mutex::new(Default::default())),
+            budgets: Arc::new(Mutex::new(Default::default())),
+            session: "panic-hunt".into(),
+            wall_clock_ms: Arc::new(|| 0),
+        };
+        nodecraft_engine::run_host::RunHost::new(Arc::new(Idle), budget)
     }
 }

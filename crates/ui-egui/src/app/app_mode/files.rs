@@ -52,10 +52,10 @@ fn pick() -> Pick {
 struct Repaint(egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
     fn wake_by_ref(self: &Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
@@ -105,20 +105,20 @@ impl NodeCraftApp {
                         let spawned = std::thread::Builder::new().name("nodecraft-app-file".into()).spawn(move || {
                             // The form may have closed; then nobody is waiting.
                             let _ = send.send(read(&path));
-                            ctx.request_repaint();
+                            crate::wake::wake(&ctx);
                         });
                         match spawned {
                             Ok(_) => app.loading = Some(Loading { phase: Phase::Reading(receive), ..loading }),
-                            Err(_) => self.notice = Some("The file couldn't be read; try again.".into()),
+                            Err(_) => self.notice = self.notices.error("The file couldn't be read; try again."),
                         }
                     }
-                    Err(_) => self.notice = Some("The file picker failed; nothing was changed.".into()),
+                    Err(_) => self.notice = self.notices.error("The file picker failed; nothing was changed."),
                 }
             }
             Phase::Reading(ref receive) => match receive.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => app.loading = Some(loading),
-                Err(mpsc::TryRecvError::Disconnected) => self.notice = Some("The file couldn't be read; try again.".into()),
-                Ok(Err(message)) => self.notice = Some(message),
+                Err(mpsc::TryRecvError::Disconnected) => self.notice = self.notices.error("The file couldn't be read; try again."),
+                Ok(Err(message)) => self.notice = self.notices.error(message),
                 Ok(Ok((name, bytes))) => {
                     if let Some(probe) = crate::video::import::Probe::new(Arc::clone(&bytes)) {
                         loading.phase = Phase::Probing { name, bytes, probe };

@@ -28,8 +28,8 @@ pub struct AccountingFailure {
 
 #[derive(Debug)]
 enum RetryHold {
-    Metadata { permit: MetadataPermit, cost: Money },
-    Existing { identity: LedgerIdentity, attempt: Attempt, cost: Money },
+    Metadata { permit: MetadataPermit, amount: Amount },
+    Existing { identity: LedgerIdentity, attempt: Attempt, amount: Amount },
 }
 
 #[derive(Debug)]
@@ -54,12 +54,12 @@ impl AccountingRetry {
         }
         let mut log = lock_log(budget);
         match &mut self.hold {
-            RetryHold::Metadata { permit, cost } => log.finalize_metadata(permit, *cost).map_err(AccountingRetryError::Metadata)?,
-            RetryHold::Existing { identity, attempt, cost } => {
+            RetryHold::Metadata { permit, amount } => log.finalize_metadata_as(permit, amount.cost, amount.basis).map_err(AccountingRetryError::Metadata)?,
+            RetryHold::Existing { identity, attempt, amount } => {
                 if log.ledger_identity() != *identity {
                     return Err(AccountingRetryError::LedgerReplaced);
                 }
-                log.settle_target(&attempt.provider, &attempt.key, *cost, Charge::Actual).map_err(|e| {
+                log.settle_target_as(&attempt.provider, &attempt.key, amount.cost, amount.basis).map_err(|e| {
                     if e.kind == nodecraft_types::ErrorKind::CurrencyMismatch { AccountingRetryError::CurrencyMismatch } else { AccountingRetryError::Refused }
                 })?;
             }
@@ -70,15 +70,15 @@ impl AccountingRetry {
 }
 
 impl AccountingFailure {
-    fn metadata(reason: MetadataFinalizeError, permit: MetadataPermit, cost: Money) -> Self {
+    fn metadata(reason: MetadataFinalizeError, permit: MetadataPermit, amount: Amount) -> Self {
         Self {
             kind: reason.kind(),
             message: reason.message(),
             retry: (!matches!(reason, MetadataFinalizeError::PermitConsumed | MetadataFinalizeError::CapacityInvariant))
-                .then(|| AccountingRetry { hold: RetryHold::Metadata { permit, cost }, consumed: false }),
+                .then(|| AccountingRetry { hold: RetryHold::Metadata { permit, amount }, consumed: false }),
         }
     }
-    fn existing(kind: nodecraft_types::ErrorKind, identity: LedgerIdentity, attempt: Attempt, cost: Money) -> Self {
+    fn existing(kind: nodecraft_types::ErrorKind, identity: LedgerIdentity, attempt: Attempt, amount: Amount) -> Self {
         Self {
             kind,
             message: if kind == nodecraft_types::ErrorKind::CurrencyMismatch {
@@ -86,7 +86,7 @@ impl AccountingFailure {
             } else {
                 "Completed output requires accounting repair; the original charge remains held."
             },
-            retry: Some(AccountingRetry { hold: RetryHold::Existing { identity, attempt, cost }, consumed: false }),
+            retry: Some(AccountingRetry { hold: RetryHold::Existing { identity, attempt, amount }, consumed: false }),
         }
     }
 }
@@ -98,7 +98,7 @@ pub(super) struct Finish<'a> {
     pub identity: Option<LedgerIdentity>,
     pub attempt: &'a Attempt,
     pub permit: Option<MetadataPermit>,
-    pub reported: Option<Money>,
+    pub reported: Option<Amount>,
 }
 
 pub(super) fn finish(input: Finish<'_>) -> CompletionAccounting {
@@ -108,27 +108,36 @@ pub(super) fn finish(input: Finish<'_>) -> CompletionAccounting {
         return CompletionAccounting::NotBudgeted;
     }
     let identity = reserved.map(|r| r.identity.clone()).unwrap_or(identity);
-    let cost = if permit.is_some() { reported } else { reported.or_else(|| reserved.map(|r| r.estimate)).or_else(|| price.and_then(|p| p.estimate)) };
-    let Some(cost) = cost else {
-        drop(permit);
+    let estimated = || reserved.map(|r| r.estimate).or_else(|| price.and_then(|p| p.estimate)).map(|cost| Amount { cost, basis: None });
+    let amount = if permit.is_some() { reported } else { reported.or_else(estimated) };
+    let Some(amount) = amount else {
+        if let Some((price, ceiling)) = price.and_then(|price| Some((price, price.ceiling.as_ref()?))) {
+            ceiling.unreported(&price.model);
+        }
+        if let Some(permit) = permit {
+            lock_log(budget).note_unpriced(&permit, UnpricedOutcome::Finished);
+        }
         return CompletionAccounting::NoReportedCost;
     };
+    if let Some((price, ceiling)) = price.and_then(|price| Some((price, price.ceiling.as_ref()?))) {
+        ceiling.charged(&attempt.provider, &attempt.key, &price.model, price.estimate, amount.cost);
+    }
     let mut log = lock_log(budget);
     if let Some(mut token) = permit.take() {
-        return match log.finalize_metadata(&mut token, cost) {
+        return match log.finalize_metadata_as(&mut token, amount.cost, amount.basis) {
             Ok(()) => CompletionAccounting::Recorded,
-            Err(reason) => CompletionAccounting::Failed(AccountingFailure::metadata(reason, token, cost)),
+            Err(reason) => CompletionAccounting::Failed(AccountingFailure::metadata(reason, token, amount)),
         };
     }
     if log.ledger_identity() != identity {
-        return CompletionAccounting::Failed(AccountingFailure::existing(nodecraft_types::ErrorKind::Conflict, identity, attempt.clone(), cost));
+        return CompletionAccounting::Failed(AccountingFailure::existing(nodecraft_types::ErrorKind::Conflict, identity, attempt.clone(), amount));
     }
     match log.charge_target(&attempt.provider, &attempt.key) {
-        Some(entry) if entry.status != Charge::Actual => match log.settle_target(&attempt.provider, &attempt.key, cost, Charge::Actual) {
+        Some(entry) if entry.status != Charge::Actual => match log.settle_target_as(&attempt.provider, &attempt.key, amount.cost, amount.basis) {
             Ok(()) => CompletionAccounting::Recorded,
-            Err(error) => CompletionAccounting::Failed(AccountingFailure::existing(error.kind, identity, attempt.clone(), cost)),
+            Err(error) => CompletionAccounting::Failed(AccountingFailure::existing(error.kind, identity, attempt.clone(), amount)),
         },
         _ if log.has_recorded_target(&attempt.provider, &attempt.key).unwrap_or(false) => CompletionAccounting::Recorded,
-        _ => CompletionAccounting::Failed(AccountingFailure::existing(nodecraft_types::ErrorKind::NotFound, identity, attempt.clone(), cost)),
+        _ => CompletionAccounting::Failed(AccountingFailure::existing(nodecraft_types::ErrorKind::NotFound, identity, attempt.clone(), amount)),
     }
 }

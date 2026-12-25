@@ -34,7 +34,7 @@ pub struct FolderImported {
 impl FolderImported {
     /// A one-line notice for anything left out, if anything was.
     pub fn notice(&self) -> Option<String> {
-        Imported { nodes: Vec::new(), skipped: self.skipped.clone() }.notice()
+        Imported { skipped: self.skipped.clone(), ..Default::default() }.notice()
     }
 }
 

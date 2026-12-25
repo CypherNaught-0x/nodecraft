@@ -15,6 +15,8 @@ description="Create one to six square images at an explicit 1K or 2K size. Promp
 latency_s=30
 quality=3
 pricing={type="per_unit_by_choice",unit="image",count="num_images",param="image_preset",prices={"1k-square"="0.04 USD","2k-square"="0.075 USD"}}
+price_source="https://fal.ai/models/alibaba/qwen-image-3/text-to-image"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-image"
@@ -65,6 +67,8 @@ description="Edit one to three ordered references into up to six square 1K/2K im
 latency_s=30
 quality=3
 pricing={type="per_unit_by_choice",unit="image",count="num_images",param="image_preset",prices={"1k-square"="0.04 USD","2k-square"="0.075 USD"}}
+price_source="https://fal.ai/models/alibaba/qwen-image-3/edit"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="image-to-image"
@@ -115,6 +119,8 @@ description="Create a 2–30 second MP4 at 480p, 720p or 1080p, with optional na
 latency_s=180
 quality=3
 pricing={type="per_unit_by_choice",unit="second",count="duration_seconds",param="resolution",prices={"480p"="0.05 USD","720p"="0.10 USD","1080p"="0.20 USD"}}
+price_source="https://fal.ai/models/alibaba/wan-3.0/text-to-video"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="text-to-video"
@@ -171,6 +177,8 @@ description="Animate a first frame and optional last frame into a 2–30 second 
 latency_s=180
 quality=3
 pricing={type="per_unit_by_choice",unit="second",count="duration_seconds",param="resolution",prices={"480p"="0.05 USD","720p"="0.10 USD","1080p"="0.20 USD"}}
+price_source="https://fal.ai/models/alibaba/wan-3.0/image-to-video"
+price_checked="2026-10-27"
 
 [[model.modes]]
 id="image-to-video"

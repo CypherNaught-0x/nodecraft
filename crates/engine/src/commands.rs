@@ -7,7 +7,7 @@ use std::{
 };
 
 use nodecraft_graph::{Changeset, Project};
-use nodecraft_types::{Error, ErrorKind};
+use nodecraft_types::{CanvasId, Error, ErrorKind, ProjectId};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -38,6 +38,20 @@ impl Resources {
 
 type RunHandler = Box<dyn FnMut(crate::run_cmds::PreparedRun) -> Result<Value, Error>>;
 
+/// What still needs a canvas of a project, if anything.
+type CanvasCheck = Box<dyn Fn(ProjectId, CanvasId) -> Option<CanvasUse>>;
+
+/// What the run host still has to put on a canvas, so that taking the canvas away would lose it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasUse {
+    /// A run is going there, or was accepted and starts with the host's next frame.
+    Running,
+    /// A job from an earlier session is still followed there, or waits for its provider.
+    Followed,
+    /// Results that couldn't go on their cards wait there for a decision (`run.held`).
+    Held,
+}
+
 type ServiceHandler = Box<dyn FnMut(&Value) -> Result<Value, Error>>;
 /// Puts what `history.copy` read on the OS clipboard.
 type ClipboardHandler = Box<dyn FnMut(crate::copy_cmds::Clip) -> Result<(), Error>>;
@@ -51,6 +65,12 @@ pub struct Services {
     run_host: Option<RunHandler>,
     /// Whether the run host has no accepted run waiting to start; a host without it never holds one.
     run_host_idle: Option<Box<dyn Fn() -> bool>>,
+    /// How many media files the accepted runs may still bring.
+    run_host_media: Option<Box<dyn Fn() -> u64>>,
+    /// Whether a run is waiting or going, or a restored job is followed.
+    run_host_busy: Option<Box<dyn Fn() -> bool>>,
+    /// What a run or a held result still has to do with a project's canvas.
+    run_host_canvas: Option<CanvasCheck>,
     handlers: BTreeMap<&'static str, ServiceHandler>,
     /// The OS clipboard (`history.copy`, #831); a host without one refuses the command.
     clipboard: Option<ClipboardHandler>,
@@ -83,6 +103,41 @@ impl Services {
         }
         self.run_host_idle = Some(Box::new(idle));
         Ok(())
+    }
+    /// Says how many media files runs already accepted may still bring, so that a later run is
+    /// checked against the room they leave.
+    pub fn register_run_host_media(&mut self, media: impl Fn() -> u64 + 'static) -> Result<(), Error> {
+        if self.run_host_media.is_some() {
+            return Err(Error::new(ErrorKind::Conflict, "run host media count already registered"));
+        }
+        self.run_host_media = Some(Box::new(media));
+        Ok(())
+    }
+    /// Says whether any run is waiting or going: its media may be in the project before a card
+    /// shows them, so housekeeping that drops what no card shows waits for it.
+    pub fn register_run_host_busy(&mut self, busy: impl Fn() -> bool + 'static) -> Result<(), Error> {
+        if self.run_host_busy.is_some() {
+            return Err(Error::new(ErrorKind::Conflict, "run host busy check already registered"));
+        }
+        self.run_host_busy = Some(Box::new(busy));
+        Ok(())
+    }
+    /// Says what of a project's canvas the run host still needs, which `canvas.remove` waits for.
+    pub fn register_run_host_canvas(&mut self, check: impl Fn(ProjectId, CanvasId) -> Option<CanvasUse> + 'static) -> Result<(), Error> {
+        if self.run_host_canvas.is_some() {
+            return Err(Error::new(ErrorKind::Conflict, "run host canvas check already registered"));
+        }
+        self.run_host_canvas = Some(Box::new(check));
+        Ok(())
+    }
+    pub(crate) fn run_host_canvas(&self, project: ProjectId, canvas: CanvasId) -> Option<CanvasUse> {
+        self.run_host_canvas.as_ref().and_then(|check| check(project, canvas))
+    }
+    pub(crate) fn run_host_busy(&self) -> bool {
+        self.run_host_busy.as_ref().is_some_and(|busy| busy())
+    }
+    pub(crate) fn run_host_media(&self) -> u64 {
+        self.run_host_media.as_ref().map_or(0, |media| media())
     }
     pub(crate) fn run_host_idle(&self) -> bool {
         self.run_host_idle.as_ref().is_none_or(|idle| idle())
@@ -140,6 +195,11 @@ pub struct Context<'a> {
     pub services: &'a Services,
     pub phase: Phase,
     pub file: crate::file_cmds::FileStatus,
+    /// How the last save, open or recovery that ran in this session ended (#367), for a client
+    /// whose background operation replied at once (`file.status`).
+    pub file_last: Option<crate::file_cmds::FileOutcome>,
+    /// What the recovery copy holds, for `project.storage` and for whether a run's results fit.
+    pub(crate) recovery: Option<crate::project_storage::RecoveryUse>,
     /// The session's performance recorder, for `perf.report`.
     pub perf: &'a crate::perf::Recorder,
     /// What the session may change (#121).
@@ -175,6 +235,26 @@ pub enum Effect {
     DocumentExtract {
         request: Box<crate::document_cmds::ExtractionRequest>,
     },
+    /// Keep, compare, restore or open a named version of the project (`version.*`).
+    Version {
+        request: crate::version_cmds::Request,
+    },
+    /// Reads or opens what the host kept of the project's file, `file.versions`.
+    EarlierSave {
+        request: crate::earlier_save_cmds::Request,
+    },
+    /// Reads, opens or deletes unsaved work the host kept from an earlier session, `recovery.*`.
+    KeptCopy {
+        request: crate::recovery_cmds::Request,
+    },
+    /// Reads a backup file (`backup.inspect`, `backup.restore`); writing one is an `Export`.
+    Backup {
+        request: crate::backup::Request,
+    },
+    /// Put a new project ([`crate::starter`]) in this one's place (`file.new`).
+    New {
+        discard_dirty: bool,
+    },
     Open {
         location: nodecraft_format::StorageLocation,
         discard_dirty: bool,
@@ -190,6 +270,8 @@ pub enum Effect {
         location: Option<nodecraft_format::StorageLocation>,
         /// Write on the host's save runner, when it has one, instead of inline.
         background: bool,
+        /// Replace the project's file though something else changed it since it was read.
+        overwrite: bool,
     },
     PreparedRun {
         prepared: Box<crate::run_cmds::PreparedRun>,
@@ -206,6 +288,17 @@ pub enum Effect {
     },
     LocalExport {
         plan: nodecraft_format::export::ExportPlan,
+        /// Hand the plan to the shared background export worker and return `{pending:id}`.
+        background: bool,
+    },
+    /// Write results as one ZIP (`export.results_zip`, `export.node_zip`, #1224). Like the batch
+    /// above, it waits for a pending save and is refused while a project opens.
+    ZipExport {
+        archive: Box<crate::zip_export::Archive>,
+        /// The file to write; `None` builds it in memory, on a host that can't write files.
+        path: Option<std::path::PathBuf>,
+        overwrite: bool,
+        background: bool,
     },
     Service {
         capability: &'static str,
@@ -237,17 +330,32 @@ pub enum Effect {
     Perf {
         action: crate::perf_cmds::PerfAction,
     },
+    /// Let go of media only undo still holds (`project.remove_unused_media`).
+    RemoveUnusedMedia,
     /// Read or change the Elements library (#552); saving reads the project's images.
     Elements {
         request: crate::element_library::Request,
     },
-    /// An edit that shows images from the Elements library (#552): those of `media` the project
-    /// lacks are copied in from the library, and land with the edit as one undo step.
+    /// Read or change My library (#96); saving reads the project's files.
+    Assets {
+        request: crate::asset_library::Request,
+    },
+    /// An edit that shows files from a library outside the project: the Elements library (#552)
+    /// or My library (#96). Those of `media` the project lacks are copied in from `from`, and
+    /// land with the edit as one undo step.
     Place {
+        from: PlaceFrom,
         media: Vec<nodecraft_types::Blake3>,
         changes: Changeset,
         result: Value,
     },
+}
+
+/// The library a [`Effect::Place`] copies missing files from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceFrom {
+    Elements,
+    Assets,
 }
 
 #[derive(Clone, Copy)]
@@ -273,8 +381,9 @@ impl Registry {
     pub fn builtins() -> Result<Self, Error> {
         let mut registry = Self::default();
         // A flat list rather than a chain of iterators: one `Chain` per module nests the
-        // iterator type deeper than the compiler's recursion limit.
-        let groups: [fn() -> Vec<CommandSpec>; 72] = [
+        // iterator type deeper than the compiler's recursion limit. A slice, so that two branches
+        // that each add a module still merge.
+        let groups: &[fn() -> Vec<CommandSpec>] = &[
             crate::graph_cmds::specs,
             crate::node_cmds::specs,
             crate::assist_cmds::specs,
@@ -284,17 +393,23 @@ impl Registry {
             crate::keys_cmds::specs,
             crate::browser_providers::specs,
             crate::stale_cmds::specs,
+            crate::canvas_cmds::specs,
             crate::sheet_cmds::specs,
             crate::technique_cmds::specs,
             crate::technique_node_cmds::specs,
             crate::app_cmds::specs,
             crate::library_cmds::specs,
+            crate::library_browse_cmds::specs,
+            crate::library_attach_cmds::specs,
+            crate::continue_cmds::specs,
+            crate::asset_library_cmds::specs,
             crate::templates::specs,
             crate::describe_cmds::specs,
             crate::option_cmds::specs,
             crate::option_fetch::specs,
             crate::comfy_workflow_cmds::specs,
             crate::comfy_server_cmds::specs,
+            crate::comfy_models::specs,
             crate::update_check::specs,
             crate::update_install::specs,
             crate::navigation_cmds::specs,
@@ -303,29 +418,45 @@ impl Registry {
             crate::search_cmds::specs,
             crate::file_cmds::specs,
             crate::storage_window_cmds::specs,
+            crate::mcp_server_cmds::specs,
             crate::local_export::specs,
             crate::results_export::specs,
+            crate::recipe::specs,
+            crate::node_export::specs,
+            crate::zip_export::specs,
             crate::layout_cmds::specs,
             crate::comment_cmds::specs,
             crate::run_cmds::specs,
             crate::perf_cmds::specs,
+            crate::project_storage::specs,
             crate::cache_cmds::specs,
             crate::variation_cmds::specs,
+            crate::bypass_cmds::specs,
+            crate::card_layout_cmds::specs,
             crate::folder_cmds::specs,
             crate::shader_cmds::specs,
             crate::shader_assist_cmds::specs,
             crate::shader_library_cmds::specs,
             crate::mask_cmds::specs,
             crate::image_tool_cmds::specs,
+            crate::media_cmds::specs,
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::convert_cmds::specs,
             crate::mesh_cmds::specs,
             crate::mesh_view_cmds::specs,
             crate::document_cmds::specs,
             crate::layer_cmds::specs,
             crate::deck_cmds::specs,
             crate::deck_export::specs,
+            crate::save_copy_cmds::specs,
+            crate::version_cmds::specs,
+            crate::earlier_save_cmds::specs,
+            crate::recovery_cmds::specs,
+            crate::backup::specs,
             crate::timeline_cmds::specs,
             crate::interchange_cmds::specs,
             crate::timeline_captions::specs,
+            crate::timeline_fonts::specs,
             crate::element_cmds::specs,
             crate::element_library_cmds::specs,
             crate::element_share_cmds::specs,
@@ -333,12 +464,16 @@ impl Registry {
             crate::plugin_cmds::specs,
             crate::ownership_cmds::specs,
             crate::resolve_cmds::specs,
+            crate::billing_cmds::specs,
+            crate::usage_summary_cmds::specs,
             crate::held_cmds::specs,
+            crate::run_job_cmds::specs,
             crate::share_cmds::specs,
             crate::private_cmds::specs,
             crate::live_cmds::specs,
             crate::order_cmds::specs,
             crate::history_cmds::specs,
+            crate::result_settings::specs,
             crate::export_cmds::specs,
             crate::copy_cmds::specs,
             crate::turn_into_cmds::specs,
@@ -347,8 +482,14 @@ impl Registry {
             crate::tag_filter_cmds::specs,
             crate::skill_cmds::specs,
             crate::migrate_cmds::specs,
+            crate::ui_scale_cmds::specs,
+            crate::appearance_cmds::specs,
+            crate::settings_cmds::specs,
+            crate::update_checks::specs,
+            crate::shell_view_cmds::specs,
+            crate::diagnostics_cmds::specs,
         ];
-        for spec in groups.into_iter().flat_map(|specs| specs()) {
+        for spec in groups.iter().flat_map(|specs| specs()) {
             registry.register(spec)?;
         }
         Ok(registry)

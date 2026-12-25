@@ -36,9 +36,7 @@ fn scene_for(render: bool, theme: ThemeKind, source: &str) -> Harness<'static, N
     h
 }
 fn open(h: &mut Harness<'static, NodeCraftApp>, id: NodeId) -> Vec<String> {
-    let app = h.state();
-    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
-    let start = app.view.to_screen(app.viewport.min, noodle::port_anchor(node, app.painted[&id], Side::Output, "out").unwrap());
+    let start = super::tests::port_at(h.state(), id, Side::Output, "out");
     super::tests::wire_drag(h, start, DROP);
     let menu = h.state().turn_into.as_ref().expect("a port drag opens the actual chooser");
     menu.entries.iter().map(|entry| entry.kind.clone()).collect()
@@ -96,9 +94,7 @@ fn empty_router_port_drag_explains_missing_provenance_instead_of_widening() {
     let canvas = h.state().canvas;
     h.state_mut().session.dispatch("edge.disconnect", &json!({"canvas":canvas,"id":EdgeId::from_bytes([151;16])})).unwrap();
     h.run();
-    let app = h.state();
-    let node = app.session.document().canvases().get(&canvas).unwrap().nodes().get(&ROUTER).unwrap();
-    let start = app.view.to_screen(app.viewport.min, noodle::port_anchor(node, app.painted[&ROUTER], Side::Output, "out").unwrap());
+    let start = super::tests::port_at(h.state(), ROUTER, Side::Output, "out");
     super::tests::wire_drag(&mut h, start, DROP);
     assert!(h.state().turn_into.is_none());
     assert!(h.state().notice.as_deref().is_some_and(|why| why.contains("Router") && why.contains("no resolved source")));

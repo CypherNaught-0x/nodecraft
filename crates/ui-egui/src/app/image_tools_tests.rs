@@ -146,7 +146,7 @@ fn generated(count: usize) -> (Harness<'static, NodeCraftApp>, NodeId) {
         .with_size(Vec2::new(1000.0, 700.0))
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
     h.run();
-    assert!(h.query_by_label_contains("Unknown node").is_none(), "the card draws as a generation card");
+    assert!(h.query_by_label_contains("Unknown card").is_none(), "the card draws as a generation card");
     (h, card)
 }
 

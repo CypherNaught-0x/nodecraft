@@ -120,12 +120,19 @@ pub struct Usage {
 pub struct Completed {
     pub outputs: Vec<Output>,
     pub usage: Usage,
+    /// Something the user should know although the job succeeded: files too large to fetch, and
+    /// where they still are.
+    pub notice: Option<String>,
+    /// Why `outputs` is only the first part of what was paid for: the provider stopped, or the
+    /// connection was lost, before the end. `None` for a whole result. A cut-short result is never
+    /// recorded as if it were whole.
+    pub cut_short: Option<String>,
 }
 
 impl Completed {
     /// Outputs with no usage reported.
     pub fn new(outputs: Vec<Output>) -> Self {
-        Self { outputs, usage: Usage::default() }
+        Self { outputs, ..Self::default() }
     }
 }
 
@@ -167,11 +174,43 @@ pub trait Provider: MaybeSendSync {
         false
     }
 
+    /// The base URL the person set for this adapter in place of its provider's own API (#960),
+    /// or `None` when it talks to its default. The engine captures it with the routing binding:
+    /// a quote binds it, and a step it would price as free counts as unknown-price instead.
+    fn custom_base_url(&self) -> Option<&str> {
+        None
+    }
+
     /// Whether an uncertain, no-handle submit may be retried automatically. This is a stable
     /// policy of this provider instance, not remote deduplication or proof of nonbilling.
     /// The compatibility default preserves legacy adapters; paid synchronous adapters can refuse.
     fn retry_ambiguous_submit(&self) -> bool {
         true
+    }
+
+    /// Whether `handle`'s job could run, and be billed, once more if it were sent again under its
+    /// key, although [`Self::retry_ambiguous_submit`] allows that: the provider knows a key only for
+    /// as long as it remembers the job, as a ComfyUI server does until it restarts. Such a job isn't
+    /// sent again under its old key once the provider said it doesn't have it.
+    fn may_bill_again(&self, handle: &JobHandle) -> bool {
+        let _ = handle;
+        false
+    }
+
+    /// How long one of its jobs may run before NodeCraft stops it, given the host's limit.
+    /// `None`: as long as it takes, for a provider that runs on the user's own machine, where a
+    /// long render is wanted and stopping it only loses work.
+    fn job_deadline_ms(&self, host_limit_ms: u64) -> Option<u64> {
+        Some(host_limit_ms)
+    }
+
+    /// The most jobs this adapter takes at once over every run, when it sets its own; the engine
+    /// captures it with the routing binding as the cap on the adapter's scheduler lane. Set it
+    /// when the provider documents a limit on an account and refuses what goes over it, so a
+    /// batch waits its turn. A plugin provider's is its template's `limits.concurrency` (#174).
+    /// `None` keeps the scheduler's default for each run.
+    fn max_jobs_at_once(&self) -> Option<usize> {
+        None
     }
 
     /// Starts a job. Queue-style APIs return [`Submission::Queued`] without waiting; synchronous
@@ -210,7 +249,14 @@ pub trait Provider: MaybeSendSync {
     /// Reports how a submitted job is doing.
     fn poll<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<JobProgress, ProviderError>>;
 
-    /// Asks the provider to stop the job. Best effort: some APIs can't cancel.
+    /// Asks the provider to stop the job. Best effort: an adapter whose API can't, or won't stop this
+    /// job, answers with an error.
+    ///
+    /// `Ok` means only that the provider took the request, or that the job is already over. It says
+    /// nothing about the outcome, so an adapter needn't work out whether the job finished first: the
+    /// runner polls after it and keeps a result that is there (`task::stop`). What an adapter must do
+    /// is leave that result there: one whose API stops a job by deleting it reads the job first, and
+    /// refuses once it has finished.
     fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>>;
 
     /// How long to wait between polls while the job is queued or running. Adapters for slow

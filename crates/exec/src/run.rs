@@ -17,13 +17,18 @@
 use crate::planner::{InputSource, MAX_LIST_ITEMS, MAX_PLAN_INPUT_BYTES, MAX_STEP_INPUT_BYTES, RunPlan, Step};
 use crate::scheduler::{self, JobId, Lane, Outcome, RetryPolicy, Start};
 use crate::staleness::{InputHasher, MAX_QUERY_BYTES};
-use nodecraft_graph::{Canvas, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, Missing, MissingItem, Node, SentKey};
+use nodecraft_graph::{
+    Canvas, CatalogEntry, Change, Generation, Incomplete, JobInput, JobSettings, MAX_HISTORY, MAX_NODE_BYTES, MAX_SENT_SEEDS, Missing, MissingItem, Node,
+    SentKey,
+};
 use nodecraft_nodes::{InputValue, JobSpec, PlanCtx, Registry};
-use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, Value};
+use nodecraft_types::{BillableUnits, CanvasId, Error, ErrorKind, GenerationId, NodeId, ParamValues, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 mod source_records;
+mod stopping;
+pub use stopping::CardsLeft;
 
 /// Most jobs one step may plan.
 pub const MAX_STEP_JOBS: usize = MAX_LIST_ITEMS;
@@ -31,6 +36,10 @@ pub const MAX_STEP_JOBS: usize = MAX_LIST_ITEMS;
 pub const MAX_RUN_JOBS: usize = 100_000;
 /// The lane jobs that need no provider run on.
 pub const LOCAL_LANE: &str = "local";
+/// The lane of those that take media ([`local_lane`]).
+pub const LOCAL_MEDIA_LANE: &str = "local media";
+/// How the reason of every step that failed only because one before it did starts.
+pub const SKIPPED: &str = "skipped";
 
 /// Bounds on what materialising deferred steps may copy. The defaults are the planner's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,11 +52,13 @@ pub struct RunLimits {
     /// known up front separately). Complete preflight precedes copying; admitted copies stay
     /// charged even if the kind subsequently rejects planning.
     pub run_bytes: usize,
+    /// JSON bytes of job outputs the run keeps over its life (#254); see [`MAX_HELD_OUTPUT_BYTES`].
+    pub held_bytes: usize,
 }
 
 impl Default for RunLimits {
     fn default() -> Self {
-        Self { list_items: MAX_LIST_ITEMS, step_bytes: MAX_STEP_INPUT_BYTES, run_bytes: MAX_PLAN_INPUT_BYTES }
+        Self { list_items: MAX_LIST_ITEMS, step_bytes: MAX_STEP_INPUT_BYTES, run_bytes: MAX_PLAN_INPUT_BYTES, held_bytes: MAX_HELD_OUTPUT_BYTES }
     }
 }
 
@@ -78,13 +89,17 @@ pub struct StepFailure {
 }
 
 /// What changed after an event: jobs to add to the scheduler, jobs to cancel (unfinished jobs
-/// of a step that failed), steps that finished or failed, and jobs whose results were let go.
+/// of a step that failed), steps that finished, failed or were never started because of a stop,
+/// and jobs whose results were let go.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Progress {
     pub jobs: Vec<scheduler::JobSpec>,
     pub cancel: Vec<JobId>,
     pub finished: Vec<StepResult>,
     pub failed: Vec<StepFailure>,
+    /// Steps that won't start in this run because they, or a step they wait on, were cancelled
+    /// ([`Run::stop_card`], [`Run::job_cancelled`]): stopped, not failed.
+    pub stopped: Vec<NodeId>,
     /// Jobs that finished with a result their step won't use (#611): the job finished after its
     /// step had failed, or another job of its fanned item failed. A host that paid for the
     /// result holds it rather than losing it.
@@ -97,6 +112,7 @@ impl Progress {
         self.cancel.extend(other.cancel);
         self.finished.extend(other.finished);
         self.failed.extend(other.failed);
+        self.stopped.extend(other.stopped);
         self.dropped.extend(other.dropped);
     }
 }
@@ -132,6 +148,8 @@ struct StepState {
     lost: BTreeMap<usize, (Missing, String)>,
     /// The input hash taken when the step began (#518), recorded with its result as compared.
     hashed: Option<nodecraft_types::Blake3>,
+    /// The [`resume::items_digest`] of a fanned step's items, once a job of it was sent (#1239).
+    digest: Option<nodecraft_types::Blake3>,
     /// Steps that come after this one.
     dependents: Vec<NodeId>,
 }
@@ -140,26 +158,42 @@ struct StepState {
 struct JobState {
     step: NodeId,
     work: JobSpec,
+    /// The catalog entry of a model call's model when the job was made, recorded with its settings.
+    catalog: Option<CatalogEntry>,
     done: bool,
     /// It reported its result (a repeated report is no result let go).
     reported: bool,
     /// Its outputs, `(port, value)`, until the step assembles them.
     outputs: Vec<(String, Value)>,
+    /// The JSON bytes of `outputs`, counted in [`Run::held_bytes`] while they are kept.
+    output_bytes: usize,
     /// The units its provider said it billed (#437), recorded with its settings.
     billable_units: Option<BillableUnits>,
     /// Provider-reported execution duration in milliseconds; never a monetary charge.
     execution_ms: Option<u64>,
+    /// Its provider cut its result short, recorded with its settings.
+    cut_short: bool,
     /// The key it may have been billed under without finishing (#517), kept with its item when
     /// the item fails.
     billed_key: Option<String>,
+    /// It ended before anything was sent for it, so it is none of the calls its result took.
+    unsent: bool,
     /// The key it is sent under, when it is not the run's own: a job of an item a partial result
-    /// lacks, sent again under the key it may have been billed under (#517).
+    /// lacks, or one an earlier run may have been billed for, sent again under its key (#517).
     key: Option<String>,
+    /// It gets the result an earlier run paid for under `key` ([`Run::job_paid_before`]).
+    paid_before: bool,
+    /// What it asks for, taken before the run chose its seeds.
+    asked: Option<Asks>,
+    /// The numbers the run chose for its seeds, kept with `billed_key`.
+    seeds: ParamValues,
 }
 
 /// One run of a plan. See the module docs.
 pub struct Run {
     pub(crate) admission: Option<(crate::admission::Witness, crate::admission::Usage)>,
+    /// The last numbers its workflow cards' counting seeds sent, shared with the host's other runs.
+    counts: SeedCounts,
     id: [u8; 16],
     canvas_id: CanvasId,
     /// The canvas as the run was planned: what deferred steps are planned against and input
@@ -175,6 +209,9 @@ pub struct Run {
     reported: BTreeSet<NodeId>,
     /// Why jobs were cancelled, passed out as it is so the host still knows a cancellation.
     cancel_reason: Option<String>,
+    /// Cards stopped for the rest of the run, with every card waiting on them.
+    stopped: BTreeSet<NodeId>,
+    stopped_all: bool,
     /// Outputs of finished steps, in `node.outputs` order.
     produced: BTreeMap<NodeId, Vec<Value>>,
     open_steps: usize,
@@ -182,6 +219,9 @@ pub struct Run {
     /// The keys of earlier runs this run sends jobs under again (#517), each at most once.
     sent_again: BTreeSet<String>,
     run_bytes: usize,
+    /// JSON bytes of the job outputs waiting for their step and of every finished step's outputs
+    /// (kept until the run ends), held to [`RunLimits::held_bytes`] (#254).
+    held_bytes: usize,
     #[cfg(test)]
     copied_input_bytes: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -214,6 +254,16 @@ fn json_bytes(value: &impl serde::Serialize) -> usize {
     match serde_json::to_writer(&mut counter, value) {
         Ok(()) => counter.0,
         Err(_) => usize::MAX,
+    }
+}
+
+/// The copy of `canvas` a run is admitted and started on (#254): each node with only its active
+/// result, so a run doesn't carry the canvas's whole history. A borrowed canvas is copied once,
+/// without the rest; an owned one is cut down in place.
+pub fn snapshot(canvas: std::borrow::Cow<'_, Canvas>) -> Canvas {
+    match canvas {
+        std::borrow::Cow::Borrowed(canvas) => canvas.active_only(),
+        std::borrow::Cow::Owned(canvas) => canvas.into_active_only(),
     }
 }
 
@@ -268,12 +318,55 @@ pub fn record_before_changes(canvas: CanvasId, node: &Node, generation: Generati
     Ok(changes)
 }
 
+/// The id of the result a run `run` records on `node` for its `variant`th variation.
+pub fn result_id(run: &[u8; 16], node: NodeId, variant: usize) -> GenerationId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"nodecraft.run.generation");
+    hasher.update(run);
+    hasher.update(node.as_bytes());
+    if variant > 0 {
+        hasher.update(&u64::try_from(variant).unwrap_or(u64::MAX).to_le_bytes());
+    }
+    let mut bytes = [0u8; 16];
+    if let Some(head) = hasher.finalize().as_bytes().get(..16) {
+        bytes.copy_from_slice(head);
+    }
+    GenerationId::from_bytes(bytes)
+}
+
+/// The run an idempotency key was made in and the job's number in it, or `None` for a key of
+/// another form. What a provider or the engine adds to a key (a retry) is left out.
+pub fn run_of_key(key: &str) -> Option<([u8; 16], u32)> {
+    let (run, job) = key.strip_prefix("nodecraft:")?.split_once(':')?;
+    if run.len() != 32 || !run.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut id = [0u8; 16];
+    for (at, byte) in id.iter_mut().enumerate() {
+        let from = at.checked_mul(2)?;
+        *byte = u8::from_str_radix(run.get(from..from.checked_add(2)?)?, 16).ok()?;
+    }
+    let digits = job.bytes().take_while(u8::is_ascii_digit).count();
+    Some((id, job.get(..digits)?.parse().ok()?))
+}
+
+/// The run and job a charge's `key` names, when the result `generation` of `node` was recorded by
+/// that run: a result's id is derived from its run, so a charge is matched to a result exactly,
+/// never by its time or price. A run of several variations shares one charge list among them.
+pub fn job_behind(key: &str, node: NodeId, generation: GenerationId) -> Option<([u8; 16], u32)> {
+    let (run, job) = run_of_key(key)?;
+    (0..crate::variations::MAX_VARIATIONS).any(|variant| result_id(&run, node, variant) == generation).then_some((run, job))
+}
+
 /// Drops part of a result's settings so it can fit (#162): first its jobs' inputs, which can
 /// be large and are often wired from elsewhere, so the parameters, drawn seeds among them,
-/// survive; then the settings altogether. False once there is nothing left to drop.
+/// survive; then the keys that find its charges; then the settings altogether; last, the seeds kept with a missing item's keys, whose
+/// keys alone still keep it from being bought again. False once there is nothing left to drop.
 fn shed(generation: &mut Generation) -> bool {
     if generation.settings.iter().any(|job| !job.inputs.is_empty()) {
         generation.settings.iter_mut().for_each(|job| job.inputs.clear());
+        true
+    } else if generation.job_keys.take().is_some_and(|keys| !keys.is_empty()) {
         true
     } else if !generation.settings.is_empty() {
         generation.settings.clear();
@@ -283,7 +376,12 @@ fn shed(generation: &mut Generation) -> bool {
         log::warn!("{}", source_records::OMITTED);
         true
     } else {
-        false
+        let missing = generation.incomplete.iter_mut().flat_map(|incomplete| &mut incomplete.missing);
+        let mut dropped = false;
+        for sent in missing.flat_map(|item| &mut item.keys) {
+            dropped |= !std::mem::take(&mut sent.seeds).is_empty();
+        }
+        dropped
     }
 }
 
@@ -301,7 +399,7 @@ fn fit(canvas: CanvasId, node: &Node, generation: Generation) -> Result<Vec<Chan
         bytes = bytes.saturating_sub(json_bytes(old));
     }
     if len >= MAX_HISTORY || bytes > MAX_NODE_BYTES {
-        return Err(invalid("the result is too large to record on its node"));
+        return Err(invalid("the result is too large to record on its card"));
     }
     let id = generation.id;
     changes.push(Change::AddGeneration { canvas, id: node.id, index: len, generation });
@@ -316,20 +414,23 @@ impl Run {
     /// it). Input hashes share one byte budget for the run; once it is spent, later results are
     /// recorded without a hash (unknown, never stale).
     pub fn start(plan: &RunPlan, canvas_id: CanvasId, canvas: &Canvas, kinds: &Registry, options: RunOptions) -> Result<(Self, Progress), Error> {
-        Self::start_owned(plan.clone(), canvas_id, canvas.clone(), kinds, options, None)
+        Self::start_owned(plan.clone(), canvas_id, canvas.active_only(), kinds, options, None)
     }
 
     /// Consume the immutable catalog-admitted work; never clone its snapshot or re-plan it.
     pub fn start_admitted(admitted: crate::admission::AdmittedRunPlan, kinds: &Registry, mut options: RunOptions) -> Result<(Self, Progress), Error> {
-        let crate::admission::AdmittedRunPlan { plan, canvas_id, canvas, witness, mut usage } = admitted;
+        let crate::admission::AdmittedRunPlan { plan, canvas_id, canvas, witness, mut usage, counts } = admitted;
         options.limits.list_items = options.limits.list_items.min(usage.limits.list_items);
         options.limits.step_bytes = options.limits.step_bytes.min(usage.limits.step_bytes);
         options.limits.run_bytes = options.limits.run_bytes.min(usage.limits.run_bytes);
+        options.limits.held_bytes = options.limits.held_bytes.min(usage.limits.held_bytes);
         if usage.bytes > options.limits.run_bytes || usage.steps.values().any(|n| *n > options.limits.step_bytes) {
             return Err(crate::admission::cap());
         }
         usage.limits = options.limits;
-        Self::start_owned(plan, canvas_id, canvas, kinds, options, Some((witness, usage)))
+        // The run reads only active results (#254): the rest of the history stays behind. The
+        // engine admits an already cut-down copy, which this leaves as it is.
+        Self::start_owned(plan, canvas_id, canvas.into_active_only(), kinds, options, Some((witness, usage, counts)))
     }
 
     fn start_owned(
@@ -338,7 +439,7 @@ impl Run {
         canvas: Canvas,
         kinds: &Registry,
         options: RunOptions,
-        admission: Option<(crate::admission::Witness, crate::admission::Usage)>,
+        admission: Option<(crate::admission::Witness, crate::admission::Usage, SeedCounts)>,
     ) -> Result<(Self, Progress), Error> {
         let mut steps: BTreeMap<NodeId, StepState> = BTreeMap::new();
         let ready: Vec<NodeId> = plan.steps.iter().filter(|s| s.after.is_empty()).map(|s| s.node).collect();
@@ -374,11 +475,16 @@ impl Run {
                     gaps: BTreeMap::new(),
                     inherited: BTreeSet::new(),
                     hashed: None,
+                    digest: None,
                     dependents: Vec::new(),
                 },
             );
         }
         let hasher = InputHasher::new(&canvas, kinds, MAX_QUERY_BYTES)?;
+        let (admission, counts) = match admission {
+            Some((witness, usage, counts)) => (Some((witness, usage)), counts),
+            None => (None, SeedCounts::default()),
+        };
         let open_steps = steps.len();
 
         let mut run = Self {
@@ -386,17 +492,21 @@ impl Run {
             canvas_id,
             canvas,
             admission,
+            counts,
             hasher,
             steps,
             jobs: BTreeMap::new(),
             inner,
             reported: BTreeSet::new(),
             cancel_reason: None,
+            stopped: BTreeSet::new(),
+            stopped_all: false,
             produced: BTreeMap::new(),
             open_steps,
             next_job: options.first_job,
             sent_again: BTreeSet::new(),
             run_bytes: 0,
+            held_bytes: 0,
             #[cfg(test)]
             copied_input_bytes: std::cell::Cell::new(0),
             #[cfg(test)]
@@ -407,6 +517,15 @@ impl Run {
         let progress = run.start_ready(kinds, ready);
         let progress = run.outward(progress);
         Ok((run, progress))
+    }
+
+    /// Keeps a finished step's outputs for the steps after it, counted among the held bytes.
+    fn produce(&mut self, node: NodeId, outputs: Vec<Value>) {
+        let bytes = json_bytes(&outputs);
+        if let Some(old) = self.produced.insert(node, outputs) {
+            self.held_bytes = self.held_bytes.saturating_sub(json_bytes(&old));
+        }
+        self.held_bytes = self.held_bytes.saturating_add(bytes);
     }
 
     /// The work behind a scheduler job, for the host's runner.
@@ -454,6 +573,12 @@ impl Run {
             .map_or_else(Vec::new, |state| state.jobs.iter().zip(&state.job_variants).filter(|(_, v)| **v == variant).map(|(job, _)| *job).collect())
     }
 
+    /// For each card with variations (#81): how many the run makes of it, and how many the card asks
+    /// for. One of each for any other card; none for the cards inlined from a Technique.
+    pub fn variations(&self) -> impl Iterator<Item = (NodeId, usize, usize)> + '_ {
+        self.steps.iter().filter(|(id, _)| !self.inner.contains_key(id)).map(|(id, state)| (*id, state.step.variations, state.step.asked))
+    }
+
     /// The jobs `node`'s result `generation` was made from, when it is one of several
     /// variations (#81): recording it uses those jobs' results and no other variation's.
     pub fn variation_jobs(&self, node: NodeId, generation: GenerationId) -> Option<BTreeSet<JobId>> {
@@ -465,18 +590,7 @@ impl Run {
     /// The generation id of `node`'s result in this run: of its `variant`th variation (#81),
     /// the first having the id a step of one variation has.
     fn generation_id(&self, node: NodeId, variant: usize) -> GenerationId {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(b"nodecraft.run.generation");
-        hasher.update(&self.id);
-        hasher.update(node.as_bytes());
-        if variant > 0 {
-            hasher.update(&u64::try_from(variant).unwrap_or(u64::MAX).to_le_bytes());
-        }
-        let mut bytes = [0u8; 16];
-        if let Some(head) = hasher.finalize().as_bytes().get(..16) {
-            bytes.copy_from_slice(head);
-        }
-        GenerationId::from_bytes(bytes)
+        result_id(&self.id, node, variant)
     }
 
     /// The node a step's results and failures belong to: its technique node when it is inlined,
@@ -504,17 +618,35 @@ impl Run {
         }
     }
 
+    /// Notes that `job`'s provider cut its result short, so its settings aren't taken for those
+    /// of a whole one. Call before [`Run::job_done`].
+    pub fn job_cut_short(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done) {
+            state.cut_short = true;
+        }
+    }
+
     /// `job` is about to fail although the provider may have billed it, under `key` (#517): a
     /// reply lost on submit, or a job it accepted whose outputs failed here. A fanned step keeps
     /// the key with the item, so running the item again sends the job under it rather than
     /// charging for a new one. Call before [`Run::job_failed`]; a key that isn't one of NodeCraft's
     /// own (`nodecraft:…`, short visible ASCII) is ignored.
     pub fn job_may_be_billed(&mut self, job: JobId, key: &str) {
-        let valid = key.starts_with("nodecraft:") && key.len() <= nodecraft_graph::MAX_SENT_KEY && key.bytes().all(|b| b.is_ascii_graphic());
+        let valid = nodecraft_graph::is_sent_key(key);
         // A job already sent again under a kept key and failed again isn't kept a third time:
         // its failure repeats (an output that can't be read here), so the next run sends it fresh.
         if let Some(state) = self.jobs.get_mut(&job).filter(|state| !state.done && state.key.is_none() && valid) {
             state.billed_key = Some(key.to_owned());
+        }
+    }
+
+    /// Nothing was ever sent for `job`, which ends without a result: stopped while it waited its
+    /// turn, say. Its result then doesn't count it among its model calls
+    /// ([`Generation::job_keys`]). A job under a key kept from an earlier run was sent by that one,
+    /// so it still counts. Call before [`Run::job_failed`] or [`Run::job_cancelled`].
+    pub fn job_not_sent(&mut self, job: JobId) {
+        if let Some(state) = self.jobs.get_mut(&job).filter(|state| state.key.is_none()) {
+            state.unsent = true;
         }
     }
 
@@ -579,11 +711,22 @@ impl Run {
         }
         state.done = true;
         let node = state.step;
-        let Some(StepState { status: Status::Running(left), .. }) = self.steps.get_mut(&node) else { return late };
-        // Keep outputs only while their step can still use them.
+        if !self.is_running(node) {
+            return late;
+        }
+        // Keep outputs only while their step can still use them, and only as many as a run
+        // holds (#254). Past that the step fails before it holds more; a host that paid for
+        // the result holds it rather than losing it.
+        let bytes = json_bytes(&outputs);
+        if self.held_bytes.checked_add(bytes).is_none_or(|held| held > self.limits.held_bytes) {
+            return self.fail(node, too_much_held(self.limits.held_bytes));
+        }
         if let Some(state) = self.jobs.get_mut(&job) {
             state.outputs = outputs;
+            state.output_bytes = bytes;
+            self.held_bytes = self.held_bytes.saturating_add(bytes);
         }
+        let Some(StepState { status: Status::Running(left), .. }) = self.steps.get_mut(&node) else { return late };
         *left = left.saturating_sub(1);
         if *left > 0 {
             return Progress::default();
@@ -610,6 +753,12 @@ impl Run {
             let cancelled = self.cancel_reason.as_ref() == Some(&failure.reason);
             let reason = if node == failure.node || cancelled { failure.reason } else { format!("“{}”: {}", self.title(failure.node), failure.reason) };
             progress.failed.push(StepFailure { node, reason });
+        }
+        for step in std::mem::take(&mut progress.stopped) {
+            let node = self.owner(step);
+            if self.reported.insert(node) {
+                progress.stopped.push(node);
+            }
         }
         progress
     }
@@ -663,13 +812,13 @@ impl Run {
         let ended = if let Some(variant) = position.and_then(|n| step.job_variants.get(n).copied()) {
             // Only this variation fails (#81): the others carry on.
             step.lost.entry(variant).or_insert_with(|| (why, error.to_owned()));
-            end_group(&mut self.jobs, &step.jobs, &step.job_variants, variant, job, &mut progress)
+            end_group(&mut self.jobs, &mut self.held_bytes, &step.jobs, &step.job_variants, variant, job, &mut progress)
         } else {
             let item = position.and_then(|n| step.job_items.get(n).copied());
             let (Some(item), Some(_)) = (item, &step.step.fanout) else { return self.fail(node, error.to_owned()) };
             step.missing.entry(item).or_insert_with(|| (why, error.to_owned()));
             // The item's other jobs can't make it whole any more.
-            end_group(&mut self.jobs, &step.jobs, &step.job_items, item, job, &mut progress)
+            end_group(&mut self.jobs, &mut self.held_bytes, &step.jobs, &step.job_items, item, job, &mut progress)
         };
         let Status::Running(left) = &mut step.status else { return progress };
         *left = left.saturating_sub(ended);
@@ -684,12 +833,21 @@ impl Run {
 
     /// Fails `node` and, transitively, every step after it.
     fn fail(&mut self, node: NodeId, reason: String) -> Progress {
+        // One that was to make the rest of a card's variations and made none says how many are left
+        // all the same: going on from here must not make those that were finished before again.
+        let short = self.steps.get(&node).map(|state| (state.step.variations, state.step.asked)).filter(|(run, asked)| run < asked);
+        let reason = match short.filter(|_| self.cancel_reason.as_ref() != Some(&reason)) {
+            Some((run, asked)) => partly(run, asked, "variations", &reason),
+            None => reason,
+        };
         self.fail_with(node, reason, "didn't produce a result")
     }
 
-    /// [`Run::fail`], the steps after it told the node `skipped`.
+    /// [`Run::fail`], the steps after it told the node `skipped`. After a cancelled step they are
+    /// stopped rather than failed.
     fn fail_with(&mut self, node: NodeId, reason: String, skipped: &str) -> Progress {
         let mut progress = Progress::default();
+        let cancelled = self.cancel_reason.as_ref() == Some(&reason);
         let mut queue = vec![(node, reason)];
         let mut skipped = Some(skipped);
         while let Some((node, reason)) = queue.pop() {
@@ -702,17 +860,22 @@ impl Run {
             let dependents = state.dependents.clone();
             for job in state.jobs.clone() {
                 if let Some(job_state) = self.jobs.get_mut(&job) {
-                    job_state.outputs = Vec::new();
+                    release(&mut self.held_bytes, job_state);
                     if !job_state.done {
                         job_state.done = true;
                         progress.cancel.push(job);
                     }
                 }
             }
-            progress.failed.push(StepFailure { node, reason });
+            // `skipped` is taken by the step that failed itself.
+            if cancelled && skipped.is_none() {
+                progress.stopped.push(node);
+            } else {
+                progress.failed.push(StepFailure { node, reason });
+            }
             let title = self.title(node);
             let why = skipped.take().unwrap_or("didn't produce a result");
-            queue.extend(dependents.into_iter().map(|d| (d, format!("skipped: “{title}” {why}"))));
+            queue.extend(dependents.into_iter().map(|d| (d, format!("{SKIPPED}: “{title}” {why}"))));
         }
         progress
     }
@@ -759,6 +922,13 @@ impl Run {
             Ok(jobs) if self.jobs.len().saturating_add(jobs.len()) > MAX_RUN_JOBS => Err(format!("the run would have more than {MAX_RUN_JOBS} jobs")),
             other => other,
         };
+        // The jobs sent again under the key they may have been billed under. A key shared by two
+        // jobs would make them one charge: the second runs afresh.
+        let mut reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
+        let mut taken = BTreeSet::new();
+        reused.retain(|_, sent| !self.sent_again.contains(&sent.key) && taken.insert(sent.key.clone()));
+        let mut asked = Vec::new();
+        let mut seeds = Vec::new();
         let jobs = jobs.and_then(|mut jobs| {
             let instance = self.canvas.nodes().get(&node).ok_or_else(|| "the step node is missing".to_owned())?;
             crate::generation_contract::validate_outputs(instance, &jobs).map_err(str::to_owned)?;
@@ -773,8 +943,11 @@ impl Run {
                     witness.normalize(node, &mut jobs, usage).map_err(|e| e.message)?;
                 }
                 for (n, job) in jobs.iter_mut().enumerate() {
-                    seed::draw(witness, usage, &self.id, node, n, job).map_err(|e| e.message)?;
+                    asked.push(Asks::of(job));
+                    seeds.push(seed::draw(witness, usage, &self.id, node, n, job, reused.get(&n)).map_err(|e| e.message)?);
                 }
+                let counted = seed::draw_card(usage, &self.id, &self.counts, self.canvas_id, instance, &mut jobs, &reused).map_err(|e| e.message)?;
+                seeds.iter_mut().zip(counted).for_each(|(seeds, counted)| seeds.extend(counted));
             }
             Ok(jobs)
         });
@@ -792,27 +965,36 @@ impl Run {
             Ok(lanes) => lanes,
             Err(error) => return (self.fail(node, error.message), Vec::new()),
         };
+        let catalog = kinds.get(&instance.kind).ok().and_then(|kind| kind.catalog_entry(instance));
         let mut progress = Progress::default();
         let mut ids = Vec::with_capacity(jobs.len());
-        let reused = self.steps.get(&node).map(|s| reused_keys(&s.step, &job_items)).unwrap_or_default();
+        let mut asked = asked.into_iter();
+        let mut seeds = seeds.into_iter();
         for (n, (work, lane)) in jobs.into_iter().zip(lanes).enumerate() {
             let id = JobId(self.next_job);
             let Some(next) = self.next_job.checked_add(1) else { return (self.fail(node, "the run ran out of job ids".into()), Vec::new()) };
             self.next_job = next;
-            // A key shared by two jobs would make them one charge: the second runs afresh.
-            let key = reused.get(&n).filter(|key| self.sent_again.insert((*key).clone())).cloned();
+            let key = reused.remove(&n).map(|sent| sent.key);
+            self.sent_again.extend(key.clone());
             self.jobs.insert(
                 id,
                 JobState {
                     step: node,
+                    catalog: if matches!(work, JobSpec::Generate { .. }) { catalog.clone() } else { None },
                     work,
                     done: false,
                     reported: false,
                     outputs: Vec::new(),
+                    output_bytes: 0,
                     billable_units: None,
                     execution_ms: None,
+                    cut_short: false,
                     billed_key: None,
+                    unsent: false,
                     key,
+                    paid_before: false,
+                    asked: asked.next().flatten(),
+                    seeds: seeds.next().unwrap_or_default(),
                 },
             );
             progress.jobs.push(scheduler::JobSpec { id, deps: Vec::new(), lane, retry: self.retry, idempotency_key: self.key(id) });
@@ -913,6 +1095,7 @@ impl Run {
         let instance = self.canvas.nodes().get(&node).ok_or("the node is gone")?;
         let kind = kinds.get(&instance.kind).map_err(|e| e.message)?;
         let fanned = state.step.fanout.is_some();
+        let each = state.step.jobs_each;
         let mut jobs = Vec::new();
         let mut counts = Vec::with_capacity(if fanned { cells.len() } else { 0 });
         for (planned, skip) in cells.iter().zip(&skip) {
@@ -946,6 +1129,10 @@ impl Run {
                     inputs: &inputs,
                 })
                 .map_err(|e| e.message)?;
+            // The quote counted the step with this number: more would be charged than was accepted.
+            if each.is_some_and(|each| each != planned.len()) {
+                return Err("it planned another number of jobs than its price was given for".into());
+            }
             if fanned {
                 counts.push(planned.len());
             }
@@ -975,7 +1162,7 @@ impl Run {
             for source in inputs.iter().flat_map(|input| &input.from) {
                 match source {
                     InputSource::Step { node: up, .. } if self.steps.get(up).is_some_and(|s| !s.gaps.is_empty()) => {
-                        return Err(format!("skipped: “{}” didn't produce a result for every item", self.title(*up)));
+                        return Err(format!("{SKIPPED}: “{}” didn't produce a result for every item", self.title(*up)));
                     }
                     InputSource::Item { node: up, index, .. } if !left => {
                         if let Some(gap) = self.steps.get(up).and_then(|s| s.gaps.get(index)) {
@@ -1083,7 +1270,7 @@ impl Run {
         if !gaps.is_empty() && self.passes_items_on(node) {
             // Inside a technique the items it has carry on (#536): its technique node records
             // what they make as a partial result.
-            self.produced.insert(node, result.generation.outputs.clone());
+            self.produce(node, result.generation.outputs.clone());
             if let Some(state) = self.steps.get_mut(&node) {
                 state.gaps = gaps;
             }
@@ -1094,7 +1281,7 @@ impl Run {
             let reason = if gaps.values().all(|(why, _)| *why == Missing::Cancelled) {
                 first_reason(&gaps)
             } else {
-                format!("{} of {items} items didn't finish: {}", gaps.len(), first_reason(&gaps))
+                partly(gaps.len(), items, "items", &first_reason(&gaps))
             };
             let mut progress = self.fail_with(node, reason, "didn't produce a result for every item");
             progress.finished.insert(0, result);
@@ -1108,8 +1295,8 @@ impl Run {
     /// comes after it carries on from the last, and the variations that didn't finish are
     /// reported on the node.
     fn finish_variations(&mut self, kinds: &Registry, node: NodeId) -> (Progress, Vec<NodeId>) {
-        let (count, mut lost) = match self.steps.get_mut(&node) {
-            Some(state) => (state.job_variants.last().map_or(0, |v| v.saturating_add(1)), std::mem::take(&mut state.lost)),
+        let (count, asked, mut lost) = match self.steps.get_mut(&node) {
+            Some(state) => (state.job_variants.last().map_or(0, |v| v.saturating_add(1)), state.step.asked, std::mem::take(&mut state.lost)),
             None => return (Progress::default(), Vec::new()),
         };
         let mut finished = Vec::new();
@@ -1120,6 +1307,12 @@ impl Run {
             match self.assemble(kinds, node, &BTreeMap::new(), Some(variant)) {
                 Ok(result) => finished.push(result),
                 Err(reason) => {
+                    // It may have failed partway: the rest of its jobs' outputs are let go too.
+                    for job in self.variation_of(node, variant) {
+                        if let Some(state) = self.jobs.get_mut(&job) {
+                            release(&mut self.held_bytes, state);
+                        }
+                    }
                     lost.insert(variant, (Missing::Failed, reason));
                 }
             }
@@ -1134,7 +1327,7 @@ impl Run {
             let reason = if lost.values().all(|(why, _)| *why == Missing::Cancelled) {
                 first_reason(&lost)
             } else {
-                format!("{} of {count} variations didn't finish: {}", lost.len(), first_reason(&lost))
+                partly(lost.len(), asked.max(count), "variations", &first_reason(&lost))
             };
             progress.failed.push(StepFailure { node, reason });
         }
@@ -1180,7 +1373,7 @@ impl Run {
             && let Some(resume) = fanout.resume.as_ref().filter(|r| r.generation.is_none())
         {
             for item in (0..fanout.items.len()).filter(|item| !resume.runs(*item)) {
-                gaps.entry(item).or_insert_with(|| (Missing::Cancelled, "its technique node keeps this item from its last result".into()));
+                gaps.entry(item).or_insert_with(|| (Missing::Cancelled, "its technique card keeps this item from its last result".into()));
             }
         }
         gaps
@@ -1222,6 +1415,7 @@ impl Run {
         };
         let cells = items.as_ref().map_or(1, Vec::len);
         let billed = self.billed_keys(&job_ids, &job_items);
+        let job_keys = self.keys_behind(node, &job_ids, kept);
         let mut per_cell: Vec<Vec<Vec<Value>>> = vec![vec![Vec::new(); target.outputs.len()]; cells];
         let mut settings: Vec<Vec<JobSettings>> = vec![Vec::new(); cells];
         let mut source_versions = source_records::SourceRecords::new(cells);
@@ -1236,8 +1430,15 @@ impl Run {
                 let item = items.as_ref().map(|_| u32::try_from(cell).map_err(|_| "a job's item is out of range")).transpose()?;
                 source_versions.append(cell, nodecraft_nodes::timeline::provenance::source_versions(params, inputs, item));
             }
-            if let Some(JobState { work: JobSpec::Generate { provider, instance, model, params, inputs, .. }, billable_units, execution_ms, .. }) =
-                self.jobs.get(&job)
+            if let Some(JobState {
+                work: JobSpec::Generate { provider, instance, model, params, inputs, .. },
+                catalog,
+                billable_units,
+                execution_ms,
+                cut_short,
+                seeds,
+                ..
+            }) = self.jobs.get(&job)
             {
                 let item = if items.is_some() { Some(u32::try_from(cell).map_err(|_| "a job's item is out of range")?) } else { None };
                 let inputs = inputs.iter().map(|input| JobInput { role: input.role.clone(), value: input.value.clone() }).collect();
@@ -1246,14 +1447,17 @@ impl Run {
                     provider: provider.clone(),
                     instance: *instance,
                     model: model.clone(),
+                    catalog: catalog.clone(),
                     params: params.clone(),
                     inputs,
                     item,
                     billable_units: *billable_units,
                     execution_ms: *execution_ms,
+                    cut_short: *cut_short,
+                    drawn: Some(seeds.keys().cloned().collect()),
                 });
             }
-            let outputs = self.jobs.get_mut(&job).map(|j| std::mem::take(&mut j.outputs)).unwrap_or_default();
+            let outputs = self.jobs.get_mut(&job).map(|j| release(&mut self.held_bytes, j)).unwrap_or_default();
             for (port, value) in outputs {
                 let index = target.outputs.iter().position(|p| p.name == port).ok_or_else(|| format!("a job produced an unknown output {port}"))?;
                 let slot = per_port.get_mut(index).ok_or("output index out of range")?;
@@ -1346,11 +1550,12 @@ impl Run {
         } else {
             let mut items = Vec::with_capacity(missing.len());
             for (item, (why, _)) in missing {
-                let mut missing = MissingItem::new(u32::try_from(*item).map_err(|_| "a job's item is out of range")?, *why);
-                if *why == Missing::Failed {
-                    missing.keys = billed.get(item).cloned().unwrap_or_default();
-                }
-                items.push(missing);
+                let item_index = u32::try_from(*item).map_err(|_| "a job's item is out of range")?;
+                let keys = billed.get(item).cloned().unwrap_or_default();
+                // Only a failed item has keys. One cancelled although a job of it may have been
+                // billed, in this run or before it, counts as failed, so that job is asked for again.
+                let why = if keys.is_empty() { *why } else { Missing::Failed };
+                items.push(MissingItem { keys, ..MissingItem::new(item_index, why) });
             }
             Some(Incomplete { missing: items })
         };
@@ -1363,17 +1568,46 @@ impl Run {
             items: items.unwrap_or_default(),
             settings,
             source_versions,
+            job_keys,
             incomplete,
         };
         let generation = recordable(generation)?;
         if generation.incomplete.is_none() {
-            self.produced.insert(node, generation.outputs.clone());
+            self.produce(node, generation.outputs.clone());
         }
         Ok(StepResult { node, generation })
     }
 }
 
 impl Run {
+    /// The keys of every model call behind `node`'s result ([`Generation::job_keys`]): its own
+    /// `jobs`, those of the steps inlined from it when it is a technique node, and those of the
+    /// partial result it completes (`kept`). Not those the host said were never sent; a job it
+    /// can't tell about yet, because another of its item failed just now, is among them.
+    fn keys_behind(&self, node: NodeId, jobs: &[JobId], kept: Option<&Generation>) -> Option<Vec<String>> {
+        let mut keys = match kept {
+            // An older partial result doesn't say, and a list without its calls would be taken for all of them.
+            Some(kept) => kept.job_keys.clone()?,
+            None => Vec::new(),
+        };
+        let mut seen: BTreeSet<String> = keys.iter().cloned().collect();
+        let inner: Vec<NodeId> = self.inner.iter().filter(|(_, owner)| **owner == node).map(|(id, _)| *id).collect();
+        let inside = inner.iter().filter_map(|id| self.steps.get(id)).flat_map(|state| &state.jobs);
+        for job in jobs.iter().chain(inside) {
+            if matches!(self.jobs.get(job), Some(JobState { work: JobSpec::Generate { .. }, unsent: false, .. })) {
+                let key = self.key(*job);
+                if seen.insert(key.clone()) {
+                    keys.push(key);
+                }
+            }
+        }
+        if keys.len() > nodecraft_graph::MAX_JOB_KEYS {
+            return None;
+        }
+        // A Technique whose cards called no model says so; a local card has nothing to say.
+        (!keys.is_empty() || !inner.is_empty()).then_some(keys)
+    }
+
     /// Per item, the keys its jobs may have been billed under (#517), by position among the
     /// item's jobs.
     fn billed_keys(&self, jobs: &[JobId], job_items: &[usize]) -> BTreeMap<usize, Vec<SentKey>> {
@@ -1381,8 +1615,13 @@ impl Run {
         let mut position: BTreeMap<usize, u32> = BTreeMap::new();
         for (job, item) in jobs.iter().zip(job_items) {
             let at = position.entry(*item).or_insert(0);
-            if let Some(key) = self.jobs.get(job).and_then(|state| state.billed_key.clone()) {
-                keys.entry(*item).or_default().push(SentKey { job: *at, key });
+            if let Some(state) = self.jobs.get(job)
+                && let Some(key) = state.billed_key.clone()
+            {
+                // More than a file may hold: the key alone still keeps the job from being bought again.
+                let fits = state.seeds.len() <= MAX_SENT_SEEDS && state.seeds.keys().all(|name| name.len() <= 256);
+                let seeds = if fits { state.seeds.clone() } else { ParamValues::new() };
+                keys.entry(*item).or_default().push(SentKey { job: *at, key, seeds });
             }
             *at = at.saturating_add(1);
         }
@@ -1392,19 +1631,32 @@ impl Run {
 
 /// Ends the jobs of `group` (a fanned item, or a variation) other than `job`, which just failed:
 /// they can't make it whole any more. Unfinished ones are cancelled, results already in are let
-/// go. Returns how many jobs ended, `job` included.
-fn end_group(states: &mut BTreeMap<JobId, JobState>, jobs: &[JobId], groups: &[usize], group: usize, job: JobId, progress: &mut Progress) -> usize {
+/// go. One that was to go under a key kept from an earlier run keeps it: nothing says that job is
+/// settled. Returns how many jobs ended, `job` included.
+#[allow(clippy::too_many_arguments)]
+fn end_group(
+    states: &mut BTreeMap<JobId, JobState>,
+    held: &mut usize,
+    jobs: &[JobId],
+    groups: &[usize],
+    group: usize,
+    job: JobId,
+    progress: &mut Progress,
+) -> usize {
     let mut ended = 1usize;
     for (other, of) in jobs.iter().zip(groups) {
         if *of != group || *other == job {
             continue;
         }
         if let Some(state) = states.get_mut(other) {
-            if !std::mem::take(&mut state.outputs).is_empty() {
+            if !release(held, state).is_empty() {
                 progress.dropped.push(*other);
             }
             if !state.done {
                 state.done = true;
+                if state.billed_key.is_none() && !state.paid_before {
+                    state.billed_key.clone_from(&state.key);
+                }
                 progress.cancel.push(*other);
                 ended = ended.saturating_add(1);
             }
@@ -1413,9 +1665,15 @@ fn end_group(states: &mut BTreeMap<JobId, JobState>, jobs: &[JobId], groups: &[u
     ended
 }
 
+/// Takes a job's kept outputs, no longer counting them among the run's held bytes.
+fn release(held: &mut usize, state: &mut JobState) -> Vec<(String, Value)> {
+    *held = held.saturating_sub(std::mem::take(&mut state.output_bytes));
+    std::mem::take(&mut state.outputs)
+}
+
 /// For a step completing a partial result (#517): by index into its planned jobs, the key each
-/// job that may have been billed last time is sent under again.
-fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, String> {
+/// job that may have been billed last time is sent under again, with its seeds.
+fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, SentKey> {
     let Some(resume) = step.fanout.as_ref().and_then(|f| f.resume.as_ref()) else { return BTreeMap::new() };
     let mut reused = BTreeMap::new();
     let mut position: BTreeMap<usize, u32> = BTreeMap::new();
@@ -1423,7 +1681,7 @@ fn reused_keys(step: &Step, job_items: &[usize]) -> BTreeMap<usize, String> {
         let at = position.entry(*item).or_insert(0);
         let missing = u32::try_from(*item).ok().and_then(|item| resume.missing.iter().find(|m| m.item == item));
         if let Some(sent) = missing.and_then(|m| m.keys.iter().find(|k| k.job == *at)) {
-            reused.insert(n, sent.key.clone());
+            reused.insert(n, sent.clone());
         }
         *at = at.saturating_add(1);
     }
@@ -1444,6 +1702,49 @@ fn first_reason(missing: &BTreeMap<usize, (Missing, String)>) -> String {
     failed.or_else(|| missing.values().next()).map_or_else(String::new, |(_, reason)| reason.clone())
 }
 
+/// What a step says that made the rest of its `all` items or variations, but not `missing` of them, the
+/// first because of `why`. [`Unfinished::read`] takes it apart.
+fn partly(missing: usize, all: usize, what: &str, why: &str) -> String {
+    format!("{missing} of {all} {what}{UNFINISHED}{why}")
+}
+
+const UNFINISHED: &str = " didn't finish: ";
+
+/// How much of a step is missing that made the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub missing: usize,
+    pub all: usize,
+    /// Of its variations (#81), rather than of a batch's items.
+    pub variations: bool,
+}
+
+impl Unfinished {
+    /// Takes a [`StepFailure`]'s reason apart: what is missing, when the step made the rest, and why
+    /// the first of it is.
+    pub fn read(reason: &str) -> (Option<Self>, &str) {
+        let split = || {
+            let (count, why) = reason.split_once(UNFINISHED)?;
+            let mut words = count.split(' ');
+            let missing = words.next()?.parse().ok()?;
+            let all = words.next().filter(|word| *word == "of").and_then(|_| words.next())?.parse().ok()?;
+            let variations = match words.next()? {
+                "variations" => true,
+                "items" => false,
+                _ => return None,
+            };
+            (words.next().is_none() && missing <= all).then_some((Some(Self { missing, all, variations }), why))
+        };
+        split().unwrap_or((None, reason))
+    }
+}
+
+impl std::fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} of {} {}", self.missing, self.all, if self.variations { "variations" } else { "items" })
+    }
+}
+
 /// The item each job is for, from how many jobs each item has; empty when not fanned.
 fn item_of_jobs(counts: &[usize], jobs: usize) -> Result<Vec<usize>, String> {
     if counts.is_empty() {
@@ -1462,21 +1763,135 @@ fn item_of_jobs(counts: &[usize], jobs: usize) -> Result<Vec<usize>, String> {
     Ok(items)
 }
 
-/// The lane a job runs on: local work shares one lane.
+/// The lane a job that needs no provider runs on. An action given media may have to wait for the
+/// project's storage (#1256), so those have a lane to themselves: the others go on meanwhile.
+pub fn local_lane(work: &JobSpec) -> &'static str {
+    let JobSpec::Action { params, inputs, .. } = work else { return LOCAL_LANE };
+    let mut values: Vec<&Value> = params.values().chain(inputs).collect();
+    while let Some(value) = values.pop() {
+        match value {
+            Value::Media(_) => return LOCAL_MEDIA_LANE,
+            Value::List(items) => values.extend(items),
+            _ => {}
+        }
+    }
+    LOCAL_LANE
+}
+
+/// The lane a job runs on.
 fn lane(work: &JobSpec) -> Result<Lane, Error> {
     match work {
-        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(Lane::new(LOCAL_LANE)),
+        JobSpec::Source { .. } | JobSpec::Action { .. } => Ok(Lane::new(local_lane(work))),
         // Every provider identity uses the canonical namespace, including defaults.
         JobSpec::Generate { provider, instance, .. } => Ok(Lane::new(nodecraft_types::ProviderTarget::new(provider, *instance)?.lane_name()?)),
     }
 }
 
-/// Outputs of finished jobs, by job, until the host hands them to [`Run::job_done`].
-pub type Outputs = Arc<Mutex<BTreeMap<JobId, Vec<(String, Value)>>>>;
+/// The most JSON bytes of job outputs a run keeps (#254): those waiting for their step to
+/// assemble them, plus every finished step's outputs, which stay until the run ends (later steps
+/// and their input hashes read them). So in effect it bounds what a whole run produces. Media are
+/// kept as asset references, so this counts text and data. Past it, the step whose result would
+/// go over fails with a reason saying so ([`too_much_held`]).
+pub const MAX_HELD_OUTPUT_BYTES: usize = MAX_PLAN_INPUT_BYTES;
+
+/// Why a result over `cap` held bytes is refused, with what to do about it.
+fn too_much_held(cap: usize) -> String {
+    format!("its results would bring what the run keeps past {} of results; run fewer cards together, or make their results smaller", size(cap))
+}
+
+/// `bytes` for a person: whole MiB when it is at least one, else bytes.
+fn size(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB { format!("{} MiB", bytes / MIB) } else { format!("{bytes} bytes") }
+}
+
+/// Outputs of finished jobs, by job, until the host hands them to [`Run::job_done`]. They are
+/// held to [`MAX_HELD_OUTPUT_BYTES`] in all (#254): a job whose outputs would go over fails
+/// instead of finishing, saying so. Only local jobs, which cost nothing, report here.
+#[derive(Clone, Default)]
+pub struct Outputs(Arc<Mutex<Pending>>);
+
+struct Pending {
+    by_job: BTreeMap<JobId, (Vec<(String, Value)>, usize)>,
+    bytes: usize,
+    /// The most `bytes` may reach: [`MAX_HELD_OUTPUT_BYTES`], or less in tests.
+    cap: usize,
+}
+
+impl Default for Pending {
+    fn default() -> Self {
+        Self { by_job: BTreeMap::new(), bytes: 0, cap: MAX_HELD_OUTPUT_BYTES }
+    }
+}
+
+impl Outputs {
+    /// Outputs held to `cap` bytes rather than [`MAX_HELD_OUTPUT_BYTES`].
+    #[cfg(test)]
+    pub(crate) fn capped(cap: usize) -> Self {
+        Self(Arc::new(Mutex::new(Pending { cap, ..Pending::default() })))
+    }
+
+    /// Keeps `job`'s outputs until they are taken, or says why not.
+    fn put(&self, job: JobId, outputs: Vec<(String, Value)>) -> Result<(), String> {
+        let bytes = json_bytes(&outputs);
+        let mut pending = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let cap = pending.cap;
+        let replaced = pending.by_job.get(&job).map_or(0, |(_, b)| *b);
+        let held = pending.bytes.saturating_sub(replaced);
+        if held.checked_add(bytes).is_none_or(|total| total > cap) {
+            return Err(format!(
+                "its result would make the run hold more than {} of results waiting to be recorded; run fewer cards together, or make its result smaller",
+                size(cap)
+            ));
+        }
+        pending.bytes = held.saturating_add(bytes);
+        pending.by_job.insert(job, (outputs, bytes));
+        Ok(())
+    }
+
+    /// Bytes of outputs held now.
+    pub fn held_bytes(&self) -> usize {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).bytes
+    }
+}
 
 /// Takes a finished job's outputs.
 pub fn take_outputs(outputs: &Outputs, job: JobId) -> Vec<(String, Value)> {
-    outputs.lock().unwrap_or_else(PoisonError::into_inner).remove(&job).unwrap_or_default()
+    let mut pending = outputs.0.lock().unwrap_or_else(PoisonError::into_inner);
+    match pending.by_job.remove(&job) {
+        Some((values, bytes)) => {
+            pending.bytes = pending.bytes.saturating_sub(bytes);
+            values
+        }
+        None => Vec::new(),
+    }
+}
+
+/// What a long local action says while it works, for the person watching it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Report {
+    /// How far it is (0 to 1), when it can tell, and what it is doing in a few words.
+    Progress { fraction: Option<f32>, message: String },
+    /// It can't work until something else here is done; says what it waits for.
+    Waiting(String),
+    /// More about why it is about to fail than its error says, such as what a tool it ran said.
+    /// Never holds paths, keys or other private data.
+    Detail(String),
+}
+
+/// How a long action hears that it should stop and says how it is doing.
+#[derive(Clone, Copy)]
+pub struct Watch<'a> {
+    /// Turns true once the run is cancelled.
+    pub cancelled: &'a dyn Fn() -> bool,
+    pub report: &'a dyn Fn(Report),
+}
+
+impl<'a> Watch<'a> {
+    /// One nobody listens to.
+    pub fn quiet(cancelled: &'a dyn Fn() -> bool) -> Self {
+        Self { cancelled, report: &|_| {} }
+    }
 }
 
 /// Runs local actions (#410) for [`SourceRunner`]: the host implements it with access to the
@@ -1497,8 +1912,14 @@ pub trait ActionExecutor: crate::driver::MaybeSendSync {
         self.execute(action, params, inputs)
     }
 
-    /// Whether `action` can take minutes (a video render), so it gets a thread of its own rather
-    /// than holding one of the runtime's. Natively only: the browser runs every action in place.
+    /// [`ActionExecutor::execute_cancellable`] for work long enough to say how it is doing.
+    fn execute_watched(&self, action: &str, params: &nodecraft_types::ParamValues, inputs: &[Value], watch: Watch<'_>) -> Result<Value, String> {
+        self.execute_cancellable(action, params, inputs, watch.cancelled)
+    }
+
+    /// Whether `action` can take minutes (a video render) or wait for something (a file in storage
+    /// that is in use), so it gets a thread of its own rather than holding one of the runtime's.
+    /// Natively only: the browser runs every action in place.
     fn long_running(&self, action: &str) -> bool {
         let _ = action;
         false
@@ -1512,12 +1933,13 @@ async fn execute(
     params: nodecraft_types::ParamValues,
     inputs: Vec<Value>,
     cancel: crate::driver::CancelToken,
+    report: impl Fn(Report) + Send + 'static,
 ) -> Result<Value, String> {
     #[cfg(not(target_arch = "wasm32"))]
     if actions.long_running(&action) {
         let (sender, receiver) = futures::channel::oneshot::channel();
         let spawned = std::thread::Builder::new().name("nodecraft-action".into()).spawn(move || {
-            let _ = sender.send(actions.execute_cancellable(&action, &params, &inputs, &|| cancel.is_cancelled()));
+            let _ = sender.send(actions.execute_watched(&action, &params, &inputs, Watch { cancelled: &|| cancel.is_cancelled(), report: &report }));
         });
         return match spawned {
             // A thread that ends without an answer panicked; its job fails rather than the run.
@@ -1525,7 +1947,7 @@ async fn execute(
             Err(_) => Err("the action's thread couldn't start".into()),
         };
     }
-    actions.execute_cancellable(&action, &params, &inputs, &|| cancel.is_cancelled())
+    actions.execute_watched(&action, &params, &inputs, Watch { cancelled: &|| cancel.is_cancelled(), report: &report })
 }
 
 /// Runs jobs that need no provider: a [`JobSpec::Source`] emits its value, and a
@@ -1536,6 +1958,7 @@ pub struct SourceRunner {
     work: Arc<Mutex<BTreeMap<JobId, JobSpec>>>,
     pub outputs: Outputs,
     actions: Option<Arc<dyn ActionExecutor>>,
+    reports: Option<Arc<dyn Fn(JobId, Report) + Send + Sync>>,
 }
 
 impl SourceRunner {
@@ -1548,29 +1971,41 @@ impl SourceRunner {
         self.actions = Some(actions);
         self
     }
+
+    /// Hands what each long action says while it works to `reports`, on the action's thread.
+    pub fn with_reports(mut self, reports: Arc<dyn Fn(JobId, Report) + Send + Sync>) -> Self {
+        self.reports = Some(reports);
+        self
+    }
 }
 
 impl crate::driver::JobRunner for SourceRunner {
     fn run(&self, start: Start, cancel: crate::driver::CancelToken) -> crate::driver::TaskFuture<Outcome> {
         let work = self.work.lock().unwrap_or_else(PoisonError::into_inner).remove(&start.job);
-        let outputs = Arc::clone(&self.outputs);
+        let outputs = self.outputs.clone();
         let actions = self.actions.clone();
+        let (reports, job) = (self.reports.clone(), start.job);
+        let report = move |report| {
+            if let Some(reports) = &reports {
+                reports(job, report);
+            }
+        };
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
             }
             match work {
-                Some(JobSpec::Source { output, value, .. }) => {
-                    outputs.lock().unwrap_or_else(PoisonError::into_inner).insert(start.job, vec![(output, value)]);
-                    Outcome::Done
-                }
+                Some(JobSpec::Source { output, value, .. }) => match outputs.put(start.job, vec![(output, value)]) {
+                    Ok(()) => Outcome::Done,
+                    Err(error) => Outcome::Failed { error, transient: false },
+                },
                 Some(JobSpec::Generate { .. }) => Outcome::Failed { error: format!("{} needs a provider runner", start.job), transient: false },
                 Some(JobSpec::Action { action, params, inputs, output, .. }) => match actions {
-                    Some(actions) => match execute(actions, action, params, inputs, cancel.clone()).await {
-                        Ok(value) => {
-                            outputs.lock().unwrap_or_else(PoisonError::into_inner).insert(start.job, vec![(output, value)]);
-                            Outcome::Done
-                        }
+                    Some(actions) => match execute(actions, action, params, inputs, cancel.clone(), report).await {
+                        Ok(value) => match outputs.put(start.job, vec![(output, value)]) {
+                            Ok(()) => Outcome::Done,
+                            Err(error) => Outcome::Failed { error, transient: false },
+                        },
                         Err(error) => Outcome::Failed { error, transient: false },
                     },
                     None => Outcome::Failed { error: "this host can't run actions".into(), transient: false },
@@ -1581,9 +2016,14 @@ impl crate::driver::JobRunner for SourceRunner {
     }
 }
 
+mod again;
+mod land;
 mod resume;
 mod seed;
-pub use resume::{RecipePort, ResumeRecipe};
+pub use again::{Asks, JobRequest};
+pub use land::{Layout, Part, fill_changes, land, layout};
+pub use resume::{RecipeItem, RecipePort, RecipeVariations, ResumeRecipe, items_digest};
+pub use seed::SeedCounts;
 #[cfg(test)]
 mod tests;
 
@@ -1594,7 +2034,13 @@ mod timeline_source_tests;
 mod partial_tests;
 
 #[cfg(test)]
+mod land_tests;
+
+#[cfg(test)]
 mod variation_tests;
+
+#[cfg(test)]
+mod held_tests;
 
 #[cfg(test)]
 mod output_contract_tests;

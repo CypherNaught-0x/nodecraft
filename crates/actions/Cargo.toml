@@ -11,18 +11,29 @@ description = "NodeCraft: deterministic image, video and text actions (CPU refer
 workspace = true
 
 [dependencies]
-nodecraft-graph = { workspace = true }
 nodecraft-media = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-regex = { workspace = true }
+# Without the literal and one-pass searches, which take 0.1 MB of the browser build: matches are the
+# same, and the lazy DFA alone is fast enough for the few MB a text card holds.
+regex = { workspace = true, features = ["perf-backtrack", "perf-cache", "perf-dfa", "perf-inline"] }
 regex-syntax = { workspace = true }
 harfrust = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-segmentation = { workspace = true }
 skrifa = { workspace = true }
 vello_cpu = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.12"
+regex = { workspace = true, features = ["perf"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+# The browser build carries the bundled font compressed (build.rs, src/layers/fonts.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+flate2 = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }

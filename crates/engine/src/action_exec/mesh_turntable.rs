@@ -1,5 +1,5 @@
 //! Stream one offscreen 3D frame at a time through the existing bounded video encoder.
-use super::{LocalActions, number, whole, word};
+use super::{LocalActions, Step, number, whole, word};
 use nodecraft_nodes::mesh::turntable::Sequence;
 use nodecraft_types::{ParamValues, Value};
 
@@ -39,8 +39,8 @@ fn frames(sequence: Sequence, cancelled: &dyn Fn() -> bool, mut draw: impl FnMut
 
 #[cfg(target_arch = "wasm32")]
 impl LocalActions {
-    pub(super) fn turntable(&self, params: &ParamValues, _: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
-        if cancelled() {
+    pub(super) fn turntable(&self, params: &ParamValues, _: &[Value], step: &Step<'_>) -> Result<Value, String> {
+        if (step.watch.cancelled)() {
             return Err("the 3D capture was cancelled".into());
         }
         sequence(params)?;
@@ -51,17 +51,22 @@ impl LocalActions {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
-    use crate::action_exec::timeline::native::{message, service, wait};
+    use crate::action_exec::timeline::native::{follow, message, service};
     use crate::action_exec::video_frames::native::{push, renderer};
+    use crate::action_exec::video_progress::Meter;
     use crate::action_exec::{capture_state, mesh_capture};
+    use nodecraft_exec::run::Watch;
     use nodecraft_gpu::mesh::capture::{MeshCapture, TIMEOUT};
     use nodecraft_gpu::mesh::{MeshData, Orbit, Style, View};
     use nodecraft_media::video::RenderSpec;
     use nodecraft_media::{MeshLimits, decode_mesh};
+    use std::sync::atomic::Ordering;
     use std::time::Instant;
 
     impl LocalActions {
-        pub(in crate::action_exec) fn turntable(&self, params: &ParamValues, inputs: &[Value], cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+        pub(in crate::action_exec) fn turntable(&self, params: &ParamValues, inputs: &[Value], step: &Step<'_>) -> Result<Value, String> {
+            let watch = step.watch;
+            let cancelled = &|| (watch.cancelled)() || self.capture_cancel.load(Ordering::Acquire);
             if cancelled() {
                 return Err("the 3D capture was cancelled".into());
             }
@@ -76,6 +81,8 @@ mod native {
             let background = mesh_capture::linear(word(params, "background")?)?;
             let line = mesh_capture::linear(word(params, "line").unwrap_or("#e6e6e6ff"))?;
             let tools = self.video.as_ref().ok_or("set ffmpeg and ffprobe under [media] in settings to render a 3D turntable")?;
+            // Before the capture's turn and its clock: reading may wait for the project's storage.
+            let bytes = self.model_bytes(inputs.first(), step)?;
             capture_state::with(cancelled, |slot, closing| {
                 // GPU readbacks, queue backpressure and encoded-file readback share one forty-second
                 // capture budget, preserving the existing bounded close/drain contract.
@@ -83,7 +90,6 @@ mod native {
                 let stopping = || closing() || started.elapsed() >= TIMEOUT;
                 let result = (|| {
                     let service = service(tools, &stopping)?;
-                    let bytes = self.model_bytes(inputs.first())?;
                     let mesh = decode_mesh(&bytes, &MeshLimits::default()).map_err(|e| format!("the input model can't be read: {e}"))?;
                     let bounds = mesh.bounds().ok_or("the input model has nothing to draw")?;
                     let edges = if style == Style::Wireframe { mesh.edges(mesh_capture::MAX_EDGES) } else { None };
@@ -110,15 +116,16 @@ mod native {
                     if stopping() {
                         return Err("the 3D capture was cancelled".into());
                     }
-                    let (mut sender, mut render) = renderer(&service, spec, &stopping)?;
+                    let mut meter = Meter::new(Watch { cancelled: &stopping, ..watch });
+                    let (mut sender, mut render) = renderer(&service, spec, &mut meter)?;
                     frames(sequence, &stopping, |index, yaw| {
                         let orbit = Orbit { yaw: 0.0, pitch: 0.0, zoom: 1.0 }.turned(yaw, pitch.to_radians() as f32).zoomed(zoom as f32);
                         let view = View { orbit, style, center: bounds.center(), radius: bounds.radius(), background, line };
                         let pixels = capture.render(&gpu, &target, &view, TIMEOUT.saturating_sub(started.elapsed())).map_err(mesh_capture::message)?;
-                        push(&mut sender, &mut render, index, pixels, &stopping)
+                        push(&mut sender, &mut render, index, pixels, &mut meter)
                     })?;
                     sender.finish().map_err(|_| "not every turntable frame reached the encoder")?;
-                    let rendered = wait(render, &stopping).map_err(message)?;
+                    let rendered = follow(render, &mut meter).map_err(message)?;
                     self.keep(&service, &rendered, (width, height), sequence.duration_us(), false, &stopping)
                 })();
                 if result.is_err() && !closing() && started.elapsed() >= TIMEOUT {

@@ -30,10 +30,7 @@ fn harness_for(render: bool, kind: &str) -> Harness<'static, NodeCraftApp> {
 fn input(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&TARGET).unwrap();
-    let rect = app.painted.get(&TARGET).copied().unwrap();
-    let port = node.inputs.first().unwrap();
-    let at = noodle::port_anchor(node, rect, Side::Input, &port.name).unwrap();
-    app.view.to_screen(app.viewport.min, at)
+    super::tests::port_at(app, TARGET, Side::Input, &node.inputs.first().unwrap().name)
 }
 
 fn open(h: &mut Harness<'static, NodeCraftApp>) {
@@ -91,8 +88,7 @@ fn a_multi_output_nodes_chosen_port_meets_the_drop_point() {
     let edge = canvas.edges().values().find(|edge| edge.to.node == TARGET).unwrap();
     let source = canvas.nodes().get(&edge.from.node).unwrap();
     assert!(source.outputs.len() > 1, "this fixture must not have a centered single output");
-    let at = noodle::port_anchor(source, app.painted[&source.id], Side::Output, &edge.from.port).unwrap();
-    let screen = app.view.to_screen(app.viewport.min, at);
+    let screen = super::tests::port_at(app, source.id, Side::Output, &edge.from.port);
     assert!(screen.distance(DROP) < 1.0, "chosen {} port is at {screen:?}, not {DROP:?}", edge.from.port);
 }
 
@@ -124,8 +120,10 @@ fn a_live_input_type_change_uses_the_commands_current_output_for_placement() {
     let source = canvas.nodes().get(&edge.from.node).unwrap();
     let port = source.outputs.iter().find(|port| port.name == edge.from.port).unwrap();
     assert_eq!(port.port_type.modality, nodecraft_types::Modality::Image);
-    let at = noodle::port_anchor(source, app.painted[&source.id], Side::Output, &edge.from.port).unwrap();
-    assert!(app.view.to_screen(app.viewport.min, at).distance(DROP) < 1.0, "the live input chooses a different output than the cached text input");
+    assert!(
+        super::tests::port_at(app, source.id, Side::Output, &edge.from.port).distance(DROP) < 1.0,
+        "the live input chooses a different output than the cached text input"
+    );
 }
 
 fn add_source(h: &mut Harness<'static, NodeCraftApp>, kind: &str) -> Pos2 {
@@ -136,7 +134,7 @@ fn add_source(h: &mut Harness<'static, NodeCraftApp>, kind: &str) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap();
     let output = node.outputs.first().unwrap();
-    app.view.to_screen(app.viewport.min, noodle::port_anchor(node, app.painted[&id], Side::Output, &output.name).unwrap())
+    super::tests::port_at(app, id, Side::Output, &output.name)
 }
 
 #[test]
@@ -162,7 +160,7 @@ fn incompatible_outputs_cards_and_overlays_do_not_create_a_node_or_wire() {
     let image = add_source(&mut h, "source.image");
     let before = h.state().session.document().clone();
     let card = h.state().view.rect_to_screen(h.state().viewport.min, h.state().painted[&TARGET]).center();
-    let map = h.state().viewport.max - Vec2::new(120.0, 120.0);
+    let map = super::tests::opened_map(&mut h).center();
     for to in [image, card, map] {
         let from = input(&h);
         super::tests::wire_drag(&mut h, from, to);

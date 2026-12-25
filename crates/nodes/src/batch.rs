@@ -103,7 +103,7 @@ fn params(modality: Modality) -> ParamSchema {
     params.push(ParamSpec {
         name: "pairing".into(),
         label: "Pairing".into(),
-        description: Some("How this batch pairs with another batch reaching the same node".into()),
+        description: Some("How this batch pairs with another batch reaching the same card".into()),
         control: ParamControl::Choice { options: vec![choice("cross", "Cross: every combination"), choice("zip", "Zip: item by item")] },
         required: true,
         default: Some(Value::Text("cross".into())),
@@ -162,7 +162,7 @@ fn split_mode(node: &Node) -> Result<Split, Error> {
 }
 
 fn too_many() -> Error {
-    Error::new(ErrorKind::InvalidInput, format!("a batch holds at most {MAX_ITEMS} items"))
+    Error::new(ErrorKind::InvalidInput, format!("a batch holds at most {MAX_ITEMS} items; remove some, or split them across batches"))
 }
 
 fn push(items: &mut Vec<Value>, value: Value) -> Result<(), Error> {

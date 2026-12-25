@@ -55,6 +55,7 @@ impl BudgetSettings {
             session: usd(self.session_usd_cents),
             project: usd(self.total_usd_cents),
             this_project: usd(self.project_usd_cents),
+            launch: None,
         }
     }
 }

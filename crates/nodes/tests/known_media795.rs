@@ -15,7 +15,7 @@ fn role(name: &str, modality: Modality, min: u16, max: u16) -> GenerationRole {
     GenerationRole { role: name.into(), modality, min, max, inline: name == "prompt" }
 }
 fn mode(id: &str, roles: Vec<GenerationRole>) -> GenerationMode {
-    GenerationMode { id: ModeId::new(id).unwrap(), inputs: roles, params: None, audio: None, edit: None, document: None }
+    GenerationMode { id: ModeId::new(id).unwrap(), inputs: roles, params: None, audio: None, edit: None, document: None, reads: None }
 }
 fn kind(modes: Vec<GenerationMode>, video: bool) -> GenerationKind {
     let model = GenerationModel {
@@ -25,6 +25,8 @@ fn kind(modes: Vec<GenerationMode>, video: bool) -> GenerationKind {
         parameters: Contract::from_schema(MODEL, ParamOwner::Model, ParamSchema::default()),
         modes,
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
     };
     if video { GenerationKind::video(vec![model], [95; 32]).unwrap() } else { GenerationKind::text(vec![model], [95; 32]).unwrap() }
 }

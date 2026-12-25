@@ -44,6 +44,25 @@ pub trait Runtime: MaybeSendSync {
     fn now_ms(&self) -> u64;
 }
 
+/// Does blocking `work` on a thread of its own, so that the [`Runtime`]'s go on polling other jobs.
+/// `None` when the thread couldn't start or panicked.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (send, done) = futures::channel::oneshot::channel();
+    std::thread::Builder::new()
+        .name("nodecraft-work".into())
+        .spawn(move || {
+            let _ = send.send(work());
+        })
+        .ok()?;
+    done.await.ok()
+}
+/// Does `work` in place: the browser has no threads.
+#[cfg(target_arch = "wasm32")]
+pub async fn aside<T>(work: impl FnOnce() -> T) -> Option<T> {
+    Some(work())
+}
+
 /// Runs one attempt of a job. It should stop soon after `cancel` fires and report
 /// [`Outcome::Cancelled`], and classify errors as transient (worth retrying) or not.
 pub trait JobRunner: MaybeSendSync {
@@ -272,6 +291,7 @@ impl Driver {
             // Once closed, the command stream cannot make progress or resume paused work.
             let command = async { if open { commands.next().await } else { futures::future::pending().await } };
             futures::pin_mut!(command);
+            let mut slot_freed = Box::pin(scheduler.slot_freed().fuse());
             futures::select! {
                 done = done_rx.next() => {
                     if let Some((job, outcome)) = done {
@@ -313,6 +333,8 @@ impl Driver {
                     }
                 },
                 () = (&mut wake).fuse() => {}
+                // A job on a lane other runs share may start now.
+                () = slot_freed => {}
             }
         }
     }

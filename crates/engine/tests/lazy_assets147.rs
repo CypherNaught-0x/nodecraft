@@ -47,7 +47,7 @@ impl ProjectStorage for TypedOnly {
         let access = host.native.save_plan(l, p, c, m)?;
         if host.saved_readonly_once {
             host.saved_readonly_once = false;
-            Ok(ProjectAccess::ReadOnly)
+            Ok(ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::Unsaid))
         } else {
             Ok(access)
         }
@@ -855,7 +855,7 @@ fn background_export_admission_never_verifies_an_indexed_body_or_waits_before_ed
     runner.0.lock().unwrap().take().unwrap().run();
     let status = session.export_status().unwrap();
     assert_eq!(serde_json::json!(status.id), receipt["pending"]);
-    assert_eq!(status.result, Some(ExportResult::Exported { bytes }));
+    assert_eq!(status.result, Some(ExportResult::Exported { bytes, details: Default::default() }));
     assert_eq!(std::fs::metadata(&output).unwrap().len(), bytes);
     let mut file = std::fs::File::open(&output).unwrap();
     let mut hash_out = blake3::Hasher::new();

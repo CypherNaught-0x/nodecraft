@@ -58,6 +58,9 @@ impl VideoChunk {
 #[derive(Clone)]
 pub enum RenderedVideo {}
 impl RenderedVideo {
+    pub fn format(&self) -> VideoFormat {
+        match *self {}
+    }
     pub fn asset(&self) -> &VideoAsset {
         match *self {}
     }
@@ -90,6 +93,33 @@ impl VideoOpening {
         match *self {}
     }
 }
+pub enum NextFrame {
+    Frame(VideoFrame),
+    Wait,
+    End,
+}
+pub enum FrameStream {}
+impl FrameStream {
+    pub fn try_next(&mut self) -> Result<NextFrame> {
+        match *self {}
+    }
+}
+#[derive(Clone)]
+pub enum ForeignVideo {}
+impl ForeignVideo {
+    pub fn name(&self) -> &str {
+        match *self {}
+    }
+    pub fn size(&self) -> (u32, u32) {
+        match *self {}
+    }
+    pub fn duration_us(&self) -> u64 {
+        match *self {}
+    }
+    pub fn has_audio(&self) -> bool {
+        match *self {}
+    }
+}
 pub enum VideoService {}
 impl VideoService {
     pub fn begin_open(_: ServiceConfig) -> Result<VideoOpening> {
@@ -101,10 +131,28 @@ impl VideoService {
     pub fn import_audio(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
         Err((VideoError::Unsupported, source))
     }
+    pub fn import_soundtrack(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<AudioAsset>, (VideoError, Arc<[u8]>)> {
+        Err((VideoError::Unsupported, source))
+    }
     pub fn stage_still(&self, rgba: Arc<[u8]>, _: u32, _: u32) -> std::result::Result<VideoJob<StillAsset>, (VideoError, Arc<[u8]>)> {
         Err((VideoError::Unsupported, rgba))
     }
+    pub fn import_foreign(&self, source: Arc<[u8]>) -> std::result::Result<VideoJob<ForeignVideo>, (VideoError, Arc<[u8]>)> {
+        Err((VideoError::Unsupported, source))
+    }
+    pub fn convert(&self, _: &ForeignVideo, _: Quality) -> Result<VideoJob<RenderedVideo>> {
+        Err(VideoError::Unsupported)
+    }
     pub fn frame(&self, _: &VideoAsset, _: FrameRequest) -> Result<VideoJob<VideoFrame>> {
+        Err(VideoError::Unsupported)
+    }
+    pub fn frames(&self, _: &VideoAsset, _: FramesRequest) -> Result<FrameStream> {
+        Err(VideoError::Unsupported)
+    }
+    pub fn keyframes(&self, _: &VideoAsset) -> Result<VideoJob<Vec<u64>>> {
+        Err(VideoError::Unsupported)
+    }
+    pub fn with_sound(&self, _: &RenderedVideo, _: &VideoAsset, _: Backwards) -> Result<VideoJob<RenderedVideo>> {
         Err(VideoError::Unsupported)
     }
     pub fn render(&self, _: RenderSpec) -> Result<(FrameSender, VideoJob<RenderedVideo>)> {

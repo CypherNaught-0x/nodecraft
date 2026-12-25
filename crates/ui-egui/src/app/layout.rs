@@ -1,8 +1,13 @@
 //! Live geometry capability for one atomic engine layout command. No graph edits in the UI.
 use super::*;
-use nodecraft_engine::layout_cmds::{LayoutContext, requested_nodes};
-use nodecraft_graph::layout::Extent;
+use crate::icons::Icon;
+use nodecraft_engine::layout_cmds::{LayoutContext, requested_card_layout, requested_nodes};
+use nodecraft_engine::templates::arrange::CardSizes;
+use nodecraft_graph::layout::{Extent, GroupFrame};
 use serde_json::Value as Json;
+pub(super) const COMMAND: &str = "canvas.auto_format";
+pub(super) const TIDY: &str = "Tidy up all cards";
+pub(super) const ABOUT_TIDY: &str = "Make every card as tall as what it shows, and arrange them all. Fields keep their cards.";
 // Consume a disabled toolbar's pointer input before *any* widgets are built, including
 // editors supplied by a host before app.show. The capability lasts just one pass and is
 // rearmed by the visible owner; it never restores a prior focus or changes focus policy.
@@ -69,9 +74,79 @@ impl egui::plugin::Plugin for PassiveToolbarInput {
 fn passive_toolbar(ctx: &egui::Context) {
     ctx.add_plugin(PassiveToolbarInput::default());
 }
+fn format_button(room: super::shell::Room) -> crate::controls::Button<'static> {
+    let button = crate::controls::button("Format selection").icon(Icon::Table).look(crate::controls::Look::Quiet);
+    button.size(super::shell::project_bar::bar_size(room))
+}
+
+fn compare_button(room: super::shell::Room) -> crate::controls::Button<'static> {
+    let button = crate::controls::button(super::viewer::COMPARE).icon(Icon::Image).look(crate::controls::Look::Quiet);
+    button.size(super::shell::project_bar::bar_size(room))
+}
+
+/// How wide the bar for several selected cards is; with `compare`, for two that show a picture.
+pub(super) fn format_width(ui: &egui::Ui, room: super::shell::Room, compare: bool, t: &Tokens) -> f32 {
+    let around = room.bar_height(t) - super::shell::project_bar::bar_control(room, t);
+    let compare = if compare { compare_button(room).width(ui, t) } else { 0.0 };
+    (format_button(room).width(ui, t) + compare + around).ceil()
+}
+
+/// A card of this `size` and what stands out of it, for the commands that arrange cards.
+fn extent(node: &Node, size: Vec2, t: &Tokens) -> Extent {
+    let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.inputs.is_empty(), !node.outputs.is_empty());
+    Extent {
+        id: node.id,
+        width: f64::from(size.x),
+        // From its saved place, above which the rest of it is.
+        height: f64::from(size.y - t.card_lift),
+        left: f64::from(left),
+        top: f64::from(top + t.card_lift),
+        right: f64::from(right),
+        bottom: f64::from(bottom),
+    }
+}
+
+fn group_frame(t: &Tokens) -> GroupFrame {
+    GroupFrame {
+        padding: f64::from(t.field_padding),
+        header: f64::from(t.field_header_height),
+        least: [f64::from(t.field_min_width), f64::from(t.field_min_height)],
+    }
+}
+
+/// The size of a template's cards, for the command that adds it to leave room for them.
+pub(super) fn template_card_sizes() -> CardSizes {
+    fn measure(session: &Session, canvas: &Canvas) -> Vec<Extent> {
+        let t = ThemeKind::default().tokens();
+        let wires = card::Wires::of(canvas);
+        let size = |node: &Node| {
+            let admitted = admission::admit_uncached(session, node);
+            let basis = admission::basis(Some(canvas), Some(&wires), node, admitted.as_ref());
+            card::size(node, &basis.laid_out(nodecraft_graph::CardLayout::Roomy), t)
+        };
+        canvas.nodes().values().map(|node| extent(node, size(node), t)).collect()
+    }
+    let t = ThemeKind::default().tokens();
+    CardSizes { measure, gap: f64::from(t.layout_gap), group_frame: group_frame(t) }
+}
+
 impl NodeCraftApp {
+    /// How tall the shown canvas lets its cards be.
+    pub(super) fn card_heights(&self) -> nodecraft_graph::CardLayout {
+        self.session.document().canvases().get(&self.canvas).map(nodecraft_graph::Canvas::card_layout).unwrap_or_default()
+    }
+    /// How much room below one another cards that hold a file need on the shown canvas, `compact` where they are low.
+    pub(super) fn source_step(&self, compact: f32) -> f32 {
+        self.session.document().canvases().get(&self.canvas).map_or(compact, |canvas| nodecraft_engine::card_layout_cmds::source_step(canvas, compact))
+    }
     /// Measure a fully resolved import payload; no config defaults are copied into the UI.
-    pub(super) fn creation_position(node: &Node, kinds: &nodecraft_nodes::Registry, t: &Tokens) -> nodecraft_graph::Position {
+    /// `heights` are those of the canvas it comes to.
+    pub(super) fn creation_position(
+        node: &Node,
+        kinds: &nodecraft_nodes::Registry,
+        heights: nodecraft_graph::CardLayout,
+        t: &Tokens,
+    ) -> nodecraft_graph::Position {
         let kind = kinds.get(&node.kind).ok();
         let descriptor = kind.and_then(|kind| kind.resolve_instance(node).ok());
         let descriptor = descriptor.as_deref().filter(|d| d.inputs == node.inputs && d.outputs == node.outputs);
@@ -82,23 +157,42 @@ impl NodeCraftApp {
         } else {
             None
         };
-        let size = card::world_size_with_roles(node, descriptor, roles.as_ref(), t);
-        nodecraft_graph::Position { x: node.pos.x - size.x * 0.5, y: node.pos.y - size.y * 0.5 }
+        let size = card::size(node, &card::Basis::on(None, None, node, descriptor, roles.as_ref(), None).laid_out(heights), t);
+        card::position(Pos2::new(node.pos.x, node.pos.y) - size * 0.5, t)
     }
-    /// Preview the command's pure construction, then publish once at the measured center.
+    /// Previews the command's pure construction, then publishes it once at the free spot nearest
+    /// the middle of the view, measured, selected and in view.
     pub(super) fn centered_command(&mut self, command: &str, params: &mut Json, id: NodeId) -> Result<Json, Error> {
         let node = self.session.preview_created_node(command, params, id)?;
-        let size = payload_rect(&self.session, &node, self.theme.tokens()).size();
-        params["pos"] = json!({"x": node.pos.x - size.x * 0.5, "y": node.pos.y - size.y * 0.5});
-        self.session.dispatch(command, params)
+        let t = self.theme.tokens();
+        let size = payload_rect(&self.session, self.canvas, &node, t).size();
+        let centre = self.free_spot(Pos2::new(node.pos.x, node.pos.y), size);
+        params["pos"] = json!(card::position(centre - size * 0.5, t));
+        let result = self.session.dispatch(command, params)?;
+        self.selection.only(id);
+        self.bring_into_view(&[id]);
+        Ok(result)
     }
 }
 impl NodeCraftApp {
     /// `nodes` names what to measure instead of the selection (an agent's explicit list, #360).
-    fn layout_context(&mut self, ctx: &egui::Context, owner: Option<egui::Id>, nodes: Option<Vec<NodeId>>) -> LayoutContext {
-        self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
+    fn layout_context(&mut self, ctx: &egui::Context, owner: Option<egui::Id>, params: &Json) -> LayoutContext {
+        let nodes = requested_nodes(params);
         let t = self.theme.tokens();
         let blocked = self.layout_busy(ctx) || (egui::Popup::is_any_open(ctx) && !owner.is_some_and(|id| egui::Popup::is_id_open(ctx, id)));
+        // Measured for the heights the cards are to have.
+        let card_layout = requested_card_layout(params).unwrap_or_else(|| self.card_heights());
+        let own = card_layout == self.card_heights();
+        let geometry = if own {
+            &mut self.navigation.geometry
+        } else {
+            self.navigation.tidied.heights = Some(card_layout);
+            &mut self.navigation.tidied
+        };
+        geometry.refresh(&mut self.session, self.canvas, self.theme);
+        let (sizes, rects) = (&geometry.sizes, &geometry.rects);
+        // Setting the heights takes every card. One that can't be shown today has the size of what stands in for it.
+        let whole = requested_card_layout(params).is_some();
         let mut extents = Vec::new();
         let mut selection = Vec::new();
         let wanted = nodes.unwrap_or_else(|| self.selection.nodes().iter().copied().collect());
@@ -108,17 +202,9 @@ impl NodeCraftApp {
         {
             selection = wanted;
             for id in &selection {
-                if let (Some(node), Some(size)) = (scene.nodes().get(id), self.navigation.geometry.sizes.get(id)) {
-                    let (left, top, right, bottom) = card::outer_insets(t, 1.0, !node.outputs.is_empty());
-                    extents.push(Extent {
-                        id: *id,
-                        width: f64::from(size.x),
-                        height: f64::from(size.y),
-                        left: f64::from(left),
-                        top: f64::from(top),
-                        right: f64::from(right),
-                        bottom: f64::from(bottom),
-                    });
+                let size = sizes.get(id).copied().or_else(|| rects.get(id).filter(|_| whole).map(Rect::size));
+                if let (Some(node), Some(size)) = (scene.nodes().get(id), size) {
+                    extents.push(extent(node, size, t));
                 }
             }
         }
@@ -129,6 +215,8 @@ impl NodeCraftApp {
             selection,
             extents,
             gap: f64::from(t.layout_gap),
+            group_frame: group_frame(t),
+            card_layout,
             blocked,
         }
     }
@@ -138,9 +226,9 @@ impl NodeCraftApp {
         self.layout_enabled_scoped(ctx, params, None)
     }
     pub(super) fn layout_enabled_scoped(&mut self, ctx: &egui::Context, params: &Json, owner: Option<egui::Id>) -> Result<(), Error> {
-        let host = self.layout_context(ctx, owner, requested_nodes(params));
+        let host = self.layout_context(ctx, owner, params);
         let old = self.session.swap_resource(Some(host));
-        let result = self.session.enabled("canvas.auto_format", params);
+        let result = self.session.enabled(COMMAND, params);
         self.session.swap_resource(old);
         result
     }
@@ -148,9 +236,9 @@ impl NodeCraftApp {
         self.dispatch_layout_scoped(ctx, params, None)
     }
     fn dispatch_layout_scoped(&mut self, ctx: &egui::Context, params: &Json, owner: Option<egui::Id>) -> Result<Json, Error> {
-        let host = self.layout_context(ctx, owner, requested_nodes(params));
+        let host = self.layout_context(ctx, owner, params);
         let old = self.session.swap_resource(Some(host));
-        let result = self.session.dispatch("canvas.auto_format", params);
+        let result = self.session.dispatch(COMMAND, params);
         self.session.swap_resource(old);
         if result.is_ok() {
             ctx.request_repaint();
@@ -159,11 +247,32 @@ impl NodeCraftApp {
     }
     /// What Format selection would do, measured with the same fresh geometry as dispatch.
     pub(super) fn layout_impact(&mut self, ctx: &egui::Context, params: &Json) -> Result<nodecraft_engine::impact::Impact, Error> {
-        let host = self.layout_context(ctx, None, requested_nodes(params));
+        let host = self.layout_context(ctx, None, params);
         let old = self.session.swap_resource(Some(host));
-        let result = self.session.impact("canvas.auto_format", params);
+        let result = self.session.impact(COMMAND, params);
         self.session.swap_resource(old);
         result
+    }
+    /// Whether all cards could be arranged from a card's menu.
+    pub(super) fn tidy_available(&self, ctx: &egui::Context) -> bool {
+        !self.layout_busy(ctx)
+    }
+    /// Makes every card as tall as what it shows and arranges them all for it, along their wires where there are
+    /// any and each field's together, in one undo step. How a canvas from before cards could be that tall gets there. `owner` is the menu
+    /// it was asked from; whether it was done.
+    pub(super) fn tidy_up(&mut self, ctx: &egui::Context, owner: Option<egui::Id>) -> bool {
+        let Some(scene) = self.session.document().canvases().get(&self.canvas) else { return false };
+        let nodes: Vec<_> = scene.nodes().keys().copied().collect();
+        let result = if nodes.len() < 2 {
+            // Nothing to arrange it by.
+            self.session.dispatch("canvas.set_card_layout", &json!({"canvas": self.canvas, "layout": nodecraft_graph::CardLayout::Roomy}))
+        } else {
+            let mode = if scene.edges().is_empty() { "grid" } else { "layered" };
+            self.dispatch_layout_scoped(ctx, &json!({"mode": mode, "nodes": nodes, "card_layout": nodecraft_graph::CardLayout::Roomy}), owner)
+        };
+        self.notice = result.as_ref().err().and_then(|error| self.notices.error(error.message.as_str()));
+        ctx.request_repaint();
+        result.is_ok()
     }
     fn layout_busy(&self, ctx: &egui::Context) -> bool {
         self.model_choice.is_some()
@@ -185,73 +294,71 @@ impl NodeCraftApp {
             || self.navigation.drag.is_some()
     }
     pub(super) fn layout_base_available(&mut self, ctx: &egui::Context) -> bool {
-        let host = self.layout_context(ctx, None, None);
+        let host = self.layout_context(ctx, None, &Json::Null);
         // Used only inside the card's verified context menu. Its actual root ID is checked
         // separately there, then checked again at scoped dispatch.
         !self.layout_busy(ctx) && host.selection.len() >= 2 && host.extents.len() == host.selection.len()
     }
-    pub(super) fn layout_toolbar_width(&self) -> f32 {
-        let t = self.theme.tokens();
-        t.layout_button_width.min((self.viewport.width() - t.navigation_margin * 2.0).max(1.0) * 0.4)
-    }
     pub(super) fn layout_overlay(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx().clone();
         passive_toolbar(&ctx);
-        if self.selection.len() < 2 {
-            return false;
-        }
+        let frame = self.shell_frame();
+        let Some(rect) = frame.format else { return false };
         let popup = egui::Id::new("format_selection_popup");
         let owned_before = egui::Popup::is_id_open(&ctx, popup);
-        let host = self.layout_context(&ctx, Some(popup), None);
+        let host = self.layout_context(&ctx, Some(popup), &Json::Null);
         let can_open = !host.blocked && host.selection.len() >= 2 && host.extents.len() == host.selection.len();
         let mut mode = None;
+        let mut compare = false;
         let t = self.theme.tokens();
-        let area = egui::Area::new(egui::Id::new("selection_format_toolbar"))
-            .order(egui::Order::Foreground)
-            .movable(false)
-            .fixed_pos(Pos2::new(self.viewport.left() + t.navigation_margin + self.closed_tag_width() + t.navigation_gap, self.topbar_rect().top() + t.navigation_gap))
-            .show(&ctx, |ui| {
-                let button =
-                    ui.add_enabled(can_open, egui::Button::new("Format selection").min_size(Vec2::new(self.layout_toolbar_width(), t.navigation_toolbar_height)));
-                button.clone().on_hover_text("Arrange selected nodes in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected nodes and can have uneven gaps.");
-                egui::Popup::menu(&button).id(popup).show(|ui| {
-                    for (label, choice) in [("Grid", "grid"), ("Dependency order", "layered")] {
+        let around = ((rect.height() - super::shell::project_bar::bar_control(frame.room, t)) / 2.0).max(0.0);
+        let layer = super::shell::bar(ui, egui::Id::new("selection_format_toolbar"), rect, t, |ui| {
+            let row = egui::Layout::left_to_right(egui::Align::Center);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(around)).layout(row), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let beside = compare_button(frame.room).width(ui, t);
+                // Once the bar has been made wide enough for it.
+                let beside = if self.compares_two() && rect.width() >= format_width(ui, frame.room, true, t) - 1.0 { beside } else { 0.0 };
+                let button = format_button(frame.room).at_least(rect.width() - around * 2.0 - beside).enabled((!can_open).then_some("")).show(ui, t);
+                button.clone().on_hover_text("Arrange the selected cards in one undo step. Finish text editing or gestures first. Unselected cards stay fixed and may overlap the result. Dependency columns retain ranks through unselected cards and can have uneven gaps.");
+                crate::stock::menu_popup(egui::Popup::menu(&button).id(popup)).show(|ui| {
+                    ui.set_min_width(t.tag_panel_width);
+                    ui.set_max_width(t.tag_panel_width);
+                    for (icon, label, choice) in [(Icon::Table, "Grid", "grid"), (Icon::Technique, "Dependency order", "layered")] {
                         let enabled = self.layout_enabled_scoped(&ctx, &json!({"mode":choice}), Some(popup));
-                        let response = ui.add_enabled(enabled.is_ok(), egui::Button::new(label));
-                        if response.clicked() {
+                        // Off, it says why (#1113).
+                        if ui.menu_row(icon, label, enabled.as_ref().err().map(|error| error.message.as_str())).clicked() {
                             mode = Some(choice);
                             ui.close();
                         }
-                        if let Err(error) = enabled {
-                            response.on_hover_text(error.message);
-                        }
                     }
                 });
+                if beside > 0.0 {
+                    let button = compare_button(frame.room).show(ui, t).on_hover_text("Show the pictures of the two selected cards over or beside each other");
+                    compare = button.clicked();
+                }
             });
+        });
         if !can_open
             && !egui::Popup::is_any_open(&ctx)
             && let Some(focus) = ctx.memory(|m| m.focused())
             && canvas::text_input_focused(&ctx)
         {
             let viewport = ctx.viewport_rect();
-            ctx.data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new("layout_passive_owner"),
-                    PassiveToolbar { rect: area.response.rect, layer: area.response.layer_id, focus, viewport },
-                )
-            });
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("layout_passive_owner"), PassiveToolbar { rect, layer, focus, viewport }));
         }
         if let Some(mode) = mode {
             self.apply_layout_menu(&ctx, mode, popup);
         }
-        owned_before
-            || egui::Popup::is_id_open(&ctx, popup)
-            || ctx.pointer_hover_pos().is_some_and(|p| area.response.rect.contains(p) && ctx.layer_id_at(p) == Some(area.response.layer_id))
+        if compare {
+            self.compare_selected();
+        }
+        owned_before || egui::Popup::is_id_open(&ctx, popup) || ctx.pointer_hover_pos().is_some_and(|p| rect.contains(p) && ctx.layer_id_at(p) == Some(layer))
     }
     pub(super) fn apply_layout_menu(&mut self, ctx: &egui::Context, mode: &str, owner: egui::Id) {
         // Owner is an actual popup ID captured from this toolbar or the card response.
         if let Err(error) = self.dispatch_layout_scoped(ctx, &json!({"mode":mode}), Some(owner)) {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         } else {
             self.notice = None;
         }
@@ -290,8 +397,10 @@ mod tests {
         h.run();
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.run();
+            // One step while it is held: each is a quarter of a second, and a long press is no click.
+            h.step();
         }
+        h.run();
     }
     #[test]
     #[ignore = "renders public before/grid/undo/dependency evidence; NODECRAFT_LAYOUT_EVIDENCE sets the output directory"]
@@ -369,7 +478,7 @@ mod tests {
                 let mut app = app();
                 app.view.zoom = zoom;
                 let ctx = egui::Context::default();
-                let host = app.layout_context(&ctx, None, None);
+                let host = app.layout_context(&ctx, None, &Json::Null);
                 let mut headless = Session::new(app.session.document().clone()).unwrap();
                 // An explicit headless host supplies the same reference-world metrics.
                 headless.swap_resource(Some(host));
@@ -557,12 +666,12 @@ mod tests {
     fn geometry_replacement_same_document_and_revision_cannot_reuse_old_session_cache() {
         let mut app = app();
         let ctx = egui::Context::default();
-        app.layout_context(&ctx, None, None);
+        app.layout_context(&ctx, None, &Json::Null);
         let before = app.navigation.geometry.rects[&id(3)];
         let mut document = app.session.document().clone();
         Change::MoveNode { canvas: app.canvas, id: id(3), pos: nodecraft_graph::Position { x: 90_000.0, y: 50_000.0 } }.apply(&mut document).unwrap();
         app.session = Session::new(document).unwrap();
-        app.layout_context(&ctx, None, None);
+        app.layout_context(&ctx, None, &Json::Null);
         assert_ne!(app.navigation.geometry.rects[&id(3)], before);
         assert_eq!(app.navigation.geometry.rects[&id(3)].min.x, 90_000.0);
     }
@@ -651,7 +760,7 @@ mod tests {
         let mut h = harness();
         let ctx = h.ctx.clone();
         let params = json!({"mode":"grid"});
-        let mut old = h.state_mut().layout_context(&ctx, None, None);
+        let mut old = h.state_mut().layout_context(&ctx, None, &Json::Null);
         old.blocked = true;
         h.state_mut().session.swap_resource(Some(old));
         assert!(h.state_mut().dispatch_layout(&ctx, &json!({"mode":"bad"})).is_err());
@@ -899,7 +1008,7 @@ mod tests {
         assert!(!app.text_focused);
         assert!(app.drag.is_none() && app.marquee.is_none());
         assert!(!app.navigation.pointer_owned && app.navigation.drag.is_none());
-        let mut prior = app.layout_context(ctx, None, None);
+        let mut prior = app.layout_context(ctx, None, &Json::Null);
         prior.gap = 80.0;
         prior.blocked = false;
         app.session.swap_resource(Some(prior.clone()));
@@ -961,8 +1070,11 @@ mod tests {
     }
     #[test]
     fn real_palette_double_click_tab_and_escape_transition_guards_layout() {
-        let mut h =
-            Harness::builder().with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 800.0)).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
+        let mut h = Harness::builder()
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(12)
+            .with_size(Vec2::new(1200.0, 800.0))
+            .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app());
         h.state_mut().selection.clear();
         h.state_mut().view.pan += Vec2::new(-5000.0, -5000.0);
         h.run();
@@ -1014,23 +1126,26 @@ mod tests {
         for mode in ["grid", "layered"] {
             let mut app = app();
             let ctx = egui::Context::default();
-            let plain = app.layout_context(&ctx, None, None).extents;
+            let plain = app.layout_context(&ctx, None, &Json::Null).extents;
             let canvas = app.canvas;
+            // A picture takes room on its card.
+            let hash = app.session.import_asset(&nodecraft_media::encode_png(4, 4, &[90; 64], &Default::default()).unwrap()).unwrap();
+            let picture = nodecraft_types::Value::Media(nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() });
             app.session
                 .dispatch(
                     "run.record",
                     &json!({"canvas":canvas,"results":[{"node":id(3),"generation":{
-                "id":"29292929-2929-4929-8929-292929292929","outputs":[{"type":"text","value":"Public layout history"}]}}]}),
+                "id":"29292929-2929-4929-8929-292929292929","outputs":[picture]}}]}),
                 )
                 .unwrap();
-            let history = app.layout_context(&ctx, None, None).extents;
+            let history = app.layout_context(&ctx, None, &Json::Null).extents;
             let before = plain.iter().find(|e| e.id == id(3)).unwrap();
             let after = history.iter().find(|e| e.id == id(3)).unwrap();
             assert!(after.height > before.height);
             let node = app.session.document().canvases().get(&canvas).unwrap().nodes().get(&id(3)).unwrap();
             let descriptor = app.session.kinds().get(&node.kind).unwrap().instance(node).unwrap();
             let size = card::world_size(node, Some(&descriptor), app.theme.tokens());
-            assert_eq!(f64::from(size.y), after.height);
+            assert_eq!(f64::from(size.y), after.height + after.top, "from the saved place, above which the rest of the card is");
             assert_eq!(card::world_rect(node, Some(&descriptor), app.theme.tokens()).height(), size.y);
             let mut far = node.clone();
             far.pos = nodecraft_graph::Position { x: 9_000_000.0, y: 9_000_000.0 };
@@ -1045,7 +1160,7 @@ mod tests {
             assert_eq!(app.dispatch_layout(&ctx, &request).unwrap(), json!({"moved":0}));
             assert_eq!(app.session.revision(), revision);
             app.session.dispatch("history.clear", &json!({"canvas":canvas,"id":id(3)})).unwrap();
-            let cleared = app.layout_context(&ctx, None, None).extents;
+            let cleared = app.layout_context(&ctx, None, &Json::Null).extents;
             assert_eq!(cleared.iter().find(|e| e.id == id(3)).unwrap().height, before.height);
         }
     }

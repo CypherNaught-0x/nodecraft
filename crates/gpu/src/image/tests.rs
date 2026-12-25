@@ -104,12 +104,17 @@ fn requests() -> Vec<ImageRequest> {
         AspectMode::Crop {},
         AspectMode::Pad { padding: Padding::Solid { color: Color { r: 0, g: 140, b: 220, a: 99 } } },
         AspectMode::Pad { padding: Padding::Blurred { sigma: 1.2 } },
+        AspectMode::Pad { padding: Padding::Blurred { sigma: 8. } },
     ] {
         r.push(ImageRequest::Aspect { options: Aspect { ratio: Ratio::Square {}, mode, anchor: Point { x: 0.2, y: 0.8 } } });
     }
     let blurs = vec![
         Blur::Gaussian { sigma: 1.7 },
         Blur::Gaussian { sigma: 1. / 256. },
+        Blur::Gaussian { sigma: 4.5 },
+        Blur::Gaussian { sigma: 24. },
+        Blur::TiltShift { sigma: 9., focus: Point { x: 0.1, y: 0.9 }, angle: 27., band_width: 0.2, falloff: 0.3 },
+        Blur::TargetColor { sigma: 7., matcher: Matcher::default(), selection: Selection::Unmatched },
         Blur::Box { radius: 3 },
         Blur::Motion { length: 8., angle: 33., samples: 17 },
         Blur::Motion { length: 8., angle: 33., samples: 1 },
@@ -611,4 +616,34 @@ fn actual_gpu_identity_sharing_and_active_validation() -> Result<(), Box<dyn std
 fn disabled_backends_are_an_explicit_error() {
     let options = GpuOptions { backends: wgpu::Backends::empty(), ..GpuOptions::default() };
     assert!(matches!(futures::executor::block_on(GpuExecutor::request_with_options(options)), Err(GpuImageError::Unavailable)));
+}
+
+#[test]
+#[ignore = "actual GPU wide Gaussians on a reduced copy, at every factor and on images smaller than its margins"]
+fn actual_gpu_wide_gaussians_match_the_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let mut gpu = futures::executor::block_on(GpuExecutor::request())?;
+    let l = ImageLimits::default();
+    for (w, h) in [(1, 1), (9, 2), (130, 97), (400, 301)] {
+        let mut bytes = Vec::new();
+        for i in 0..w * h {
+            let (x, y) = (i % w, i / w);
+            let checks = (x / 6 + y / 6) % 2 * 220;
+            bytes.extend_from_slice(&[checks as u8, (x * 7 % 256) as u8, (y * 5 % 256) as u8, 255]);
+        }
+        let source = Raster::new(w, h, bytes, l)?;
+        for sigma in [4.01, 6.5, 13., 40., 64.] {
+            for request in [
+                ImageRequest::Blur { options: Blur::Gaussian { sigma } },
+                ImageRequest::Aspect {
+                    options: Aspect { ratio: Ratio::Landscape16_9 {}, mode: AspectMode::Pad { padding: Padding::Blurred { sigma } }, anchor: Point::default() },
+                },
+            ] {
+                let inputs = ImageInputs::single(&source);
+                let cpu = request.execute(inputs, &mut CpuExecutor::serial(), l)?;
+                let actual = drive(gpu.poll_handle(), gpu.execute(&request, inputs, l))?;
+                compare(&format!("wide {w}x{h} sigma {sigma} {}", request.id()), &cpu, &actual, false, false);
+            }
+        }
+    }
+    Ok(())
 }

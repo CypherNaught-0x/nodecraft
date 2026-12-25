@@ -113,3 +113,93 @@ fn a_failing_model_skips_what_comes_after_it() {
     );
     golden("failure_skips_downstream", &p, &[3], &[Arc::new(failing)]);
 }
+
+#[test]
+fn an_export_card_downstream_of_a_model_never_runs() {
+    // Running "with upstream" from an Export to folder card (#746) generates what feeds it and
+    // nothing else: the card has no step, no result and writes no file.
+    let mut p = project(&[(1, "source.text", "Idea", &[("text", "a lighthouse")]), (2, "mock.image", "Painter", &[])], &[(1, "out", 2, 0)]);
+    let kinds = registry().unwrap();
+    let card = kinds.get(nodecraft_nodes::export::ID).unwrap().instantiate_instance(id(3), Default::default(), &Default::default()).unwrap();
+    let edge = Edge {
+        id: EdgeId::from_bytes([120; 16]),
+        from: Endpoint { node: id(2), port: "out".into() },
+        to: Endpoint { node: id(3), port: "image".into() },
+        order: 0,
+    };
+    Changeset::new(vec![Change::AddNode { canvas: C, node: card }, Change::Connect { canvas: C, edge }]).apply(&mut p).unwrap();
+    golden("export_card_sink", &p, &[3], &standard());
+}
+
+/// Runs `requested` in `mode` and checks the golden report; the project with its results recorded.
+fn golden_run(name: &str, project: &Project, requested: &[u8], mode: &RunMode, provider: &Arc<MockProvider>) -> Project {
+    let requested: BTreeSet<NodeId> = requested.iter().map(|n| id(*n)).collect();
+    let outcome = golden::run(project, C, &requested, mode, &registry().unwrap(), &[Arc::clone(provider) as Arc<dyn Provider>]).unwrap();
+    golden::check(&dir(), name, &outcome.report).unwrap();
+    outcome.project
+}
+
+/// `project` with node `n` changed.
+fn changed(project: &Project, n: u8, change: impl FnOnce(&mut nodecraft_graph::Node)) -> Project {
+    let mut project = project.clone();
+    let mut node = project.canvases().get(&C).unwrap().nodes().get(&id(n)).unwrap().clone();
+    change(&mut node);
+    Change::SetNode { canvas: C, node }.apply(&mut project).unwrap();
+    project
+}
+
+fn stale(project: &Project) -> Vec<NodeId> {
+    nodecraft_exec::staleness::stale(project.canvases().get(&C).unwrap(), &registry().unwrap()).unwrap().into_iter().collect()
+}
+
+/// A text, two models that write one after the other, and one that paints.
+fn relay() -> Project {
+    project(
+        &[
+            (1, "source.text", "Idea", &[("text", "a fox in the snow")]),
+            (2, "mock.text", "Writer", &[]),
+            (3, "mock.text", "Editor", &[]),
+            (4, "mock.image", "Painter", &[]),
+        ],
+        &[(1, "out", 2, 0), (2, "out", 3, 0), (3, "out", 4, 0)],
+    )
+}
+
+#[test]
+fn a_bypassed_model_is_never_called_and_what_follows_reads_what_goes_into_it() {
+    let provider = Arc::new(MockProvider::standard());
+    let p = changed(&relay(), 3, |node| {
+        node.config.insert(nodecraft_graph::BYPASS_CONFIG.into(), Value::Bool(true));
+    });
+    let ran = golden_run("bypassed_model", &p, &[4], &RunMode::WithUpstream, &provider);
+    assert_eq!(provider.billed(), 2, "the Writer and the Painter, not the Editor between them");
+    assert!(stale(&ran).is_empty());
+    assert!(ran.canvases().get(&C).unwrap().nodes().get(&id(3)).unwrap().history.is_empty());
+    // Asked for by itself it is refused, not run.
+    let alone = golden::run(&p, C, &[id(3)].into(), &RunMode::Selected, &registry().unwrap(), &[Arc::clone(&provider) as Arc<dyn Provider>]);
+    assert!(alone.is_err());
+    assert_eq!(provider.billed(), 2);
+}
+
+#[test]
+fn a_run_from_a_card_charges_for_it_and_what_follows_and_uses_what_is_before_it() {
+    // Golden runs share one run id, and a key sent before is not charged again: a provider for each.
+    let billed = |name: &str, project: &Project, from: u8, mode: &RunMode| {
+        let provider = Arc::new(MockProvider::standard());
+        let ran = golden_run(name, project, &[from], mode, &provider);
+        (ran, provider.billed())
+    };
+    // Nothing is made for it silently: the Writer has no result yet.
+    assert_eq!(billed("from_here_missing", &relay(), 3, &RunMode::FromHere).1, 0);
+    let (ran, charged) = billed("from_here_before", &relay(), 2, &RunMode::Selected);
+    assert_eq!(charged, 1);
+    // The Writer is out of date now, and its result is used as it is.
+    let edited = changed(&ran, 1, |node| {
+        node.params.insert("text".into(), Value::Text("a hare in the snow".into()));
+    });
+    let (ran, charged) = billed("from_here", &edited, 3, &RunMode::FromHere);
+    assert_eq!(charged, 2, "the Editor and the Painter");
+    let writer = |project: &Project| project.canvases().get(&C).unwrap().nodes().get(&id(2)).unwrap().history.len();
+    assert_eq!(writer(&ran), 1);
+    assert!(stale(&ran).contains(&id(2)), "it still says that it is out of date");
+}

@@ -19,8 +19,7 @@ fn templates952_library_shows_descriptions_and_pointer_add_preserves_work_and_un
     let entry = nodecraft_engine::templates::entries().unwrap().into_iter().find(|e| e.id == "generate-text").unwrap();
     assert!(h.query_by_label(&entry.description).is_some());
     let before = h.state().session.document().clone();
-    h.get_by_label("Add template").click();
-    h.run();
+    crate::app::tests::click_shown(&mut h, egui::accesskit::Role::Button, "Add template");
     assert!(h.state().session.document().canvases().contains_key(&entry.canvas), "{:?}", h.state().notice);
     assert_eq!(h.state().canvas, entry.canvas);
     assert!(h.query_by_label("In project").is_some());
@@ -51,8 +50,7 @@ fn templates952_shipped_app_form_opens_through_the_actual_selected_technique_but
     let mut h = harness(app);
     h.run();
     h.run();
-    crate::app::topbar_tests::reveal(&mut h, "Open as app");
-    h.get_by_label("Open as app").click();
+    crate::app::card_toolbar::press(&mut h, "Open as app");
     h.run();
     assert!(h.state().app_mode.is_some(), "{:?}", h.state().notice);
     assert!(h.query_by_label("Subject").is_some());

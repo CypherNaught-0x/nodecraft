@@ -3,22 +3,23 @@ use std::collections::VecDeque;
 
 /// What the fake browser answers, and what it was asked to write.
 #[derive(Default)]
-struct Script {
+pub(in crate::app) struct Script {
     opens: VecDeque<Result<Option<Picked>, String>>,
-    names: VecDeque<Result<Option<Named>, String>>,
-    writes: VecDeque<Result<(), String>>,
-    written: Vec<(Option<u64>, String, Vec<u8>)>,
+    pub names: VecDeque<Result<Option<Named>, String>>,
+    pub writes: VecDeque<Result<(), String>>,
+    pub written: Vec<(Option<u64>, String, Vec<u8>)>,
     asked: Vec<String>,
-    /// The next open never answers, as a file field that doesn't report a cancel.
+    /// The next open answers only once there is one in `opens`: never, for a file field that doesn't report a cancel.
     hang: bool,
 }
 
-struct Fake(Rc<RefCell<Script>>);
+pub(in crate::app) struct Fake(pub Rc<RefCell<Script>>);
 
 impl Port for Fake {
     fn open(&mut self, _max: u64) -> PickFuture<Option<Picked>> {
         if std::mem::take(&mut self.0.borrow_mut().hang) {
-            return Box::pin(std::future::pending());
+            let script = Rc::clone(&self.0);
+            return Box::pin(std::future::poll_fn(move |_| script.borrow_mut().opens.pop_front().map_or(Poll::Pending, Poll::Ready)));
         }
         let answer = self.0.borrow_mut().opens.pop_front().unwrap_or(Ok(None));
         Box::pin(std::future::ready(answer))
@@ -62,7 +63,9 @@ fn frame(app: &mut NodeCraftApp, ctx: &egui::Context, f: impl FnOnce(&mut NodeCr
 
 /// Chooses `id`, then lets the next frame finish what the browser was asked to do.
 fn choose(app: &mut NodeCraftApp, ctx: &egui::Context, id: &str) {
-    frame(app, ctx, |app, ctx| app.web_file(id, ctx));
+    frame(app, ctx, |app, ctx| {
+        app.web_file(id, ctx);
+    });
     frame(app, ctx, |app, ctx| {
         app.web_files_frame(ctx);
     });
@@ -146,7 +149,9 @@ fn opening_a_picked_project_replaces_the_document_and_saves_go_back_to_it() {
 
     let (mut app, script) = app();
     script.borrow_mut().opens.push_back(Ok(Some(Picked { name: "forest.ncraft".into(), bytes, target: Some(9) })));
-    frame(&mut app, &ctx, |app, ctx| app.web_file("file.open", ctx));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
     assert!(!app.web_files.busy(), "an untouched starter project isn't asked about");
     assert!(app.notice.is_none(), "{:?}", app.notice);
     assert_eq!(app.session.document(), &saved, "the picked project is open");
@@ -169,7 +174,9 @@ fn opening_over_unsaved_changes_asks_first() {
     let edited = app.session.document().clone();
     let picked = || Picked { name: "forest.ncraft".into(), bytes: bytes.clone(), target: None };
     script.borrow_mut().opens.push_back(Ok(Some(picked())));
-    frame(&mut app, &ctx, |app, ctx| app.web_file("file.open", ctx));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
     assert!(matches!(app.web_files.phase, Some(Phase::Confirm(_))));
     frame(&mut app, &ctx, |app, ctx| assert!(app.web_files_frame(ctx), "the question owns input"));
     app.web_answer(false);
@@ -177,7 +184,9 @@ fn opening_over_unsaved_changes_asks_first() {
     assert_eq!(app.session.document(), &edited, "cancel keeps the edits");
 
     script.borrow_mut().opens.push_back(Ok(Some(picked())));
-    frame(&mut app, &ctx, |app, ctx| app.web_file("file.open", ctx));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
     app.web_answer(true);
     assert_eq!(app.session.document(), &saved, "discard opens the picked project");
 }
@@ -188,13 +197,17 @@ fn a_damaged_or_refused_pick_says_why_and_keeps_the_project() {
     let (mut app, script) = app();
     let before = app.session.document().clone();
     script.borrow_mut().opens.push_back(Ok(Some(Picked { name: "junk.ncraft".into(), bytes: b"not a project".to_vec(), target: None })));
-    frame(&mut app, &ctx, |app, ctx| app.web_file("file.open", ctx));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
     assert!(app.notice.is_some());
     assert_eq!(app.session.document(), &before);
     assert!(app.web_files.staged.borrow().incoming.is_none());
 
     script.borrow_mut().opens.push_back(Err("The project is larger than the browser build opens (64 MiB).".into()));
-    frame(&mut app, &ctx, |app, ctx| app.web_file("file.open", ctx));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
     assert_eq!(app.notice.as_deref(), Some("The project is larger than the browser build opens (64 MiB)."));
 }
 
@@ -213,7 +226,9 @@ fn host_storage_only_hands_over_what_was_picked() {
     let big = vec![0; MAX_ARCHIVE_BYTES + 1];
     assert!(storage.save(&key, &big).is_err());
     storage.save(&key, b"saved").unwrap();
-    assert_eq!(storage.0.borrow().written, Some(("1/forest.ncraft".into(), b"saved".to_vec())));
+    let staged = storage.0.borrow();
+    let written = staged.written.as_ref().map(|saved| (saved.location.as_str(), saved.bytes.as_slice()));
+    assert_eq!(written, Some(("1/forest.ncraft", b"saved".as_slice())));
 }
 
 #[test]
@@ -250,7 +265,9 @@ fn opening_after_a_failed_write_asks_first() {
     save_as(&mut app, &script, &ctx, "forest.ncraft", Some(3));
     assert!(!app.session.file_status().dirty);
     script.borrow_mut().opens.push_back(Ok(Some(Picked { name: "other.ncraft".into(), bytes, target: None })));
-    frame(&mut app, &ctx, |app, ctx| app.web_file("file.open", ctx));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
     assert!(matches!(app.web_files.phase, Some(Phase::Confirm(_))), "the unwritten save would be lost");
 }
 
@@ -260,7 +277,9 @@ fn a_file_field_that_never_answers_doesnt_block_saving() {
     let (mut app, script) = app();
     add_text(&mut app, 50);
     script.borrow_mut().hang = true;
-    frame(&mut app, &ctx, |app, ctx| app.web_file("file.open", ctx));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
     assert!(app.web_files.busy());
     frame(&mut app, &ctx, |app, ctx| assert!(!app.web_files_frame(ctx)));
     let (target, _, _) = save_as(&mut app, &script, &ctx, "forest.ncraft", Some(4));
@@ -286,4 +305,174 @@ fn a_save_made_by_another_caller_still_reaches_the_file() {
     assert_eq!(script.written.len(), 1, "the earlier write was taken by save_as");
     assert_eq!(script.written[0].0, Some(5));
     assert!(!app.web_files.unsaved.get());
+}
+
+/// Runs one pass at 640 × 400 with `keys` pressed, and says whether Escape was still there for
+/// anything drawn after the question.
+fn small_frame(app: &mut NodeCraftApp, ctx: &egui::Context, keys: &[egui::Key]) -> bool {
+    let events =
+        keys.iter().map(|key| egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }).collect();
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 400.0))), events, ..Default::default() };
+    let mut left = false;
+    let mut output = ctx.run_ui(input, |ui| {
+        app.web_files_frame(ui.ctx());
+        left = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    });
+    output.textures_delta.clear();
+    left
+}
+
+/// #1116: Unsaved changes is a question (a modal) on the screen at 640 × 400: Escape keeps the
+/// project and isn't left for the canvas; Enter answers nothing, since its only other action
+/// loses work (as on the desktop).
+#[test]
+fn dialogs1116_unsaved_changes_is_a_question_escape_keeps_enter_does_nothing() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut source, script) = app();
+    let (_, _, bytes) = save_as(&mut source, &script, &ctx, "forest.ncraft", None);
+
+    let (mut app, script) = app();
+    add_text(&mut app, 50);
+    let edited = app.session.document().clone();
+    let picked = || Picked { name: "forest.ncraft".into(), bytes: bytes.clone(), target: None };
+    script.borrow_mut().opens.push_back(Ok(Some(picked())));
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_file("file.open", ctx);
+    });
+    assert!(matches!(app.web_files.phase, Some(Phase::Confirm(_))));
+    for _ in 0..3 {
+        small_frame(&mut app, &ctx, &[]);
+    }
+    let rect = egui::AreaState::load(&ctx, egui::Id::new("nodecraft.web_files.confirm")).map(|state| state.rect()).unwrap();
+    let screen = ctx.content_rect();
+    assert!(rect.is_positive() && screen.contains_rect(rect), "{rect:?} is on the screen {screen:?}");
+    small_frame(&mut app, &ctx, &[egui::Key::Enter]);
+    assert!(matches!(app.web_files.phase, Some(Phase::Confirm(_))), "Enter discards nothing");
+    assert_eq!(app.session.document(), &edited);
+    assert!(!small_frame(&mut app, &ctx, &[egui::Key::Escape]), "Escape is the question's");
+    assert!(!app.web_files.busy());
+    assert_eq!(app.session.document(), &edited, "Escape keeps the edits");
+}
+
+/// Work that others put into a shared project leaves no undo step here, and is lost all the same
+/// if the page goes.
+#[test]
+fn work_that_arrived_from_others_is_unsaved_work() {
+    let ctx = egui::Context::default();
+    let (mut app, _) = app();
+    let project = app.session.document().clone();
+    app.session.adopt_joined(project).unwrap();
+    assert!(!app.web_unsaved(), "nobody has added anything yet");
+    let node = nodecraft_graph::Node::new(nodecraft_types::NodeId::from_bytes([50; 16]), "source.text");
+    let change = nodecraft_graph::Change::AddNode { canvas: app.canvas, node };
+    app.session.apply_remote(nodecraft_graph::Changeset::new(vec![change])).unwrap();
+    assert!(!app.session.can_undo(), "it isn't this person's to undo");
+    assert!(app.web_unsaved());
+    frame(&mut app, &ctx, |app, ctx| {
+        app.web_files_frame(ctx);
+    });
+    assert!(app.web_files.unsaved.get(), "so leaving the page asks");
+}
+
+/// A new project in the browser (#1226): unsaved changes and a save the browser didn't write are
+/// asked about, a saved project is not.
+#[test]
+fn a_new_project_in_the_browser_asks_about_what_would_be_lost() {
+    let ctx = egui::Context::default();
+    let (mut app, script) = app();
+    add_text(&mut app, 50);
+    save_as(&mut app, &script, &ctx, "forest.ncraft", Some(7));
+    let first = app.session.document().id();
+    choose(&mut app, &ctx, "file.new");
+    let second = app.session.document().id();
+    assert_ne!(first, second);
+    assert_eq!((app.session.file_status().location, app.web_files.busy()), (None, false));
+    assert!(!app.web_files.unsaved.get(), "nothing in it to lose yet");
+
+    add_text(&mut app, 51);
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.web_files.busy(), "asks first");
+    small_frame(&mut app, &ctx, &[egui::Key::Enter]);
+    assert!(app.web_files.busy(), "Enter answers nothing");
+    assert!(!small_frame(&mut app, &ctx, &[egui::Key::Escape]), "Escape is the question's");
+    assert_eq!((app.session.document().id(), app.web_files.busy()), (second, false));
+
+    script.borrow_mut().writes.push_back(Err("The disk is full.".into()));
+    save_as(&mut app, &script, &ctx, "second.ncraft", Some(8));
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.web_files.busy(), "the file doesn't have it");
+    app.web_new();
+    app.web_files.phase = None;
+    frame(&mut app, &ctx, |app, ctx| assert!(!app.web_files_frame(ctx)));
+    assert_ne!(app.session.document().id(), second);
+    assert!(!app.web_files.unsaved.get());
+}
+
+/// The page stays usable while the browser asks for a file. What was typed there meanwhile is looked at
+/// again when the file comes (#1226).
+#[test]
+fn a_file_that_comes_later_doesnt_take_what_was_typed_meanwhile() {
+    let ctx = egui::Context::default();
+    let (mut source, script) = app();
+    let (_, _, bytes) = save_as(&mut source, &script, &ctx, "forest.ncraft", None);
+    let saved = source.session.document().clone();
+    let picked = || Ok(Some(Picked { name: "forest.ncraft".into(), bytes: bytes.clone(), target: None }));
+
+    let (mut app, script) = app();
+    let text = nodecraft_types::NodeId::from_bytes([61; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": text, "kind": "source.text", "pos": {"x": 0, "y": 0}})).unwrap();
+    let start = app.session.document().clone();
+    let open_later = |app: &mut NodeCraftApp, meanwhile: &dyn Fn(&mut NodeCraftApp)| {
+        script.borrow_mut().hang = true;
+        choose(app, &ctx, "file.open");
+        assert!(app.web_files.busy(), "it waits: {:?}", app.notice);
+        meanwhile(app);
+        script.borrow_mut().opens.push_back(picked());
+        frame(app, &ctx, |app, ctx| {
+            app.web_files_frame(ctx);
+        });
+    };
+    open_later(&mut app, &|app| crate::app::publish_technique::tests::fill_in(app, "Forest words"));
+    assert_eq!(app.session.document(), &start, "still here");
+    assert_eq!(app.notice.as_deref(), Some("A Technique you are filling in isn't published yet. Publish or cancel it first."));
+    assert!(app.publishing.is_some() && !app.web_files.busy());
+
+    app.publishing = None;
+    let shader = nodecraft_types::NodeId::from_bytes([62; 16]);
+    app.session.dispatch("node.create", &json!({"canvas": app.canvas, "id": shader, "kind": nodecraft_nodes::shader::ID, "pos": {"x": 0, "y": 0}})).unwrap();
+    let edited = app.session.document().clone();
+    open_later(&mut app, &|app| {
+        app.open_shader_editor(shader);
+        app.shader_editor.as_mut().unwrap().draft.source.push_str("oops");
+    });
+    assert_eq!(app.session.document(), &edited, "still here");
+    assert_eq!(app.notice.as_deref(), Some("A custom shader has changes that aren't applied. Apply or revert them first."));
+    app.shader_editor = None;
+
+    save_as(&mut app, &script, &ctx, "shaders.ncraft", None);
+    open_later(&mut app, &|_| ());
+    assert_eq!(app.session.document(), &saved, "nothing typed, nothing to wait for: {:?}", app.notice);
+}
+
+/// What a view-only link didn't allow is about the project that was shared, not about the one that
+/// takes its place once the sharing has ended (#1226).
+#[test]
+fn a_project_after_a_shared_one_is_the_persons_own() {
+    use nodecraft_engine::access::Access;
+    let left = || Access::left(nodecraft_sync::Role::View);
+    let ctx = egui::Context::default();
+    let (mut app, script) = app();
+    add_text(&mut app, 50);
+    let (_, name, bytes) = save_as(&mut app, &script, &ctx, "forest.ncraft", Some(7));
+    app.session.set_access(left());
+    choose(&mut app, &ctx, "file.new");
+    assert!(app.session.file_status().location.is_none(), "{:?}", app.notice);
+    app.session.access().copies().expect("a new project");
+
+    app.session.set_access(left());
+    script.borrow_mut().opens.push_back(Ok(Some(Picked { name, bytes, target: Some(7) })));
+    choose(&mut app, &ctx, "file.open");
+    assert!(app.session.file_status().location.is_some(), "{:?}", app.notice);
+    app.session.access().copies().expect("a file of their own");
 }

@@ -60,6 +60,8 @@ fn one_slot() -> UsageLog {
             cost: usd(1),
             idempotency_key: format!("old-{i}"),
             status: Charge::Estimate,
+            basis: None,
+            quoted: None,
         })
         .collect();
     file.legacy_groups.push(LegacyGroupEvidence {
@@ -103,7 +105,9 @@ fn blocked_unknown_price_holds_last_slot_and_completed_actual_cannot_be_displace
                 model: "m".into(),
                 cost: usd(2),
                 idempotency_key: "competing".into(),
-                status: Charge::Actual
+                status: Charge::Actual,
+                basis: None,
+                quoted: None
             })
             .is_err()
     );

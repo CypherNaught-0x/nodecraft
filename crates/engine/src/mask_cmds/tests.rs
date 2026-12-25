@@ -363,11 +363,11 @@ fn fitting_onto_another_shape_keeps_the_margins_in_pixels() {
     let stroke = Stroke { size: 0.1, hardness: 1.0, erase: false, points: vec![[0.25, 0.5]] };
     // 100×50 with 100 px on the right (frame 200×50) → 100×100 (frame 200×100).
     let margins = Margins { right: 100, ..Margins::default() };
-    let [fitted] = binding::fit(std::slice::from_ref(&stroke), (100, 50), (100, 100), margins).try_into().unwrap();
+    let [fitted] = binding::fit(std::slice::from_ref(&stroke), ((100, 50), margins), ((100, 100), margins)).try_into().unwrap();
     assert!((fitted.points[0][0] - 0.25).abs() < 1e-9 && (fitted.points[0][1] - 0.5).abs() < 1e-9, "{fitted:?}");
     assert!((fitted.size - 0.1).abs() < 1e-9);
     // Fitting a wide image into a narrow one halves it, and the brush with it.
-    let [fitted] = binding::fit(&[stroke], (100, 50), (50, 100), Margins::default()).try_into().unwrap();
+    let [fitted] = binding::fit(&[stroke], ((100, 50), Margins::default()), ((50, 100), Margins::default())).try_into().unwrap();
     assert!((fitted.points[0][0] - 0.25).abs() < 1e-9 && (fitted.points[0][1] - 0.5).abs() < 1e-9, "{fitted:?}");
     assert!((fitted.size - 0.05).abs() < 1e-9, "{fitted:?}");
 }
@@ -417,4 +417,245 @@ fn a_cut_out_counts_as_marked_when_transparent_areas_are_included() {
             assert!(s.dispatch("mask.edit", &edit("a new background", None)).unwrap_err().message.contains("paint the area"));
         }
     }
+}
+
+mod bypassed {
+    //! A mask fed by a bypassed card (#1258) is painted over what comes past it, as a run reads it.
+    use super::*;
+    use crate::live_actions::{apply, compute, pending};
+
+    const CROP: NodeId = NodeId::from_bytes([9; 16]);
+
+    /// Live rounds until the local cards have what they make.
+    fn settle(s: &mut Session) {
+        for _ in 0..12 {
+            let Some(job) = pending(s, CANVAS, &std::collections::BTreeMap::new()).unwrap() else { return };
+            let outcome = compute(job).unwrap();
+            assert!(apply(s, outcome).unwrap(), "the round recorded");
+        }
+        panic!("still pending");
+    }
+
+    fn bypass(s: &mut Session, node: NodeId, bypassed: bool) {
+        s.dispatch("node.bypass_set", &json!({"canvas": CANVAS, "nodes": [node], "bypassed": bypassed})).unwrap();
+    }
+
+    fn paint(s: &mut Session, points: [f64; 2]) {
+        let stroke = json!([{"size": 0.2, "hardness": 1.0, "points": [points]}]);
+        s.dispatch("node.mask_set", &json!({"canvas": CANVAS, "id": MASK, "strokes": stroke})).unwrap();
+    }
+
+    fn refit(s: &mut Session, fit: bool) {
+        assert_eq!(s.dispatch("mask.refit", &json!({"canvas": CANVAS, "id": MASK, "fit": fit})).unwrap(), json!({"changed": true}));
+    }
+
+    fn marked(s: &Session) -> Option<Margins> {
+        strokes(&node(s, MASK)).unwrap().margins
+    }
+
+    fn mask_hash(s: &Session) -> nodecraft_types::Blake3 {
+        nodecraft_exec::staleness::input_hash(s.document().canvases().get(&CANVAS).unwrap(), s.kinds(), MASK).unwrap()
+    }
+
+    /// A 100×50 picture → its left half (a Crop) → a mask with one stroke in its middle.
+    fn cropped() -> Session {
+        let mut s = session();
+        import(&mut s, PICTURE, 100, 50, [90, 90, 90, 255]);
+        for (id, kind, x) in [(CROP, "image.crop", 400), (MASK, ID, 800)] {
+            s.dispatch("node.create", &json!({"canvas": CANVAS, "id": id, "kind": kind, "pos": {"x": x, "y": 0}})).unwrap();
+        }
+        let half = Value::Number(nodecraft_types::Number::new(0.5).unwrap());
+        s.dispatch("node.param_set", &json!({"canvas": CANVAS, "id": CROP, "name": "width", "value": half})).unwrap();
+        for (n, from, to) in [(1, PICTURE, CROP), (2, CROP, MASK)] {
+            let wire = json!({"id": edge(n), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": "image"}, "order": 0});
+            s.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": wire})).unwrap();
+        }
+        settle(&mut s);
+        paint(&mut s, [0.5, 0.5]);
+        settle(&mut s);
+        assert_eq!((over(&s).unwrap().width, over(&s).unwrap().height), (50, 50));
+        s
+    }
+
+    /// A 100×50 picture with 100 px more on its right → a mask with one stroke in the picture's middle.
+    fn expanded() -> Session {
+        let mut s = session();
+        import(&mut s, PICTURE, 100, 50, [90, 90, 90, 255]);
+        let create = json!({"canvas": CANVAS, "from": {"node": PICTURE, "port": "out"}, "expand": EXPANDED, "mask": MASK, "edges": [edge(1), edge(2)], "pos": {"x": 400, "y": 0}});
+        s.dispatch("mask.create", &create).unwrap();
+        paint(&mut s, [0.5, 0.5]);
+        s.dispatch("mask.margins_set", &margins_json(0, 100)).unwrap();
+        settle(&mut s);
+        assert!((only_stroke(&s).points[0][0] - 0.25).abs() < 1e-9);
+        s
+    }
+
+    /// The mask can't be run while it isn't where it was painted. (`mask_edit102.rs` has the paid edit
+    /// that uses it.)
+    fn refused(s: &mut Session) {
+        assert_eq!(status(s), json!({"masks": [{"id": MASK, "binding": "reshaped"}]}));
+        let alone = json!({"canvas": CANVAS, "mode": "selected", "nodes": [MASK]});
+        let q = priced(s, "run.quote", &alone).unwrap();
+        assert_eq!(q["allowed"], false, "{q}");
+        let [reason] = q["blocked"].as_array().unwrap().as_slice() else { panic!("{q}") };
+        assert!(reason.as_str().unwrap().starts_with(&format!("node {MASK} [mask_reshaped]")), "{reason}");
+        let mut start = alone.clone();
+        start["accept"] = json!({"token": q["token"], "partial": false, "unpriced_jobs": 0, "amounts": {}});
+        let _ = s.register_run_host(|_| panic!("a reshaped mask must not reach the host"));
+        let said = priced(s, "run.start", &start).unwrap_err();
+        assert!(said.message.contains("[mask_reshaped]"), "{said}");
+    }
+
+    fn allowed(s: &mut Session) {
+        assert_eq!(status(s), json!({"masks": []}));
+        let q = priced(s, "run.quote", &json!({"canvas": CANVAS, "mode": "selected", "nodes": [MASK]})).unwrap();
+        assert_eq!(q["allowed"], true, "{q}");
+    }
+
+    #[test]
+    fn bypassing_a_crop_stops_a_run_until_the_strokes_are_kept_or_fitted() {
+        let mut s = cropped();
+        allowed(&mut s);
+        let (stored, hash) = (node(&s, MASK).config, mask_hash(&s));
+        bypass(&mut s, CROP, true);
+        refused(&mut s);
+        // Switched back, the mask is as it was, and so is what it made.
+        bypass(&mut s, CROP, false);
+        allowed(&mut s);
+        assert_eq!((node(&s, MASK).config, mask_hash(&s)), (stored, hash));
+        // 50×50 onto 100×50: centred, the brush keeps its 10 px.
+        bypass(&mut s, CROP, true);
+        refit(&mut s, true);
+        assert_eq!((over(&s).unwrap().width, over(&s).unwrap().height, marked(&s)), (100, 50, None));
+        assert!((only_stroke(&s).points[0][0] - 0.5).abs() < 1e-9 && (only_stroke(&s).size - 0.1).abs() < 1e-9, "{:?}", only_stroke(&s));
+        allowed(&mut s);
+        // Now it is the crop that has another shape.
+        bypass(&mut s, CROP, false);
+        refused(&mut s);
+    }
+
+    #[test]
+    fn a_mask_painted_past_a_bypassed_crop_records_the_whole_picture() {
+        let mut s = cropped();
+        s.dispatch("node.mask_set", &json!({"canvas": CANVAS, "id": MASK, "strokes": []})).unwrap();
+        bypass(&mut s, CROP, true);
+        paint(&mut s, [0.9, 0.5]);
+        assert_eq!((over(&s).unwrap().width, over(&s).unwrap().height), (100, 50));
+        allowed(&mut s);
+        bypass(&mut s, CROP, false);
+        refused(&mut s);
+    }
+
+    /// Without the margins the same strokes are somewhere else, though the image is the same.
+    #[test]
+    fn bypassing_an_expand_card_with_margins_stops_a_run_until_the_strokes_are_kept_or_fitted() {
+        let mut s = expanded();
+        allowed(&mut s);
+        let (stored, hash) = (node(&s, MASK).config, mask_hash(&s));
+        bypass(&mut s, EXPANDED, true);
+        refused(&mut s);
+        bypass(&mut s, EXPANDED, false);
+        allowed(&mut s);
+        assert_eq!((node(&s, MASK).config, mask_hash(&s)), (stored, hash));
+
+        bypass(&mut s, EXPANDED, true);
+        refit(&mut s, true);
+        assert!((only_stroke(&s).points[0][0] - 0.5).abs() < 1e-9 && (only_stroke(&s).size - 0.2).abs() < 1e-9, "{:?}", only_stroke(&s));
+        assert_eq!(marked(&s), Some(Margins::default()), "placed on the picture alone");
+        allowed(&mut s);
+        // Back with its margins, the strokes are to be moved again, and end where they began.
+        bypass(&mut s, EXPANDED, false);
+        refused(&mut s);
+        refit(&mut s, true);
+        assert!((only_stroke(&s).points[0][0] - 0.25).abs() < 1e-9 && (only_stroke(&s).size - 0.1).abs() < 1e-9, "{:?}", only_stroke(&s));
+        assert_eq!(marked(&s), None);
+        allowed(&mut s);
+    }
+
+    #[test]
+    fn an_expand_card_without_margins_can_be_bypassed_freely() {
+        let mut s = painted();
+        settle(&mut s);
+        bypass(&mut s, EXPANDED, true);
+        allowed(&mut s);
+        paint(&mut s, [0.5, 0.5]);
+        assert_eq!(marked(&s), None);
+    }
+
+    #[test]
+    fn strokes_painted_while_the_margins_are_bypassed_stay_on_the_picture_when_these_change() {
+        let mut s = expanded();
+        s.dispatch("node.mask_set", &json!({"canvas": CANVAS, "id": MASK, "strokes": []})).unwrap();
+        bypass(&mut s, EXPANDED, true);
+        // The margins there aren't now mark nothing.
+        assert!(s.dispatch("mask.edit", &edit("more beach", None)).unwrap_err().message.contains("paint the area"));
+        paint(&mut s, [0.5, 0.5]);
+        assert_eq!(marked(&s), Some(Margins::default()));
+        s.dispatch("mask.margins_set", &margins_json(0, 300)).unwrap();
+        assert!((only_stroke(&s).points[0][0] - 0.5).abs() < 1e-9, "they aren't in those margins");
+        allowed(&mut s);
+        bypass(&mut s, EXPANDED, false);
+        refused(&mut s);
+        refit(&mut s, true);
+        // 100 px of picture and 300 px beside it.
+        assert!((only_stroke(&s).points[0][0] - 0.125).abs() < 1e-9, "{:?}", only_stroke(&s));
+        // Strokes in the margins move with them, bypassed or not.
+        bypass(&mut s, EXPANDED, true);
+        s.dispatch("mask.margins_set", &margins_json(0, 100)).unwrap();
+        bypass(&mut s, EXPANDED, false);
+        allowed(&mut s);
+        assert!((only_stroke(&s).points[0][0] - 0.25).abs() < 1e-9, "{:?}", only_stroke(&s));
+    }
+
+    /// Strokes saved before masks recorded their image don't say what they were painted over: what the
+    /// mask is wired to is what they were painted over, as far as the switch goes.
+    #[test]
+    fn older_strokes_are_checked_against_the_bypassed_cards_picture() {
+        let mut s = cropped();
+        let mut older = node(&s, MASK);
+        older.config.insert(CONFIG.into(), Value::Text(r#"{"strokes":[{"size":0.2,"hardness":1.0,"points":[[0.5,0.5]]}]}"#.into()));
+        s.dispatch("node.mask_set", &json!({"canvas": CANVAS, "id": MASK, "strokes": []})).unwrap();
+        let mut project = s.document().clone();
+        Change::SetNode { canvas: CANVAS, node: older }.apply(&mut project).unwrap();
+        let mut s = Session::new(project).unwrap();
+        allowed(&mut s);
+        s.dispatch("node.bypass_set", &json!({"canvas": CANVAS, "nodes": [CROP], "bypassed": true})).unwrap();
+        refused(&mut s);
+    }
+
+    #[test]
+    fn margins_in_a_mask_are_bounded() {
+        let stored = |left: u64| {
+            format!(r#"{{"strokes":[{{"size":0.2,"hardness":1.0,"points":[[0.5,0.5]]}}],"margins":{{"left":{left},"top":0,"right":0,"bottom":0}}}}"#)
+        };
+        assert!(Strokes::parse(&stored(4096)).is_ok());
+        for bad in [4097, u64::from(u32::MAX), u64::MAX] {
+            assert!(Strokes::parse(&stored(bad)).is_err(), "{bad}");
+        }
+    }
+}
+
+/// The image can't be looked at while the storage is in use. That isn't "nothing is marked".
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cut_out_is_not_called_unmarked_while_the_storage_is_busy() {
+    use crate::export::busy::{on_disk, while_busy};
+    let mut s = session();
+    // Its own colour: what an image is found to be is remembered for the whole process.
+    let rgba = [91, 17, 63, 0];
+    import(&mut s, PICTURE, 16, 16, rgba);
+    let create = json!({"canvas": CANVAS, "from": {"node": PICTURE, "port": "out"}, "expand": EXPANDED, "mask": MASK, "edges": [edge(1), edge(2)], "pos": {"x": 400, "y": 0}});
+    s.dispatch("mask.create", &create).unwrap();
+    let png = nodecraft_media::encode_png(16, 16, &rgba.repeat(256), &nodecraft_media::Limits::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let assets = on_disk(dir.path(), &[&png]);
+    let run = |s: &Session| {
+        let context = Context { assets: &assets, ..s.context(crate::commands::Phase::Dispatch) };
+        (context.commands.get("mask.edit")?.run)(&context, &edit("a new background", None))
+    };
+    assert_eq!(while_busy(&assets, None, || run(&s)).err(), Some(crate::export::storage_busy()));
+    assert!(run(&s).is_ok());
+    // Paint is enough: the image isn't asked.
+    s.dispatch("node.mask_set", &json!({"canvas": CANVAS, "id": MASK, "strokes": serde_json::from_str::<Json>(STROKE).unwrap()})).unwrap();
+    assert!(while_busy(&assets, None, || run(&s)).is_ok());
 }

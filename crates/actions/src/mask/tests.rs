@@ -16,7 +16,7 @@ fn stroke(size: f64, hardness: f64, erase: bool, points: &[[f64; 2]]) -> Stroke 
 
 #[test]
 fn a_stroke_marks_white_and_transparent_and_leaves_the_rest_black_and_opaque() {
-    let strokes = Strokes { strokes: vec![stroke(0.2, 1.0, false, &[[0.25, 0.5], [0.75, 0.5]])], over: None };
+    let strokes = Strokes { strokes: vec![stroke(0.2, 1.0, false, &[[0.25, 0.5], [0.75, 0.5]])], over: None, margins: None };
     let mask = render(&strokes, MaskOptions::default(), &image(100, 50, 255), ImageLimits::default()).unwrap();
     assert_eq!((mask.width(), mask.height()), (100, 50));
     // Along the stroke: edit. Far from it: keep.
@@ -31,7 +31,7 @@ fn a_stroke_marks_white_and_transparent_and_leaves_the_rest_black_and_opaque() {
 
 #[test]
 fn soft_brushes_fade_and_erasing_cuts_back() {
-    let soft = Strokes { strokes: vec![stroke(0.5, 0.0, false, &[[0.5, 0.5]])], over: None };
+    let soft = Strokes { strokes: vec![stroke(0.5, 0.0, false, &[[0.5, 0.5]])], over: None, margins: None };
     let mask = render(&soft, MaskOptions::default(), &image(100, 100, 255), ImageLimits::default()).unwrap();
     let centre = value(&mask, 50, 50)[0];
     let middle = value(&mask, 62, 50)[0];
@@ -39,7 +39,7 @@ fn soft_brushes_fade_and_erasing_cuts_back() {
     assert!(centre > middle && middle > edge && edge > 0, "{centre} {middle} {edge}");
     assert_eq!(value(&mask, 62, 50)[3], 255 - middle);
 
-    let erased = Strokes { strokes: vec![stroke(0.5, 1.0, false, &[[0.5, 0.5]]), stroke(0.1, 1.0, true, &[[0.5, 0.5]])], over: None };
+    let erased = Strokes { strokes: vec![stroke(0.5, 1.0, false, &[[0.5, 0.5]]), stroke(0.1, 1.0, true, &[[0.5, 0.5]])], over: None, margins: None };
     let mask = render(&erased, MaskOptions::default(), &image(100, 100, 255), ImageLimits::default()).unwrap();
     assert_eq!(value(&mask, 50, 50), [0, 0, 0, 255]);
     assert_eq!(value(&mask, 70, 50), [255, 255, 255, 0]);
@@ -64,7 +64,8 @@ fn transparent_areas_and_inversion() {
 
 #[test]
 fn strokes_round_trip_and_hostile_ones_are_refused() {
-    let strokes = Strokes { strokes: vec![stroke(0.1, 0.5, true, &[[0.0, 0.0], [1.0, 1.0]]), stroke(0.1, 0.5, false, &[[0.5, 0.5]])], over: None };
+    let strokes =
+        Strokes { strokes: vec![stroke(0.1, 0.5, true, &[[0.0, 0.0], [1.0, 1.0]]), stroke(0.1, 0.5, false, &[[0.5, 0.5]])], over: None, margins: None };
     let json = strokes.encode().unwrap();
     assert!(!json.contains("\"erase\":false"), "{json}");
     assert_eq!(Strokes::parse(&json).unwrap(), strokes);
@@ -80,15 +81,15 @@ fn strokes_round_trip_and_hostile_ones_are_refused() {
         assert!(Strokes::parse(bad).is_err(), "{bad}");
     }
     assert_eq!(Strokes::parse(&" ".repeat(MAX_ENCODED_BYTES + 1)), Err(ImageError::RequestLimit));
-    let many = Strokes { strokes: vec![stroke(0.1, 0.5, false, &[[0.5, 0.5]]); MAX_STROKES + 1], over: None };
+    let many = Strokes { strokes: vec![stroke(0.1, 0.5, false, &[[0.5, 0.5]]); MAX_STROKES + 1], over: None, margins: None };
     assert!(many.check().is_err());
-    let long = Strokes { strokes: vec![stroke(0.1, 0.5, false, &vec![[0.5, 0.5]; MAX_POINTS + 1])], over: None };
+    let long = Strokes { strokes: vec![stroke(0.1, 0.5, false, &vec![[0.5, 0.5]; MAX_POINTS + 1])], over: None, margins: None };
     assert!(long.check().is_err());
 }
 
 #[test]
 fn work_and_size_are_bounded_before_anything_is_allocated() {
-    let big = Strokes { strokes: vec![stroke(1.0, 0.5, false, &vec![[0.5, 0.5]; 4000])], over: None };
+    let big = Strokes { strokes: vec![stroke(1.0, 0.5, false, &vec![[0.5, 0.5]; 4000])], over: None, margins: None };
     let limits = ImageLimits { work: 1_000_000, ..ImageLimits::default() };
     assert_eq!(render(&big, MaskOptions::default(), &image(200, 200, 255), limits).unwrap_err(), ImageError::WorkLimit);
     assert!(Margins { left: MAX_MARGIN + 1, ..Margins::default() }.size(10, 10, ImageLimits::default()).is_err());
@@ -98,16 +99,20 @@ fn work_and_size_are_bounded_before_anything_is_allocated() {
 
 #[test]
 fn strokes_off_the_image_and_one_pixel_images_are_fine() {
-    let strokes = Strokes { strokes: vec![stroke(MIN_SIZE, 0.0, false, &[[-1.0, -1.0], [2.0, 2.0]]), stroke(0.5, 1.0, false, &[[2.0, -1.0]])], over: None };
+    let strokes = Strokes {
+        strokes: vec![stroke(MIN_SIZE, 0.0, false, &[[-1.0, -1.0], [2.0, 2.0]]), stroke(0.5, 1.0, false, &[[2.0, -1.0]])],
+        over: None,
+        margins: None,
+    };
     let mask = render(&strokes, MaskOptions::default(), &image(1, 1, 255), ImageLimits::default()).unwrap();
     assert_eq!(value(&mask, 0, 0), [255, 255, 255, 0]);
-    assert!(!Strokes { strokes: vec![stroke(0.1, 0.5, true, &[[0.5, 0.5]])], over: None }.paints());
+    assert!(!Strokes { strokes: vec![stroke(0.1, 0.5, true, &[[0.5, 0.5]])], over: None, margins: None }.paints());
 }
 
 #[test]
 fn the_painted_image_round_trips_and_older_masks_read_without_it() {
     let over = Painted { hash: "ab".repeat(32), width: 1024, height: 768 };
-    let strokes = Strokes { strokes: vec![stroke(0.1, 0.5, false, &[[0.5, 0.5]])], over: Some(over.clone()) };
+    let strokes = Strokes { strokes: vec![stroke(0.1, 0.5, false, &[[0.5, 0.5]])], over: Some(over.clone()), margins: None };
     assert_eq!(Strokes::parse(&strokes.encode().unwrap()).unwrap(), strokes);
     let older = Strokes::parse(r#"{"strokes":[{"size":0.1,"hardness":0.5,"points":[[0.5,0.5]]}]}"#).unwrap();
     assert_eq!(older.over, None);
@@ -118,7 +123,7 @@ fn the_painted_image_round_trips_and_older_masks_read_without_it() {
         Painted { width: 0, ..over.clone() },
         Painted { height: 0, ..over.clone() },
     ] {
-        assert_eq!(Strokes { strokes: vec![], over: Some(bad) }.check(), Err(ImageError::Parameter("mask.over")));
+        assert_eq!(Strokes { strokes: vec![], over: Some(bad), margins: None }.check(), Err(ImageError::Parameter("mask.over")));
     }
     assert!(Strokes::parse(r#"{"strokes":[],"over":{"hash":"x","width":1,"height":1,"extra":1}}"#).is_err());
 }
@@ -136,7 +141,7 @@ fn only_a_different_aspect_ratio_is_a_reshape() {
 
 #[test]
 fn a_controlled_mask_admits_work_and_stops_between_rows() {
-    let strokes = Strokes { strokes: vec![stroke(1.0, 1.0, false, &[[0.0, 0.0], [1.0, 1.0]])], over: None };
+    let strokes = Strokes { strokes: vec![stroke(1.0, 1.0, false, &[[0.0, 0.0], [1.0, 1.0]])], over: None, margins: None };
     let total = std::cell::Cell::new(0u64);
     let checks = std::cell::Cell::new(0usize);
     let result = render_controlled(&strokes, MaskOptions::default(), &image(256, 256, 255), ImageLimits::default(), &|units| {

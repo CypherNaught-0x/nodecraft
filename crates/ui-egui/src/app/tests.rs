@@ -10,11 +10,59 @@ pub(super) fn harness() -> Harness<'static, NodeCraftApp> {
         .with_size(Vec2::new(1000.0, 700.0))
         .build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), NodeCraftApp::headless().unwrap())
 }
-fn node(app: &NodeCraftApp) -> &nodecraft_graph::Node {
+/// Scrolls the `nth` control named `label` into view, as a person would, and clicks it.
+pub(super) fn click_nth_shown(h: &mut Harness<'static, NodeCraftApp>, label: &str, nth: usize) {
+    h.query_all_by_label(label).nth(nth).unwrap().scroll_to_me();
+    h.run_steps(24);
+    h.query_all_by_label(label).nth(nth).unwrap().click();
+    h.run();
+}
+/// Scrolls the control into view, as a person would, and clicks it.
+pub(super) fn click_shown(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).scroll_to_me();
+    h.run_steps(24);
+    h.get_by_role_and_label(role, label).click();
+    h.run();
+}
+pub(super) fn node(app: &NodeCraftApp) -> &nodecraft_graph::Node {
     app.session.document().canvases().get(&app.canvas).unwrap().nodes().values().next().unwrap()
 }
-fn screen(app: &NodeCraftApp) -> Rect {
-    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, node(app), app.theme.tokens()))
+pub(super) fn screen(app: &NodeCraftApp) -> Rect {
+    app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, node(app), app.theme.tokens()))
+}
+/// Where a card is on screen: as painted, or else where it would be.
+pub(super) fn card_on_screen(app: &NodeCraftApp, id: NodeId) -> Rect {
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
+    let rect = app.painted.get(&id).copied().unwrap_or_else(|| payload_rect(&app.session, app.canvas, node, app.theme.tokens()));
+    app.view.rect_to_screen(app.viewport.min, rect)
+}
+/// Where to take hold of a card shown at `card` on screen: the margin at its foot, clear of its title,
+/// its ports and everything it holds.
+pub(super) fn grip(card: Rect, zoom: f32) -> Pos2 {
+    Pos2::new(card.left() + 24.0 * zoom, card.bottom() - 4.0 * zoom)
+}
+/// The same for the card `id`.
+pub(super) fn card_grip(app: &NodeCraftApp, id: NodeId) -> Pos2 {
+    grip(card_on_screen(app, id), app.view.zoom)
+}
+/// On the title of a card shown at `card` on screen at 100 %.
+pub(super) fn title_in(card: Rect) -> Pos2 {
+    card.left_top() + Vec2::new(50.0, 18.0)
+}
+/// In the words of a Text card shown at `card` on screen at 100 %.
+pub(super) fn words_in(card: Rect) -> Pos2 {
+    Pos2::new(card.left() + 50.0, card.bottom() - 40.0)
+}
+/// Where a port of a card is on screen, by its name.
+pub(super) fn port_at(app: &NodeCraftApp, id: NodeId, side: noodle::Side, port: &str) -> Pos2 {
+    let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&id).unwrap();
+    let ports = match side {
+        noodle::Side::Input => app.input_ports.get(node),
+        noodle::Side::Output => &node.outputs,
+    };
+    let index = ports.iter().position(|p| p.name == port).unwrap();
+    let rect = port_geometry(&app.painted, node, app.theme.tokens());
+    app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, index, ports.len()))
 }
 fn click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     h.hover_at(pos);
@@ -35,6 +83,13 @@ fn double_click(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     }
 }
 
+/// Opens the map, which is closed until asked for, and says where it is.
+pub(super) fn opened_map(h: &mut Harness<'static, NodeCraftApp>) -> Rect {
+    h.state_mut().navigation.visible = true;
+    h.step();
+    crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map
+}
+
 #[test]
 fn first_frame_centres_graph_at_100_percent() {
     let h = harness();
@@ -47,15 +102,15 @@ fn background_pan_and_right_drag_preserve_document() {
     let mut h = harness();
     let before = h.state().session.document().clone();
     let pan = h.state().view.pan;
-    h.drag_at(Pos2::new(50.0, 180.0));
+    h.drag_at(Pos2::new(120.0, 180.0));
     h.run();
-    h.hover_at(Pos2::new(150.0, 220.0));
+    h.hover_at(Pos2::new(220.0, 220.0));
     h.run();
-    h.drop_at(Pos2::new(150.0, 220.0));
+    h.drop_at(Pos2::new(220.0, 220.0));
     h.run();
     assert!((h.state().view.pan - pan - Vec2::new(100.0, 40.0)).length() < 1.0);
     let pan = h.state().view.pan;
-    let p = screen(h.state()).left_center() + Vec2::new(5.0, 0.0);
+    let p = grip(screen(h.state()), 1.0);
     h.hover_at(p);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
     h.run();
@@ -80,7 +135,7 @@ fn zoomed_card_drag_is_one_world_space_undo_step() {
         h.run();
         let before = h.state().session.document().clone();
         let pos = node(h.state()).pos;
-        let p = screen(h.state()).left_center() + Vec2::new(5.0 * zoom, 0.0);
+        let p = grip(screen(h.state()), zoom);
         h.drag_at(p);
         h.run();
         h.hover_at(p + Vec2::new(20.0, -10.0));
@@ -108,7 +163,7 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
     let mut h = harness();
     let before = node(h.state()).clone();
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Moonlit mountains".into()));
     h.run();
@@ -117,8 +172,8 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
     h.run();
     assert_eq!(h.state().view.pan, pan);
-    // The Comments toolbar now occupies the top-left; this must remain bare canvas.
-    let blank = h.state().viewport.min + Vec2::new(30.0, 120.0);
+    // The tools stand at the left edge; this must remain bare canvas.
+    let blank = h.state().viewport.min + Vec2::new(110.0, 120.0);
     click(&mut h, blank);
     assert_eq!(node(h.state()).params.get("text"), Some(&Value::Text("Moonlit mountains".into())));
     assert_eq!(node(h.state()).pos, before.pos);
@@ -131,7 +186,7 @@ fn text_edit_commits_without_moving_card_and_can_be_undone() {
 fn title_edit_and_escape_use_view_drafts() {
     let mut h = harness();
     let before = node(h.state()).clone();
-    let p = screen(h.state()).left_top() + Vec2::new(50.0, -12.0);
+    let p = title_in(screen(h.state()));
     // Two clicks with a short interval produce the native double-click path.
     double_click(&mut h, p);
     h.run();
@@ -157,11 +212,11 @@ fn low_zoom_hides_body_controls_and_offscreen_nodes_are_culled() {
     h.state_mut().view.zoom = 0.2;
     h.run();
     assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_none());
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
     h.state_mut().view.pan = Vec2::splat(100_000.0);
     h.run();
     assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_none());
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_none());
 }
 
 use egui::accesskit::Role;
@@ -181,10 +236,10 @@ impl NodeKind for TestKind {
         Err(Error::new(ErrorKind::Unsupported, "test-only kind"))
     }
 }
-fn spec(name: &str, control: ParamControl, default: Value) -> ParamSpec {
+pub(super) fn spec(name: &str, control: ParamControl, default: Value) -> ParamSpec {
     ParamSpec { name: name.into(), label: name.into(), description: None, control, required: false, default: Some(default), visible_if: None }
 }
-fn schema_harness(params: Vec<ParamSpec>) -> Harness<'static, NodeCraftApp> {
+pub(super) fn schema_harness(params: Vec<ParamSpec>) -> Harness<'static, NodeCraftApp> {
     let descriptor = NodeDescriptor {
         id: "test.controls".into(),
         label: "Controls".into(),
@@ -230,8 +285,8 @@ fn typed_controls_preserve_full_width_values_and_invalid_drafts() {
     assert_eq!(node(h.state()).params.get("count"), Some(&Value::Integer(Integer(i64::MIN))));
     assert_eq!(node(h.state()).params.get("seed"), Some(&Value::Unsigned(Unsigned(u64::MAX))));
     enter_text(&mut h, "count", "invalid");
-    // The Comments toolbar now occupies the top-left; this must remain bare canvas.
-    let blank = h.state().viewport.min + Vec2::new(30.0, 120.0);
+    // The tools stand at the left edge; this must remain bare canvas.
+    let blank = h.state().viewport.min + Vec2::new(110.0, 120.0);
     click(&mut h, blank);
     h.get_by_role_and_label(Role::CheckBox, "enabled").click();
     h.run();
@@ -314,7 +369,7 @@ fn focused_zoom_button_does_not_block_document_shortcuts() {
     let mut h = harness();
     let before = node(h.state()).clone();
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.event(egui::Event::Text("Mountain".into()));
     h.run();
@@ -353,7 +408,7 @@ fn low_zoom_15_percent_keeps_named_labels_but_no_body_controls() {
     let mut h = harness();
     h.state_mut().view.zoom = 0.15;
     h.run();
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
     assert!(h.query_by_role_and_label(Role::TextInput, "Text").is_none());
 }
 
@@ -392,9 +447,12 @@ fn invalid_unfocused_draft_survives_unrelated_undo_and_redo() {
     let mut h = schema_harness(vec![
         spec("count", ParamControl::Unsigned { min: None, max: Some(Unsigned(u64::MAX)), step: Unsigned(8) }, Value::Unsigned(Unsigned(0))),
         spec("enabled", ParamControl::Toggle, Value::Bool(false)),
+        // Room for the rows beside what is wrong with one of them.
+        spec("other", ParamControl::Toggle, Value::Bool(false)),
     ]);
     enter_text(&mut h, "count", "9");
-    click(&mut h, Pos2::new(50.0, 50.0));
+    // Empty canvas below the top bar (#1123 put File at the row's left end).
+    click(&mut h, Pos2::new(50.0, 300.0));
     h.get_by_role_and_label(Role::CheckBox, "enabled").click();
     h.run();
     h.state_mut().session.dispatch("edit.undo", &serde_json::Value::Null).unwrap();
@@ -475,7 +533,7 @@ fn four_large_prompts_use_lazy_drafts_and_keep_unseen_tail_on_cancel_and_commit(
     }
     assert_eq!(h.state().editors.values().map(EditorState::draft_count).sum::<usize>(), 0);
     let before = node(h.state()).params.get("text").unwrap().clone();
-    let p = screen(h.state()).min + Vec2::new(50.0, 55.0);
+    let p = words_in(screen(h.state()));
     click(&mut h, p);
     h.key_press(egui::Key::End);
     h.event(egui::Event::Text("cancelled".into()));
@@ -505,11 +563,13 @@ fn typing_slider_value_commits_once_after_enter() {
         Value::Number(Number::new(0.5).unwrap()),
     )]);
     let before = h.state().session.document().clone();
-    // Exact entry uses its own full-width row below the full-width slider track.
-    let rect = h.get_by_role_and_label(Role::TextInput, "strength").rect();
-    click(&mut h, Pos2::new(rect.center().x as f32, rect.center().y as f32));
+    // A double-click on the slider's row turns its number into a field, all of it marked.
+    let rect = h.get_by_role_and_label(Role::Slider, "strength").rect();
+    click(&mut h, rect.center());
+    click(&mut h, rect.center());
     h.run();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    let entry = h.get_by_role_and_label(Role::TextInput, "strength").rect();
+    assert!(rect.contains_rect(entry), "in the same row: {entry:?} {rect:?}");
     for character in ["0", ".", "7", "5"] {
         h.event(egui::Event::Text(character.into()));
         h.run();
@@ -533,8 +593,8 @@ fn nondefault_canvas_settings_apply_to_graph_backed_shell() {
     h.state_mut().theme = ThemeKind::Light;
     h.state_mut().canvas_prefs = settings.canvas.clone();
     assert_eq!(h.state().theme, ThemeKind::Light);
-    // Scroll over bare canvas, below the Comments toolbar.
-    h.hover_at(h.state().viewport.min + Vec2::new(30.0, 120.0));
+    // Scroll over bare canvas, beside the tools.
+    h.hover_at(h.state().viewport.min + Vec2::new(110.0, 120.0));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, 60.0),
@@ -574,7 +634,7 @@ fn exact_one_mib_prompt_is_not_truncated_by_preview_focus_or_cancel() {
     Change::SetNode { canvas, node: item }.apply(&mut document).unwrap();
     h.state_mut().session = Session::new(document).unwrap();
     h.run();
-    let p = screen(h.state()).min + Vec2::new(50.0, 55.0);
+    let p = words_in(screen(h.state()));
     click(&mut h, p);
     h.key_press(egui::Key::Escape);
     h.run();
@@ -588,7 +648,7 @@ fn separate_drag_gestures_remain_separate_undo_steps() {
     let mut h = harness();
     let before = node(h.state()).pos;
     for _ in 0..2 {
-        let p = screen(h.state()).left_center() + Vec2::new(5.0, 0.0);
+        let p = grip(screen(h.state()), 1.0);
         h.drag_at(p);
         h.run();
         h.hover_at(p + Vec2::new(30.0, 0.0));
@@ -624,7 +684,7 @@ fn settings_and_recovery_close_before_a_capture_drain_can_block() {
     assert_eq!(app.canvas_prefs.zoom_speed(), 2.5);
     assert_eq!(app.canvas_prefs.scroll, nodecraft_engine::settings::ScrollAction::Zoom);
     let journal = path.join("recovery.journal");
-    let (session, canvas, _, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: journal.clone(), open: None }).unwrap();
+    let (session, canvas, _, _) = NodeCraftApp::storage_session(storage::StorageSetup { recovery: journal.clone(), locks: None, open: None }).unwrap();
     app.session = session;
     app.canvas = canvas;
     app.store.as_mut().unwrap().update(|settings| settings.canvas.zoom_speed = 3.5);
@@ -734,14 +794,17 @@ fn owned_dynamic_schema_cache_obeys_aggregate_lru_budget() {
 }
 
 #[test]
-fn title_at_four_times_zoom_remains_when_body_is_below_viewport() {
+fn title_at_four_times_zoom_remains_when_the_rest_is_below_viewport() {
     let mut h = harness();
     let position = node(h.state()).pos;
     h.state_mut().view.zoom = 4.0;
-    h.state_mut().view.pan = Vec2::new(300.0 - position.x * 4.0, 740.0 - position.y * 4.0);
+    let top = h.state().viewport.height() - 100.0;
+    let lift = h.state().theme.tokens().card_lift;
+    h.state_mut().view.pan = Vec2::new(300.0 - position.x * 4.0, top - (position.y - lift) * 4.0);
     h.run();
-    assert!(screen(h.state()).min.y > h.state().viewport.max.y);
-    assert!(h.query_by_role_and_label(Role::Button, "Rename A QUIET FOREST AT DAWN, SOFT LIGHT THROUGH THE TREES.").is_some());
+    let under = screen(h.state()).min.y + h.state().theme.tokens().card_head_height * 4.0;
+    assert!(under > h.state().viewport.max.y);
+    assert!(h.query_by_role_and_label(Role::Button, "Rename A quiet forest at dawn, soft light through the trees.").is_some());
 }
 
 /// Text A → relay B → relay C, and a lone Text D, at 30% zoom so cards have no body controls.
@@ -810,7 +873,7 @@ fn ids(ns: &[u8]) -> BTreeSet<NodeId> {
 fn card_point(h: &Harness<'static, NodeCraftApp>, n: u8) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&chain_id(n)).unwrap();
-    let rect = app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, node, app.theme.tokens()));
+    let rect = app.view.rect_to_screen(app.viewport.min, payload_rect(&app.session, app.canvas, node, app.theme.tokens()));
     Pos2::new(rect.center().x, rect.top() + 6.0_f32.min(rect.height() * 0.25))
 }
 fn press(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) {
@@ -908,7 +971,7 @@ fn context_menu_selects_chains_and_kinds() {
     h.run();
     assert_eq!(h.state().selection.nodes(), &ids(&[2, 3]));
     press_card(&mut h, 4, egui::PointerButton::Secondary, egui::Modifiers::NONE);
-    h.get_by_label("Select all Text nodes").click();
+    h.get_by_label("Select all Text cards").click();
     h.run();
     assert_eq!(h.state().selection.nodes(), &ids(&[1, 4]));
 }
@@ -980,18 +1043,18 @@ fn selection_shortcuts_yield_to_text_fields() {
     let mut h = harness();
     let id = node(h.state()).id;
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::splat(4.0));
+    click(&mut h, grip(rect, 1.0));
     assert_eq!(h.state().selection.nodes(), &[id].into_iter().collect());
     // Start empty so a leaked ⌘A would visibly select the node.
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(h.state().selection.is_empty());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run();
     assert!(h.state().selection.is_empty());
-    click(&mut h, rect.min + Vec2::splat(4.0));
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, grip(rect, 1.0));
+    click(&mut h, words_in(rect));
     h.key_press(egui::Key::Escape);
     h.run();
     // ⌘A went to the text field, and Escape only left it (egui drops focus before the frame).
@@ -1054,7 +1117,7 @@ fn box_select_uses_painted_geometry_not_the_evictable_schema_cache() {
     h.state_mut().schemas.clear();
     let (origin, view) = (h.state().viewport.min, h.state().view);
     let lower = Rect::from_min_max(Pos2::new(painted.min.x - 20.0, static_rect.max.y + 4.0), Pos2::new(painted.max.x + 20.0, painted.max.y - 4.0));
-    let geometry = card_geometry(&h.state().painted, h.state().session.kinds(), node(h.state()), h.state().theme.tokens());
+    let geometry = port_geometry(&h.state().painted, node(h.state()), h.state().theme.tokens());
     assert_eq!(geometry, painted);
     box_drag(&mut h, view.to_screen(origin, lower.min), view.to_screen(origin, lower.max), egui::Modifiers::SHIFT);
     assert_eq!(h.state().selection.nodes(), &[id].into_iter().collect());
@@ -1064,7 +1127,7 @@ fn box_select_uses_painted_geometry_not_the_evictable_schema_cache() {
 pub(super) fn port_point(h: &Harness<'static, NodeCraftApp>, n: u8, side: noodle::Side) -> Pos2 {
     let app = h.state();
     let node = app.session.document().canvases().get(&app.canvas).unwrap().nodes().get(&chain_id(n)).unwrap();
-    let rect = card_geometry(&app.painted, app.session.kinds(), node, app.theme.tokens());
+    let rect = port_geometry(&app.painted, node, app.theme.tokens());
     app.view.to_screen(app.viewport.min, noodle::anchor(rect, side, 0, 1))
 }
 pub(super) fn wire_drag(h: &mut Harness<'static, NodeCraftApp>, from: Pos2, to: Pos2) {
@@ -1113,7 +1176,7 @@ fn invalid_drops_leave_the_document_alone_and_explain_why() {
     h.run();
     let before = h.state().session.document().clone();
     for (a, b, message) in
-        [(5, 3, "An image output can't connect to a text input."), (3, 2, "That connection would create a loop."), (3, 3, "A node can't connect to itself.")]
+        [(5, 3, "An image output can't connect to a text input."), (3, 2, "That connection would create a loop."), (3, 3, "A card can't connect to itself.")]
     {
         let (from, to) = (port_point(&h, a, noodle::Side::Output), port_point(&h, b, noodle::Side::Input));
         wire_drag(&mut h, from, to);
@@ -1192,6 +1255,33 @@ fn noodles_are_clickable_box_selectable_and_deletable() {
     assert_eq!(h.state().session.document(), &before);
 }
 
+/// #1112: a noodle under the pointer is painted wider and brighter; moving away restores it.
+#[test]
+fn a_hovered_noodle_is_drawn_wider_and_brighter() {
+    let mut h = chain_harness();
+    h.state_mut().view = CanvasView { pan: Vec2::new(-100.0, 100.0), zoom: 1.0 };
+    h.run();
+    let t = *h.state().theme.tokens();
+    // Wider and in the tinted colour, not just wider.
+    let tinted = crate::theme::State::Hovered.tint(t.wire(nodecraft_types::Modality::Text), t.card_stroke_selected);
+    let hovered = |h: &Harness<'static, NodeCraftApp>| {
+        h.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::epaint::Shape::CubicBezier(curve)
+                if (curve.stroke.width - t.wire_width_hover).abs() < 1e-3 && curve.stroke.color == egui::epaint::ColorMode::Solid(tinted))
+        })
+    };
+    let (a, b) = (port_point(&h, 1, noodle::Side::Output), port_point(&h, 2, noodle::Side::Input));
+    h.hover_at(Pos2::new(990.0, 20.0));
+    h.run();
+    assert!(!hovered(&h), "no noodle is hovered at rest");
+    h.hover_at(a + (b - a) * 0.5);
+    h.run();
+    assert!(hovered(&h), "the noodle under the pointer widens");
+    h.hover_at(a + (b - a) * 0.5 + Vec2::new(0.0, 60.0));
+    h.run();
+    assert!(!hovered(&h), "and goes back once the pointer leaves its band");
+}
+
 #[test]
 fn list_inputs_collect_in_order_reject_duplicates_and_accept_reroutes() {
     let mut h = chain_harness();
@@ -1231,8 +1321,8 @@ fn delete_keys_yield_to_text_fields() {
     let mut h = harness();
     let id = node(h.state()).id;
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::splat(4.0));
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, grip(rect, 1.0));
+    click(&mut h, words_in(rect));
     for key in [egui::Key::Backspace, egui::Key::Delete] {
         h.key_press(key);
         h.run();
@@ -1242,7 +1332,7 @@ fn delete_keys_yield_to_text_fields() {
     // Outside the text field the same key deletes the selected node, as one undo step.
     h.key_press(egui::Key::Escape);
     h.run();
-    click(&mut h, rect.min + Vec2::splat(4.0));
+    click(&mut h, grip(rect, 1.0));
     h.key_press(egui::Key::Delete);
     h.run();
     assert!(h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().is_empty());
@@ -1320,26 +1410,36 @@ fn box_select_ignores_the_static_shape_of_an_undrawn_short_card() {
     assert!(h.state().selection.is_empty());
 }
 
+/// Brings what is called `name` into view and clicks it.
+fn reach(h: &mut Harness<'static, NodeCraftApp>, role: Role, name: &str) {
+    h.get_by_role_and_label(role, name).scroll_to_me();
+    h.run();
+    h.get_by_role_and_label(role, name).click();
+    h.run();
+}
+
+/// Chooses OpenAI in the open keys panel and types `key`.
+fn type_openai_key(h: &mut Harness<'static, NodeCraftApp>, key: &str) {
+    for (role, name) in [(Role::ComboBox, "Provider"), (Role::RadioButton, "OpenAI"), (Role::PasswordInput, "Key")] {
+        reach(h, role, name);
+    }
+    h.event(egui::Event::Text(key.into()));
+    h.run();
+}
+
 #[test]
 fn the_keys_button_opens_the_keys_panel() {
     let mut h = harness();
     assert!(!h.state().keys.open);
     crate::app::topbar_tests::reveal(&mut h, "API keys");
     assert!(h.query_by_label("API keys").is_some());
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     assert!(h.state().keys.open);
     assert!(h.query_by_label("No keys yet.").is_some(), "headless: no accounts in settings");
     // No keychain service in the headless app: checking or saving says so instead of failing silently.
-    h.get_by_label("openai").click();
-    h.run();
-    h.get_by_role_and_label(Role::PasswordInput, "Key").click();
-    h.run();
-    h.event(egui::Event::Text("sk-proj-abcdefghij1234".into()));
-    h.run();
-    h.get_by_label("Save").click();
-    h.run();
+    type_openai_key(&mut h, "sk-proj-abcdefghij1234");
+    reach(&mut h, Role::Button, "Save");
     assert!(h.state().keys.notice.as_deref().is_some_and(|n| n.contains("unavailable")), "{:?}", h.state().keys.notice);
 }
 
@@ -1351,7 +1451,7 @@ fn noodles_follow_a_card_while_it_is_dragged_and_commit_on_release() {
     let start = |h: &Harness<'static, NodeCraftApp>| {
         let app = h.state();
         let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-        let curves = curves(canvas, &app.painted, app.session.kinds(), app.theme.tokens(), &app.input_ports);
+        let curves = curves(canvas, &app.painted, &BTreeMap::new(), app.theme.tokens(), &app.input_ports);
         let edge = canvas.edges().values().find(|e| e.from.node == chain_id(2)).unwrap().id;
         curves.iter().find(|(id, ..)| *id == edge).map(|(_, curve, _)| curve[0]).unwrap()
     };
@@ -1401,10 +1501,10 @@ fn navigation_overlay_preserves_choice_popup_pointer_commit_and_undo() {
         ParamControl::Choice { options: vec![Choice { value: "low".into(), label: "Low".into() }, Choice { value: "high".into(), label: "High".into() }] },
         Value::Text("low".into()),
     )]);
+    let map = opened_map(&mut h);
     h.get_by_role_and_label(Role::ComboBox, "quality").click();
     h.run();
     assert!(egui::Popup::is_any_open(&h.ctx));
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
     let option = h.get_by_label("High").rect().center();
     h.state_mut().view.pan += map.center() - option;
     h.run();
@@ -1442,15 +1542,9 @@ fn secret_editor_owns_shifted_navigation_events_and_key_service_survives_navigat
     let ctx = h.ctx.clone();
     h.state_mut().dispatch_navigation(&ctx, "canvas.fit_all", &json!({})).unwrap();
     h.run();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
-    h.get_by_label("openai").click();
-    h.run();
-    h.get_by_role_and_label(Role::PasswordInput, "Key").click();
-    h.run();
-    h.event(egui::Event::Text("sk-proj-integration-fixture1234".into()));
-    h.run();
+    type_openai_key(&mut h, "sk-proj-integration-fixture1234");
     let view = h.state().view;
     let visible = h.state().navigation.visible;
     let document = h.state().session.document().clone();
@@ -1472,8 +1566,7 @@ fn secret_editor_owns_shifted_navigation_events_and_key_service_survives_navigat
         assert!(!h.state().session.can_undo() && !h.state().session.can_redo());
         assert!(h.state_mut().navigation_enabled(&ctx, "canvas.fit_all", &json!({})).is_err());
     }
-    h.get_by_label("Save").click();
-    h.run();
+    reach(&mut h, Role::Button, "Save");
     let stored = store.get(&Account::new("openai").unwrap()).unwrap().unwrap();
     assert!(stored.expose() == "sk-proj-integration-fixture1234!@M", "secret editor retained its text while navigation stayed inactive");
     assert_eq!(h.state().session.document(), &document);
@@ -1488,7 +1581,7 @@ fn active_wire_gesture_crosses_minimap_without_navigation_and_commits_once() {
     let view = h.state().view;
     let from = port_point(&h, 1, noodle::Side::Output);
     let target = port_point(&h, 3, noodle::Side::Input);
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map.center();
+    let map = opened_map(&mut h).center();
     h.hover_at(from);
     h.run();
     h.drag_at(from);
@@ -1549,7 +1642,7 @@ fn active_wire_gesture_crosses_minimap_without_navigation_and_commits_once() {
 #[test]
 fn minimap_owns_drag_started_over_a_covered_output_port() {
     let mut h = chain_harness();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map.center();
+    let map = opened_map(&mut h).center();
     let port = port_point(&h, 4, noodle::Side::Output);
     let delta = (map - port) / h.state().view.zoom;
     let canvas = h.state().canvas;
@@ -1580,6 +1673,31 @@ fn minimap_owns_drag_started_over_a_covered_output_port() {
     assert_eq!(h.state().selection, selection);
 }
 
+/// Shows a frame and waits until the pictures in it are decoded. One that arrives later asks for a frame
+/// of its own: one too many for `Harness::run`, or enough time between press and release for a click
+/// not to count as one.
+pub(super) fn pictures(h: &mut Harness<'static, NodeCraftApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    h.step();
+    while h.state().previews.test_pending_and_failed().0 > 0 || !h.state().viewing.loupe.settled() {
+        assert!(std::time::Instant::now() < deadline, "a picture is still being decoded");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+}
+
+/// Shows a frame and waits until every card that works by itself has. One that is done later changes the
+/// project, and may change its height, in the middle of what a test does.
+pub(super) fn cards_done(h: &mut Harness<'static, NodeCraftApp>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    h.step();
+    while !h.state().live.done(h.state().canvas, h.state().session.revision()) {
+        assert!(std::time::Instant::now() < deadline, "a card is still at work");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        h.step();
+    }
+}
+
 /// Let half a second pass, so the next clicks start a new click sequence (egui counts clicks
 /// within 0.3 s as one double- or triple-click).
 fn idle(h: &mut Harness<'static, NodeCraftApp>) {
@@ -1608,7 +1726,7 @@ fn quick_add_keys_create_kinds_under_the_pointer_as_one_step() {
     // Centred on the pointer, and selected.
     let world = h.state().view.to_world(h.state().viewport.min, at);
     let t = h.state().theme.tokens();
-    let actual = payload_rect(&h.state().session, image, t);
+    let actual = payload_rect(&h.state().session, h.state().canvas, image, t);
     assert!((actual.center() - world).length() < 0.5);
     assert_eq!(h.state().selection.nodes(), &[image.id].into_iter().collect());
     // With a modifier held the key is not a quick-add.
@@ -1620,7 +1738,7 @@ fn quick_add_keys_create_kinds_under_the_pointer_as_one_step() {
     assert_eq!(h.state().session.document(), &before);
     // Typing in a text field never quick-adds.
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.key_press(egui::Key::V);
     h.event(egui::Event::Text("v".into()));
     h.run();
@@ -1702,7 +1820,8 @@ fn palette_keys_and_wheel_never_reach_the_canvas() {
     h.run();
     // (Double-clicking empty canvas clears the selection, so select while the palette is open.)
     h.state_mut().selection.only(id);
-    let corner = h.state().palette.as_ref().map(|p| p.screen).unwrap();
+    // The popup may open upward from where it was double-clicked (#1121): use its real corner.
+    let corner = egui::AreaState::load(&h.ctx, egui::Id::new("quick_add_palette")).unwrap().rect().min;
     // A click on the popup's padding takes focus off the query, but the palette stays open...
     click(&mut h, corner + Vec2::splat(3.0));
     assert!(h.state().palette.is_some());
@@ -1749,7 +1868,7 @@ fn double_clicks_on_noodles_or_cards_do_not_open_the_palette_and_rows_are_clicka
     assert!(h.state().palette.is_some());
     h.event(egui::Event::Text("vid".into()));
     h.run();
-    h.get_by_label_contains("Video    V").click();
+    h.get_by_label_contains("Video (V)").click();
     h.run();
     assert_eq!(nodes_of(&h, "source.video").len(), 1);
     assert!(h.state().palette.is_none());
@@ -1860,7 +1979,7 @@ fn plain_text_pastes_as_a_text_node_but_not_into_a_focused_field() {
     h.run();
     // With a text field focused, the paste goes into the field, not onto the canvas.
     let rect = screen(h.state());
-    click(&mut h, rect.min + Vec2::new(50.0, 55.0));
+    click(&mut h, words_in(rect));
     h.event(egui::Event::Paste("into the field".into()));
     h.run();
     assert_eq!(nodes_of(&h, "source.text").len(), 1);
@@ -1894,14 +2013,14 @@ fn paste_lands_centred_duplicate_offsets_and_unreadable_copies_explain() {
     let pasted = h.state().selection.nodes().iter().next().copied().unwrap();
     let node = h.state().session.document().canvases().get(&h.state().canvas).unwrap().nodes().get(&pasted).unwrap().clone();
     let world = h.state().view.to_world(h.state().viewport.min, at);
-    let actual = payload_rect(&h.state().session, &node, &t);
+    let actual = payload_rect(&h.state().session, h.state().canvas, &node, &t);
     assert!((actual.center() - world).length() < 0.5);
     // A NodeCraft copy this version can't read gives a notice, not a Text node full of JSON.
     let before = h.state().session.document().clone();
     h.event(egui::Event::Paste(text.replace("\"version\":1", "\"version\":9")));
     h.run();
     assert_eq!(h.state().session.document(), &before);
-    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("Can't paste these nodes")));
+    assert!(h.state().notice.as_deref().is_some_and(|n| n.starts_with("Can't paste these cards")));
 }
 
 #[test]
@@ -1973,8 +2092,7 @@ fn oversized_and_missing_media_pastes_are_refused() {
 #[test]
 fn a_paste_while_the_keys_panel_is_open_never_reaches_the_document() {
     let mut h = harness();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     assert!(h.state().keys.open);
     let before = h.state().session.document().clone();
@@ -2065,7 +2183,8 @@ fn first_frame_hover_captured(was_tall: bool, capture: Option<&std::path::Path>)
         modifiers: egui::Modifiers::NONE,
     });
     h.step(); // Deliberately the first frame: running to quiescence hides stale hover ownership.
-    assert_eq!(h.state().view.pan != pan, was_tall, "shrunk card permits canvas pan; grown card owns scroll");
+    // Neither body has anything to scroll, so the canvas pans over the grown card too (#413).
+    assert_ne!(h.state().view.pan, pan, "a card with nothing to scroll never swallows the wheel");
     if let Some(root) = capture {
         h.render().unwrap().save(root.join(if was_tall { "after-shrink.png" } else { "after-growth.png" })).unwrap();
     }
@@ -2085,7 +2204,7 @@ fn first_frame_hover_after_shrink() {
 }
 
 #[test]
-fn unavailable_instance_placeholder_owns_wheel_hover_but_not_surrounding_canvas() {
+fn unavailable_instance_placeholder_lets_the_wheel_pan_over_and_around_it() {
     for inside in [true, false] {
         let mut h = changing_height_harness(true);
         h.run();
@@ -2113,7 +2232,7 @@ fn unavailable_instance_placeholder_owns_wheel_hover_but_not_surrounding_canvas(
             modifiers: egui::Modifiers::NONE,
         });
         h.step();
-        assert_eq!(h.state().view.pan == pan, inside, "painted placeholder owns wheel; surrounding canvas permits pan");
+        assert_ne!(h.state().view.pan, pan, "a placeholder has nothing to scroll, so the canvas pans over it and around it (#413)");
         assert_eq!(h.state().session.document(), &before);
         assert_eq!(h.state().session.revision(), revision);
     }
@@ -2129,6 +2248,7 @@ fn last_shared_descriptor_removal_and_replacement_release_accounting() {
     let bytes = first.descriptor_bytes;
     let identity = first.borrowed_identity.unwrap();
     let entry = |descriptor: Arc<NodeDescriptor>, identity, descriptor_bytes| CachedSchema {
+        mode: None,
         descriptor,
         visible: BTreeSet::new(),
         enabled: None,
@@ -2259,7 +2379,7 @@ fn minimap_drag_owns_quick_add_keys_until_pointer_release() {
     let events = h.state().session.events_since(0).unwrap();
     let selection = h.state().selection.clone();
     let count = document.canvases().get(&canvas).unwrap().nodes().len();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     let from = map.center() + Vec2::new(20.0, 0.0);
     h.hover_at(from);
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
@@ -2325,7 +2445,7 @@ fn crossing_noodles_and_culled_wiring_origin_keep_fallback_geometry() {
     assert!(h.state().wiring.is_some());
     let app = h.state();
     let canvas = app.session.document().canvases().get(&app.canvas).unwrap();
-    let lines = curves(canvas, &app.painted, app.session.kinds(), app.theme.tokens(), &app.input_ports);
+    let lines = curves(canvas, &app.painted, &BTreeMap::new(), app.theme.tokens(), &app.input_ports);
     let first = lines.iter().find(|(id, ..)| *id == EdgeId::from_bytes([10; 16])).unwrap();
     assert!(first.1.first().unwrap().x < 360.0 && first.1.last().unwrap().x > 360.0, "crossing edge still spans viewport boundary");
     let target = port_point(&h, 3, noodle::Side::Input);
@@ -2454,6 +2574,7 @@ fn clipboard273_matching_uuid_does_not_prove_asset_availability() {
 #[test]
 fn clipboard273_hovered_minimap_uses_unobscured_paste_target() {
     let mut h = harness();
+    opened_map(&mut h);
     let app = h.state();
     let overlay = crate::navigation::layout(app.viewport, true, app.theme.tokens()).overlay;
     h.hover_at(overlay.center());
@@ -2496,7 +2617,7 @@ fn held_minimap_blocks_clipboard_outside_map_then_release_restores_actions() {
         h.state_mut().selection.only(id);
         let doc = h.state().session.document().clone();
         let selected = h.state().selection.clone();
-        let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+        let map = opened_map(&mut h);
         minimap_raw_frame(
             &mut h,
             vec![
@@ -2540,7 +2661,7 @@ fn same_frame_minimap_press_owns_clipboard_and_quick_add_in_both_event_orders() 
             h.state_mut().selection.only(id);
             let doc = h.state().session.document().clone();
             let selected = h.state().selection.clone();
-            let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+            let map = opened_map(&mut h);
             let press = egui::Event::PointerButton { pos: map.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
             let mut events = vec![press, minimap_clipboard_action(kind)];
             if reverse {
@@ -2583,7 +2704,7 @@ fn independent_review291_press_inside_then_move_outside_keeps_clipboard_owned() 
     let id = node(h.state()).id;
     h.state_mut().selection.only(id);
     let before = h.state().session.document().clone();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     let outside = Pos2::new(80.0, 120.0);
     minimap_raw_frame(
         &mut h,
@@ -2615,7 +2736,7 @@ fn minimap_press_origin_owns_cross_boundary_frame_in_both_action_orders() {
                 h.state_mut().selection.only(id);
                 let doc = h.state().session.document().clone();
                 let selected = h.state().selection.clone();
-                let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+                let map = opened_map(&mut h);
                 let outside = Pos2::new(80.0, 120.0);
                 let (from, to) = if inside { (map.center(), outside) } else { (outside, map.center()) };
                 let mut events = vec![
@@ -2670,7 +2791,7 @@ fn minimap_press_admission_is_stable_across_later_visibility_shortcut() {
 fn minimap_first_primary_press_wins_multiple_presses_in_one_frame() {
     for first_inside in [false, true] {
         let mut h = harness();
-        let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+        let map = opened_map(&mut h);
         let outside = Pos2::new(80.0, 120.0);
         let (first, second) = if first_inside { (map.center(), outside) } else { (outside, map.center()) };
         minimap_raw_frame(
@@ -2694,7 +2815,7 @@ fn minimap_admission_after_delete_blocks_paste_but_preserves_delete_history() {
     let id = node(h.state()).id;
     h.state_mut().selection.only(id);
     let doc = h.state().session.document().clone();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     minimap_raw_frame(
         &mut h,
         vec![
@@ -2895,7 +3016,12 @@ fn emitted_tag_marker_and_outline_use_world_clip_then_respect_tighter_screen_par
         let t = app.theme.tokens();
         let world = app.painted[&id];
         assert!(world.min.x < 0.0 && world.min.y < 0.0);
-        let marker = Rect::from_min_size(world.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())));
+        let marker = if zoom < card::BODY_MIN_ZOOM {
+            Rect::from_min_size(world.min + Vec2::splat(t.navigation_gap), Vec2::new(t.tag_marker_width, t.tag_row_height.min(world.height())))
+        } else {
+            // In the title row, between the card's edge and its tile.
+            Rect::from_center_size(world.min + Vec2::new(4.0, t.card_head_height / 2.0), Vec2::new(t.tag_marker_width, 14.0))
+        };
         let expected = app.view.rect_to_screen(app.viewport.min, marker);
         let outline = app.view.rect_to_screen(app.viewport.min, world.expand(t.tag_marker_width));
         let parent = app.viewport.shrink(40.0);
@@ -2949,7 +3075,7 @@ fn minimap_does_not_take_held_or_cancelled_discussion_pin_clipboard_and_quick_ad
             let events = h.state().session.events_since(0).unwrap();
             let selection = h.state().selection.clone();
             let history = (h.state().session.can_undo(), h.state().session.can_redo());
-            let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+            let map = opened_map(&mut h);
             minimap_raw_frame(&mut h, vec![egui::Event::PointerMoved(map.center()), minimap_clipboard_action(kind)]);
             assert!(!h.state().navigation.pointer_owned && h.state().navigation.drag.is_none());
             let ctx = h.ctx.clone();
@@ -2991,10 +3117,10 @@ fn minimap_does_not_take_held_or_cancelled_discussion_pin_clipboard_and_quick_ad
 #[test]
 fn minimap_refused_marquee_press_stays_refused_after_escape_until_release() {
     let mut h = harness();
+    let map = opened_map(&mut h);
     let selected = h.state().selection.clone();
     h.state_mut().marquee = Some(Marquee { start: Pos2::ZERO, base: selected.clone(), cancelled: false });
     let document = h.state().session.document().clone();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
     minimap_raw_frame(
         &mut h,
         vec![
@@ -3039,7 +3165,7 @@ fn minimap291_visual_current() {
     h.state_mut().selection.only(selected);
     let original = h.state().session.document().clone();
     let camera = h.state().view;
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     h.input_mut().events.extend([
         egui::Event::PointerMoved(map.center()),
         egui::Event::PointerButton { pos: map.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
@@ -3072,7 +3198,7 @@ fn minimap291_visual_current() {
     println!("Rendered actual held-map Paste outcome: blocked={blocked}, nodes={expected}, revision={}", h.state().session.revision());
 }
 
-fn bulk71_app() -> NodeCraftApp {
+pub(super) fn bulk71_app() -> NodeCraftApp {
     let mut app = NodeCraftApp::headless().unwrap();
     let canvas = app.canvas;
     let mut document = app.session.document().clone();
@@ -3091,7 +3217,7 @@ fn bulk71_app() -> NodeCraftApp {
     app
 }
 fn bulk71_harness() -> Harness<'static, NodeCraftApp> {
-    Harness::builder().with_step_dt(1.0 / 60.0).with_size(Vec2::new(1200.0, 800.0)).build_ui_state(
+    Harness::builder().with_step_dt(1.0 / 60.0).with_max_steps(12).with_size(Vec2::new(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut NodeCraftApp| {
             ui.heading("NodeCraft — shared parameters");
             app.show(ui);
@@ -3152,6 +3278,38 @@ fn bulk71_selection_change_never_commits_previous_draft() {
     h.run();
     assert_eq!(h.state().session.document(), &before);
     assert_eq!(h.state().session.revision(), 0);
+}
+
+/// What the cards have in common reads as it does on each of them: the model by its name, and what is typed
+/// for all of them can be given up.
+#[test]
+fn shared_parameters_name_the_model_and_let_go_of_what_is_typed_for_all() {
+    let mut h = bulk71_real_model_harness();
+    let panel = |h: &Harness<'static, NodeCraftApp>, role, name: &str| {
+        h.get_by_role_and_label(Role::Window, "Shared parameters").query_by_role_and_label(role, name).map(|node| (node.value(), node.rect()))
+    };
+    assert_eq!(panel(&h, Role::Button, "Change model…").unwrap().0.as_deref(), Some("Mixed models"));
+    let before = h.state().session.document().clone();
+    let edit = panel(&h, Role::Button, "Edit for all…").unwrap().1.center();
+    click(&mut h, edit);
+    h.event(egui::Event::Text("Not this one".into()));
+    h.run();
+    assert_eq!(panel(&h, Role::MultilineTextInput, "Prompt").unwrap().0.as_deref(), Some("Not this one"));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(panel(&h, Role::Button, "Edit for all…").is_some(), "the cards still differ, and it says so again");
+    assert_eq!(h.state().session.document(), &before);
+    let (canvas, revision) = (h.state().canvas, h.state().session.revision());
+    let ids: Vec<_> = h.state().selection.nodes().iter().copied().collect();
+    let same = json!({"canvas": canvas, "ids": ids, "revision": revision, "name": "prompt", "value": null});
+    h.state_mut().session.dispatch("node.params_set_bulk", &same).unwrap();
+    h.run();
+    let resets = h
+        .get_by_role_and_label(Role::Window, "Shared parameters")
+        .query_all_by_label("Reset all to default")
+        .filter(|node| node.accesskit_node().is_disabled())
+        .count();
+    assert!(resets > 0, "a setting none of them has set has nothing to put back");
 }
 
 fn bulk71_custom_harness(params: Vec<ParamSpec>, second_params: BTreeMap<String, Value>) -> Harness<'static, NodeCraftApp> {
@@ -3462,7 +3620,7 @@ fn bulk71_blurred_invalid_shared_draft_blocks_pointer_and_programmatic_model_app
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.event(egui::Event::Text("invalid".into()));
         h.run();
-        let summary = h.get_by_role_and_label(Role::Window, "Shared parameters").get_by_label("2 selected nodes").rect().center();
+        let summary = h.get_by_role_and_label(Role::Window, "Shared parameters").get_by_label("2 selected cards").rect().center();
         bulk71_model_click(&mut h, summary);
         assert_eq!(h.state().session.document(), &before);
         assert_eq!(h.state().session.revision(), 0);
@@ -3524,11 +3682,11 @@ fn bulk71_unavailable_models_use_shared_repair_picker_and_one_exact_undo() {
     assert!(!apply_node.accesskit_node().is_disabled(), "{apply_node:?}");
     let apply_rect = apply_node.rect();
     assert!(h.ctx.content_rect().contains_rect(apply_rect), "Apply {apply_rect:?} outside {:?}", h.ctx.content_rect());
-    let window_rect = h.get_by_role_and_label(Role::Window, "Review model change").rect();
+    let window_rect = h.get_by_role_and_label(Role::Dialog, "Review model change").rect();
     assert!(window_rect.contains_rect(apply_rect), "Apply {apply_rect:?} outside review {window_rect:?}");
     let apply = apply_rect.center();
     bulk71_model_click(&mut h, apply);
-    assert_eq!(h.state().session.revision(), 1, "{:?}", h.query_by_role_and_label(Role::Window, "Review model change"));
+    assert_eq!(h.state().session.revision(), 1, "{:?}", h.query_by_role_and_label(Role::Dialog, "Review model change"));
     for id in ids {
         assert_eq!(
             h.state().session.document().canvases().get(&canvas).unwrap().nodes().get(&id).unwrap().params.get("model"),
@@ -3600,7 +3758,7 @@ fn bulk71_real_catalog_media() {
     h.render().unwrap().save(out.join(if expected { "after.png" } else { "before.png" })).unwrap();
     if expected {
         let panel = h.get_by_role_and_label(egui::accesskit::Role::Window, "Shared parameters");
-        assert!(panel.query_by_label("Mixed models").is_some());
+        assert_eq!(panel.get_by_role_and_label(egui::accesskit::Role::Button, "Change model…").value().as_deref(), Some("Mixed models"));
         panel.get_by_role_and_label(egui::accesskit::Role::Button, "Change model…").click();
         h.run();
         h.event(egui::Event::Text("openai-images.flare".into()));
@@ -3611,7 +3769,7 @@ fn bulk71_real_catalog_media() {
         assert!(h.query_by_label_contains("Drop quality").is_some());
         let apply = h.get_by_label("Apply model change");
         assert!(!apply.accesskit_node().is_disabled());
-        assert!(h.get_by_role_and_label(egui::accesskit::Role::Window, "Review model change").rect().contains_rect(apply.rect()));
+        assert!(h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Review model change").rect().contains_rect(apply.rect()));
         h.render().unwrap().save(out.join("review.png")).unwrap();
     }
     assert_eq!(h.state().session.document(), &project);
@@ -3833,7 +3991,7 @@ fn minimap_real_double_click_never_opens_palette() {
     let document = h.state().session.document().clone();
     let revision = h.state().session.revision();
     let events = h.state().session.events_since(0).unwrap();
-    let map = crate::navigation::layout(h.state().viewport, true, h.state().theme.tokens()).map;
+    let map = opened_map(&mut h);
     double_click(&mut h, map.center());
     h.run();
     assert!(h.state().palette.is_none());
@@ -3850,8 +4008,7 @@ fn minimap_real_double_click_never_opens_palette() {
 #[test]
 fn quick_add_yields_over_actual_keys_window_without_text_focus() {
     let mut h = harness();
-    crate::app::topbar_tests::reveal(&mut h, "API keys");
-    h.get_by_role_and_label(Role::Button, "API keys").click();
+    crate::app::topbar_tests::open_entry(&mut h, "API keys");
     h.run();
     let key_label = h.get_by_label("Account").rect();
     let at = key_label.left_center() - Vec2::new(5.0, 0.0);
@@ -3976,7 +4133,7 @@ fn floating_window_keeps_empty_canvas_and_card_quick_add_available() {
     h.state_mut().open = true;
     h.run();
     let document = h.state().app.session.document().clone();
-    let card = screen(&h.state().app).min + Vec2::new(5.0, 10.0);
+    let card = grip(screen(&h.state().app), 1.0);
     for pointer in [Pos2::new(800.0, 120.0), card] {
         assert!(!h.state().rect.contains(pointer));
         h.hover_at(pointer);
@@ -4015,7 +4172,7 @@ fn thousand_painted_cards_do_not_exhaust_floating_area_admission() {
     let areas = h.ctx.memory(|m| m.areas().visible_layer_ids().len());
     eprintln!("1000 painted cards: {areas} floating Area IDs");
     assert!(areas < MAX_QUICK_ADD_AREAS, "card child layers must not count as floating Areas: {areas}");
-    h.hover_at(screen(h.state()).min + Vec2::new(5.0, 10.0));
+    h.hover_at(grip(screen(h.state()), 1.0));
     h.step();
     h.key_press(egui::Key::T);
     h.run();
@@ -4037,7 +4194,7 @@ fn palette_closes_on_node_drag_and_late_card_pan_without_extra_history() {
         let document = h.state().session.document().clone();
         let card = screen(h.state());
         let palette = egui::AreaState::load(&h.ctx, egui::Id::new("quick_add_palette")).map(|area| area.rect()).unwrap_or(Rect::NOTHING);
-        let start = card.left_center() + Vec2::new(5.0, 0.0);
+        let start = grip(card, 1.0);
         assert!(card.contains(start) && !palette.contains(start), "fixture: {start:?} must be card, not palette {palette:?}");
         h.hover_at(start);
         h.step();
@@ -4322,3 +4479,41 @@ fn palette_same_frame_row_choice_and_metadata_key_create_only_chosen_kind() {
 mod clipboard_native273;
 
 mod clipboard_capture273;
+
+/// How many nodes other than port buttons and connections carry `text` in their name. Ports and
+/// noodles repeat their cards' titles (#1109), and so does the title that renames the card, so a card's
+/// own element is the only other match.
+pub(super) fn named_outside_wiring(h: &Harness<'_, NodeCraftApp>, text: &str) -> usize {
+    h.query_all_by_label_contains(text)
+        .filter(|node| {
+            let node = node.accesskit_node();
+            let name = node.label().or_else(|| node.value()).unwrap_or_default();
+            let port = node.role() == Role::Button && (name.contains(" input of ") || name.contains(" output of "));
+            let edge = node.role() == Role::Label && name.contains(" from ") && name.contains(" · ");
+            let rename = node.role() == Role::Button && name.starts_with("Rename ");
+            !port && !edge && !rename
+        })
+        .count()
+}
+
+/// #1114: a noodle's hit band is 12 screen points either side, so a click 10 points off its line
+/// still selects it, and one well clear of it doesn't; the painted width is unchanged.
+#[test]
+fn a_click_ten_points_off_a_noodle_selects_it() {
+    let mut h = chain_harness();
+    h.state_mut().view = CanvasView { pan: Vec2::new(-100.0, 100.0), zoom: 1.0 };
+    h.run();
+    let (a, b) = (port_point(&h, 1, noodle::Side::Output), port_point(&h, 2, noodle::Side::Input));
+    let ab = h.state().session.document().canvases().get(&h.state().canvas).unwrap().edges().values().find(|e| e.from.node == chain_id(1)).unwrap().id;
+    let mid = a + (b - a) * 0.5;
+    // Any point 10 away from a point on the line is within 10 of the line; off along its normal.
+    let normal = (b - a).normalized().rot90();
+    press(&mut h, mid + normal * 10.0, egui::PointerButton::Primary, egui::Modifiers::NONE);
+    assert_eq!(h.state().selection.edges(), &[ab].into_iter().collect(), "10 points off the line is inside the band");
+    // Give the next press time to count as its own click, not a double-click.
+    for _ in 0..40 {
+        h.step();
+    }
+    press(&mut h, mid + normal * 60.0, egui::PointerButton::Primary, egui::Modifiers::NONE);
+    assert!(h.state().selection.edges().is_empty(), "60 points off is empty canvas: {:?}", h.state().selection.edges());
+}

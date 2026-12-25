@@ -3,7 +3,7 @@
 use super::{RunCatalog, RunParams, check_requested, invalid, mode_of, run_canvas};
 use crate::commands::{CommandSpec, Context, Effect, Phase, params};
 use crate::provider_quotes::{ESTIMATE_SERVICE, MAX_ESTIMATED, QuoteKey};
-use nodecraft_exec::planner::{Planned, RunMode, plan_expanded};
+use nodecraft_exec::planner::Planned;
 use nodecraft_nodes::JobSpec;
 use nodecraft_providers::{Provider, ProviderJob};
 use nodecraft_types::{Error, ErrorKind, NodeId};
@@ -31,20 +31,17 @@ pub struct Estimating {
 }
 
 /// The by-usage jobs of the run `value` names, as the run would send them: planned and admitted
-/// as `run.start` does, and handed out as a run would (narrowed to their mode, seeds drawn). Only
+/// as `run.start` does, without the nodes that keep or reuse a result, and handed out as a run would (narrowed to their mode, seeds drawn). Only
 /// jobs whose inputs are known now can be asked about. Reads the session; sends nothing.
 pub(crate) fn jobs(c: &Context<'_>, value: &Value) -> Result<Estimating, Error> {
     check_requested(value)?;
     let p: RunParams = params(value)?;
     let catalog = c.resources.require::<RunCatalog>()?;
-    let canvas = run_canvas(c.document, p.canvas)?;
-    let expanded = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds)?;
+    let mut kept = None;
+    let super::Reusing { expanded, planned, .. } = super::plan_reusing(c, &p, &mut kept)?;
     nodecraft_exec::admission::measure::canvas(&expanded.canvas)?;
-    let mode = mode_of(&p)?;
-    let requested = p.nodes.iter().copied().collect();
-    let stale = if matches!(mode, RunMode::WithUpstream | RunMode::AllStale) { nodecraft_exec::staleness::stale(canvas, c.kinds)? } else { BTreeSet::new() };
     let targets = c.routing.routing.targets();
-    let plan = match plan_expanded(&expanded, c.kinds, &mode, &requested, &stale, targets, crate::option_cmds::lookup(c.resources))? {
+    let plan = match planned {
         Planned::Ready(plan) => plan,
         Planned::Blocked(blockers) => return Err(invalid(super::blocked_reasons(&blockers).join("; "))),
     };
@@ -71,7 +68,7 @@ pub(crate) fn jobs(c: &Context<'_>, value: &Value) -> Result<Estimating, Error> 
     let (admitted, _) = nodecraft_exec::admission::admit_run_with_targets(
         plan,
         p.canvas,
-        expanded.canvas.into_owned(),
+        nodecraft_exec::run::snapshot(expanded.canvas),
         c.kinds,
         catalog.catalog(),
         nodecraft_exec::admission::AdmissionLimits::default(),
@@ -150,7 +147,7 @@ pub(super) fn spec() -> CommandSpec {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: super::quote_schema,
-        params_doc: "{canvas, mode, nodes?, field?} (as run.quote) -> {accepted, request}; asks the providers of the run's by-usage steps what each job would cost (free; no idempotency key is used). The answers arrive later, as the host's notice for `request`; run.quote then prices a by-usage step whose every job was quoted, and lists it in `quoted`.",
+        params_doc: "{canvas, mode, nodes?, field?, variations?, if_outdated?} (as run.quote) -> {accepted, request}; asks the providers of the run's by-usage steps what each job would cost (free; no idempotency key is used). A card that run.quote lists in `reused` isn't asked about. The answers arrive later, as the host's notice for `request`; run.quote then prices a by-usage step whose every job was quoted, and lists it in `quoted`.",
         enabled: enabled_estimate,
         run: run_estimate,
     }

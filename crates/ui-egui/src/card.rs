@@ -1,4 +1,5 @@
 //! Graph-backed cards. Widgets keep only drafts; all accepted edits become engine commands.
+use crate::stock::StockUi as _;
 use crate::{
     canvas::CanvasView,
     history::{self, HistoryIntent},
@@ -8,25 +9,64 @@ use crate::{
 use egui::{FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use nodecraft_graph::{Node, Position};
 use nodecraft_nodes::NodeDescriptor;
-use nodecraft_types::{Integer, Modality, Number, ParamControl, Unsigned, Value};
+use nodecraft_types::{Integer, Modality, NodeId, Number, ParamControl, Unsigned, Value};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashSet},
 };
 
+mod bypass;
+#[cfg(test)]
+mod bypass_tests;
 mod chips;
+pub(crate) mod composer;
+pub(crate) mod connected;
+mod frame;
 pub(crate) mod generate;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
 pub(crate) mod listed;
 pub(crate) mod mention;
+mod popover;
+mod ports;
+pub(crate) mod poster;
+mod results;
+mod rows;
+mod settings;
+mod slot;
+pub(crate) mod states;
+mod title;
+pub use frame::{cull_margin, outer_insets};
+pub(crate) use frame::{tag_marker, under_head};
 pub use generate::Roles;
+pub use layout::Basis;
+pub(crate) use layout::{SLIDES, slide_width, slides_foot};
 pub use listed::Listed;
+pub(crate) use ports::dots_again;
+pub use ports::{PICTURE, PICTURES, PORT_HIT, PortLinks, Wired, Wires};
+pub(crate) use rows::{fact, setting, shared, words};
+pub use settings::folder_summary;
+pub(crate) use settings::model_row;
+pub use slot::grid_lines;
+pub(crate) use slot::{mat, nothing, show_audio, show_image, show_tile_image, show_video, video_controls};
+pub use title::title;
 
 pub const BODY_MIN_ZOOM: f32 = 0.55;
+/// What hovering a card's controls says while they are too small to take clicks (#1114).
+pub const ZOOM_TO_EDIT: &str = "Zoom in to edit, or use the inspector";
+
+/// The canvas zoom below which a card's controls take no clicks (#1114): where a control row,
+/// `body_size + control_gap` world points tall, would be under `control_min_screen` on screen.
+pub fn edit_min_zoom(t: &Tokens) -> f32 {
+    let row = t.body_size + t.control_gap;
+    let zoom = t.control_min_screen / row;
+    if zoom.is_finite() && zoom > 0.0 { zoom } else { BODY_MIN_ZOOM }
+}
 /// What a speech card with no sound yet shows where its sound will play (#875).
 pub const NO_SOUND: &str = "No sound yet";
+/// What a generation card with no model says where its model goes.
+pub const NO_MODEL: &str = "No model chosen";
 pub const MIN_TEXT_PX: f32 = 5.0;
 
 #[derive(Default)]
@@ -40,6 +80,8 @@ pub struct EditorState {
     draft_limit: Option<usize>,
     focus_request: Option<egui::Id>,
     text_ids: BTreeMap<String, egui::Id>,
+    /// The results ticked on the canvas, for the strip of this card's.
+    pub(crate) choosing: std::sync::Arc<crate::history::Choosing>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditTarget {
@@ -66,9 +108,14 @@ pub enum Intent {
         value: Option<Value>,
     },
     Model,
+    /// Review changing to this model, the one that replaces a model its provider switches off.
+    ReplaceModel(String),
     History(HistoryIntent),
-    /// Quote a run of this card and ask before starting it (#83).
+    /// The person pressed for a run of this card (#83): it is quoted, and asked about unless their settings
+    /// let one that small start at once.
     Generate,
+    /// Quote a run of this card and what follows it (#1258).
+    FromHere,
     /// Record the answer a cancelled or failed run left on this text card (#504).
     KeepPartial,
     /// Let that answer go.
@@ -83,38 +130,46 @@ pub enum Intent {
     Variations(u64),
     /// Put this canvas's extra variations on cards beside their source, or in its history (#808).
     VariationCards(bool),
+    /// Reuse an identical earlier result instead of running again, or run fresh each time (#1059).
+    Cache(bool),
     /// Choose a folder whose files replace the ones this Folder card holds.
     ImportFolder,
+    /// Choose the folder an Export to folder card writes into (#746): a person's grant.
+    ChooseExportFolder,
+    /// Save what an Export to folder card describes as one ZIP (#1224).
+    ExportZip,
+    /// Write what an Export to folder card describes into its chosen folder (#746).
+    Export,
+    /// Whether exported images hold their recipe from now on, everywhere.
+    IncludeRecipe(bool),
+    /// Show the recipes an Export to folder card's images would hold.
+    PreviewRecipe,
+    /// What a card's state offers to do about it.
+    State(states::Act),
 }
 
-/// What a Folder card holds and gives: "12 of 40 images from Shoot".
-pub fn folder_summary(node: &Node) -> String {
-    use nodecraft_nodes::folder;
-    let (stored, selected) = match (folder::stored(node), folder::selected(node)) {
-        (Ok(stored), Ok(selected)) => (stored.len(), selected.len()),
-        (Err(error), _) | (_, Err(error)) => return error.message,
-    };
-    if stored == 0 {
-        return "Drop a folder here, or import one.".into();
+impl Intent {
+    /// Whether it may come from what a card opens over itself, which reaches past the card.
+    pub(crate) fn is_from_popup(&self) -> bool {
+        matches!(self, Self::History(_) | Self::Variations(_) | Self::VariationCards(_) | Self::Cache(_))
     }
-    let kind = match folder::modality(node) {
-        Ok(nodecraft_types::Modality::Image) => "images",
-        Ok(nodecraft_types::Modality::Video) => "videos",
-        Ok(nodecraft_types::Modality::Audio) => "sounds",
-        Ok(nodecraft_types::Modality::Mesh) => "3D models",
-        Ok(nodecraft_types::Modality::Document) => "PDFs",
-        _ => "files",
-    };
-    let name: String = folder::folder_name(node).chars().take(48).collect();
-    let from = if name.is_empty() { String::new() } else { format!(" from {name}") };
-    if selected == stored { format!("{stored} {kind}{from}") } else { format!("{selected} of {stored} {kind}{from}") }
 }
+
+/// What a card's button for its menu is called.
+pub(crate) const MENU: &str = "Card menu";
+
 pub struct CardResponse {
     pub response: egui::Response,
+    /// The button for its menu was pressed: where the menu goes, in the card's coordinates.
+    pub(crate) menu: Option<Pos2>,
     /// Includes interactive media bodies so their secondary click opens the card menu too.
     pub(crate) context: egui::Response,
     pub(crate) save_hit: Option<crate::result_save::Hit>,
     pub intents: Vec<Intent>,
+    /// Where the card shows what it made or holds, in its own coordinates.
+    pub(crate) slot: Option<Rect>,
+    /// It has a run button, which shows a price.
+    pub(crate) runs: bool,
     /// Port handles by side and port name, for starting and rerouting noodles.
     pub ports: Vec<(Side, String, egui::Response)>,
 }
@@ -122,34 +177,6 @@ pub struct CardResponse {
 pub fn text_px(size: f32, zoom: f32) -> Option<f32> {
     let px = (size * zoom).round();
     (px.is_finite() && px >= MIN_TEXT_PX).then_some(px)
-}
-/// Pointer slop around a port, in screen points, so small dots stay easy to grab when zoomed out.
-pub const PORT_HIT: f32 = 10.0;
-
-/// Automatic titles are derived view data, never written back during rendering.
-pub fn title(node: &Node, descriptor: Option<&NodeDescriptor>) -> String {
-    // A plugin card whose plugin is missing still knows what it was.
-    let lock = descriptor.is_none().then(|| nodecraft_engine::plugin_runtime::PluginLock::of(node)).flatten();
-    let fallback = || descriptor.map_or_else(|| lock.as_ref().map_or("Unknown node", |l| l.label.as_str()), |d| d.label.as_str());
-    let text = if node.title.trim().is_empty() {
-        ["prompt", "text"]
-            .into_iter()
-            .find_map(|name| match node.params.get(name) {
-                Some(Value::Text(text)) => Some(text.as_str()),
-                _ => None,
-            })
-            .unwrap_or_else(fallback)
-    } else {
-        &node.title
-    };
-    let prefix = nodecraft_nodes::mention::display_start(text, 256);
-    let line = prefix.lines().find(|line| !line.trim().is_empty()).unwrap_or_else(fallback).trim();
-    let mut chars = line.chars();
-    let mut clipped: String = chars.by_ref().take(64).collect();
-    if chars.next().is_some() {
-        clipped.push('…');
-    }
-    clipped
 }
 
 /// Whether this card's own result is media (#321), read from the ports its kind declares rather
@@ -161,24 +188,56 @@ pub(crate) fn media_card(descriptor: Option<&NodeDescriptor>) -> bool {
         .is_some_and(|d| d.outputs.iter().any(|port| matches!(port.port_type.modality, Modality::Image | Modality::Video | Modality::Audio | Modality::Mesh)))
 }
 
-/// Position-independent logical metrics, including the node's history strip.
-/// Never recover these by subtracting large coordinates.
+/// The place of a card of `size` saved at `pos`: it begins a little above that, where its title stood while
+/// that was outside the card. Saved positions so mean what they always did.
+pub fn place(pos: Position, size: Vec2, t: &Tokens) -> Rect {
+    Rect::from_min_size(Pos2::new(pos.x, pos.y - t.card_lift), size)
+}
+
+/// Where a card is saved whose upper left corner is at `corner`: undoes [`place`].
+pub fn position(corner: Pos2, t: &Tokens) -> Position {
+    Position { x: corner.x, y: corner.y + t.card_lift }
+}
+
+/// How large `node`'s card is. Never recover this by subtracting large coordinates.
+pub fn size(node: &Node, basis: &Basis<'_>, t: &Tokens) -> Vec2 {
+    let shown;
+    let basis = match basis.visible {
+        Some(_) => *basis,
+        None => {
+            shown = visible(node, basis.descriptor);
+            Basis { visible: Some(&shown), ..*basis }
+        }
+    };
+    Vec2::new(t.card_width, layout::Plan::of(node, &basis, &settings::Settings::of(node, &basis), t).height(t))
+}
+pub fn rect(node: &Node, basis: &Basis<'_>, t: &Tokens) -> Rect {
+    place(node.pos, size(node, basis, t), t)
+}
+
+/// The parameters `node` shows, by its schema alone.
+fn visible(node: &Node, descriptor: Option<&NodeDescriptor>) -> BTreeSet<String> {
+    let Some(schema) = descriptor.map(|d| &d.params) else { return BTreeSet::new() };
+    if let Ok(proof) = schema.validated()
+        && let Ok(resolved) = proof.resolve_borrowed(&node.params, false)
+    {
+        return resolved.visible;
+    }
+    schema.params.iter().map(|spec| spec.name.clone()).collect()
+}
+
+/// How tall `node`'s card was before its height followed from what it shows.
+#[cfg(test)]
+pub(crate) fn height_before(node: &Node, basis: &Basis<'_>, t: &Tokens) -> f32 {
+    layout::Legacy::of(node, basis.descriptor, basis.roles, t).height(t)
+}
+
+/// The same for a card on a compact canvas that nothing is wired to.
 pub fn world_size(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> Vec2 {
-    layout::Metrics::of(node, descriptor, t).size(t)
+    size(node, &Basis { descriptor, ..Basis::default() }, t)
 }
 pub fn world_rect(node: &Node, descriptor: Option<&NodeDescriptor>, t: &Tokens) -> Rect {
-    Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), world_size(node, descriptor, t))
-}
-
-/// Logical metrics for a descriptor and roles already admitted from the same node contract.
-/// This performs no contract lookup. Without roles the descriptor-only conservative budget
-/// is retained, including a possible count parameter row.
-pub fn world_size_with_roles(node: &Node, descriptor: Option<&NodeDescriptor>, roles: Option<&Roles>, t: &Tokens) -> Vec2 {
-    layout::Metrics::with_roles(node, descriptor, roles, t).size(t)
-}
-
-pub fn world_rect_with_roles(node: &Node, descriptor: Option<&NodeDescriptor>, roles: Option<&Roles>, t: &Tokens) -> Rect {
-    Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), world_size_with_roles(node, descriptor, roles, t))
+    place(node.pos, world_size(node, descriptor, t), t)
 }
 
 pub struct CardView<'a> {
@@ -201,8 +260,8 @@ pub struct CardView<'a> {
     /// host has fetched.
     pub listed: Option<&'a BTreeMap<String, Listed>>,
     pub lists: Option<&'a nodecraft_types::OptionLists>,
-    /// A wire feeds the card's prompt port (#84).
-    pub prompt_wired: bool,
+    /// What a wire brings the card's prompt port, where one does (#84).
+    pub(crate) prompt_wired: Option<&'a crate::text_preview::Wired>,
     /// Whether the card may draw its prompt overlay at all (#321). `H` clears this to hide the
     /// overlays on media cards for a clean board; it is view state, and only a media card obeys
     /// it: a text card's composer is its editor, not an overlay, so it is never hidden.
@@ -215,6 +274,9 @@ pub struct CardView<'a> {
     pub mention_blocked: Option<&'a str>,
     /// A text card's answer still arriving, or cut short (#504).
     pub partial: Option<generate::Partial<'a>>,
+    /// The media wired into a text card, shown above its answer (#84): the tiles the host
+    /// prepared, and how many assets are connected in all.
+    pub connected: (Vec<connected::Thumb>, usize),
     pub(crate) local_text: Option<&'a [crate::text_preview::Row]>,
     /// The node's video and its player, when it has one (#105).
     pub video: Option<crate::video::VideoView>,
@@ -222,24 +284,44 @@ pub struct CardView<'a> {
     pub audio: Option<crate::audio::AudioView>,
     /// The node's 3D model, when it has one (#111).
     pub mesh: Option<crate::mesh_view::CardMesh<'a>>,
-    /// A plugin card its plugin's current version would change (#173): another version's
-    /// ports, lock or settings.
-    pub outdated: bool,
+    /// Why the card needs an update, when it does: a plugin card with another version's ports, lock
+    /// or settings (#173), or a choice its model's provider switched off (#1221).
+    pub outdated: Option<String>,
+    /// The card is switched off and passes on what it is given: the one state that is drawn
+    /// see-through.
+    pub bypassed: bool,
     /// Where the canvas puts extra variations, and whether this card pins a seed (#808).
     pub variations: generate::Variations,
+    /// The name of the folder a person chose for an Export to folder card (#746), when one is
+    /// chosen in this window. View state: the project never holds it.
+    pub export_folder: Option<String>,
+    /// Whether exported images hold their recipe: the person's setting, not the card's.
+    pub include_recipe: bool,
+    /// The canvas and node kinds, so each port can name what it is connected to for screen
+    /// readers (#1109), and how tall the canvas lets its cards be. Without them a port names only
+    /// itself and its card, which is as tall as on a compact canvas.
+    pub links: Option<PortLinks<'a>>,
+    /// The pictures wired into its inputs, for their rows.
+    pub wired: &'a [Wired],
+    /// The name of the card's model, where the catalogue knows it.
+    pub model: Option<&'a str>,
+    /// What a run of the card costs, as far as it is known (`app/price_cache.rs`).
+    pub price: crate::controls::Price<'a>,
+    /// What the card says about its run and its result (`app/card_states.rs`).
+    pub(crate) status: &'a states::Status,
+    /// Draws the picture a running job sent of what it is making, where the result will be. Returns
+    /// where it is, if there was one to draw.
+    pub(crate) sketch: Option<Sketch<'a>>,
+    /// How its model runs, for one with several modes.
+    pub mode: Option<&'a generate::Mode>,
 }
 
-/// Positive distances outside the body, including the clipped title/UNSAVED notice and
-/// minimum screen-sized output handle. Called only with a validated canvas zoom.
-pub fn outer_insets(t: &Tokens, zoom: f32, output: bool) -> (f32, f32, f32, f32) {
-    let top = t.label_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap;
-    let handle = if output { t.handle_radius.max(t.handle_min_screen_radius / zoom) + t.handle_stroke / (2.0 * zoom) } else { 0.0 };
-    // The handle is centered on the right edge. Conservatively include its vertical extent.
-    (0.0, top.max(handle), handle, handle)
-}
-pub fn cull_margin(t: &Tokens, zoom: f32) -> f32 {
-    let (_, top, right, bottom) = outer_insets(t, zoom, true);
-    top.max(right).max(bottom) * zoom
+pub(crate) type Sketch<'a> = &'a mut dyn FnMut(&egui::Ui, Rect) -> Option<Rect>;
+
+/// The layer a card is drawn on, above `canvas`. It doesn't depend on which `Ui` draws the card, so a
+/// card keeps its place among the others while a menu holds the canvas.
+pub(crate) fn layer(canvas: egui::LayerId, node: NodeId) -> egui::LayerId {
+    egui::LayerId::new(canvas.order, egui::Id::new(("nodecraft.card", node)))
 }
 
 pub fn show(
@@ -268,13 +350,27 @@ pub fn show(
         mentions,
         mention_blocked,
         partial,
+        connected: connected_media,
         local_text,
         video,
         audio,
         mesh,
         outdated,
+        bypassed,
         variations,
+        export_folder,
+        include_recipe,
+        links,
+        wired,
+        model,
+        price,
+        status,
+        sketch,
+        mode,
     } = card;
+    let solid = t;
+    let ghost = bypassed.then(|| bypass::tokens(t));
+    let t = ghost.as_ref().unwrap_or(t);
     let (images, video, audio, mesh) =
         if crate::text_preview::eligible(descriptor) { ((Vec::new(), 0), None, None, None) } else { (images, video, audio, mesh) };
     let composer = descriptor.filter(|d| generate::has_composer(node, d));
@@ -286,25 +382,26 @@ pub fn show(
     // it is never hidden.
     let draw_composer = composer.filter(|_| prompt_overlay || !media_card(descriptor));
     let origin = parent.max_rect().min;
-    let mut rect = world_rect_with_roles(node, descriptor, roles, t);
+    let basis = Basis::on(links.map(|links| links.canvas), links.map(|links| links.wires), node, descriptor, roles, visible);
+    let mut settings = settings::Settings::of(node, &basis);
+    let plan = layout::Plan::of(node, &basis, &settings, t);
+    let mut place = place(node.pos, Vec2::new(t.card_width, plan.height(t)), t);
     if let Some(pos) = preview_pos {
-        rect = rect.translate(Vec2::new(pos.x - node.pos.x, pos.y - node.pos.y));
+        place = place.translate(Vec2::new(pos.x - node.pos.x, pos.y - node.pos.y));
     }
-    let screen = view.rect_to_screen(origin, rect);
-    let extent = screen.expand(cull_margin(t, view.zoom));
-    if !parent.clip_rect().intersects(extent) {
+    let ports = ports::Ports { node, descriptor, inputs, links, wired };
+    // Whether it is in sight is judged by the most it could be.
+    let most = place.with_max_y(place.top() + plan.most(ports.rows(), t));
+    if !parent.clip_rect().intersects(view.rect_to_screen(origin, most).expand(cull_margin(t, view.zoom))) {
         editor.mark_hidden();
         return None;
     }
-    let layer = egui::LayerId::new(parent.layer_id().order, parent.id().with(("node_layer", node.id)));
+    let layer = layer(parent.layer_id(), node.id);
     parent.ctx().set_sublayer(parent.layer_id(), layer);
     let transform = egui::emath::TSTransform::new(origin.to_vec2() + view.pan, view.zoom);
     parent.ctx().set_transform_layer(layer, transform);
-    let label_rect = Rect::from_min_size(
-        rect.left_top() - Vec2::new(0.0, outer_insets(t, view.zoom, false).1),
-        Vec2::new(rect.width(), t.label_size.max(t.title_min_screen_px / view.zoom) + t.control_gap),
-    );
-    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(rect.union(label_rect)));
+    let framed = view.zoom >= BODY_MIN_ZOOM;
+    let mut ui = parent.new_child(egui::UiBuilder::new().id_salt(("node", node.id)).layer_id(layer).max_rect(place));
     // Egui layer transforms affect painting and pointer input, but AccessKit bounds remain
     // in world coordinates. Transform the card's accessibility subtree as well.
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -322,8 +419,101 @@ pub fn show(
     ui.style_mut().spacing.item_spacing = Vec2::splat(t.control_gap);
     // Match the pure row metrics rather than inheriting host-dependent widget heights.
     ui.style_mut().spacing.interact_size.y = t.body_size + t.control_gap;
-    ui.style_mut().spacing.button_padding.y = t.control_vertical_padding;
-    let response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
+    // A row is exactly that tall whatever the font's own line is: the card's height counts on it.
+    let around = ((ui.spacing().interact_size.y - ui.text_style_height(&egui::TextStyle::Button)) / 2.0).clamp(0.0, t.control_vertical_padding);
+    ui.style_mut().spacing.button_padding = Vec2::new(t.space_xs, around);
+    ui.style_mut().spacing.icon_width = t.icon_size;
+    ui.style_mut().spacing.icon_spacing = t.space_xs;
+    if bypassed {
+        bypass::style(&mut ui, t);
+    }
+    // The run button is where a run stops too, while it is there and takes clicks.
+    let run_button = draw_composer.is_some() && view.zoom >= edit_min_zoom(t);
+    settings.enabled = enabled;
+    settings.listed = listed_params;
+    settings.lists = lists;
+    settings.model = model;
+    settings.outdated = outdated.as_deref();
+    settings.export_folder = export_folder.as_deref();
+    settings.include_recipe = include_recipe;
+    let block = draw_composer.filter(|_| framed).map(|d| {
+        let composer = composer::Composer {
+            node,
+            wired: prompt_wired,
+            descriptor: d,
+            roles,
+            visible,
+            enabled,
+            elements,
+            mentions,
+            blocked: mention_blocked,
+            mode,
+            variations,
+            price,
+            selected,
+            going: status.going.as_ref(),
+            bypassed,
+            live: run_button,
+        };
+        composer::Block::new(&ui, composer, t)
+    });
+    let width = layout::width(t);
+    let message = status.message.as_ref().map(|message| (message, states::height(&ui, message, width, t)));
+    let made = !node.history.is_empty();
+    // An earlier result stays in sight, and with it the way to the others.
+    let holds = !images.0.is_empty()
+        || video.is_some()
+        || audio.is_some()
+        || mesh.is_some()
+        || partial.is_some()
+        || generate::answer_of(node).is_some()
+        || local_text.is_some_and(|rows| rows.iter().any(crate::text_preview::Row::holds_value))
+        || plan.slot.is_some_and(|slot| slot.chips == layout::Chips::Over) && made;
+    // What it holds right now, of which some passes: the card grows for it, downwards, as far as it may.
+    let now = {
+        let mut now = plan;
+        // The inputs a migration would add have their rows too.
+        now.rows = plan.rows.max(ports.rows());
+        now.settings = settings.height(width, editor.error(), &ui, t);
+        now.prompt = block.as_ref().map(|block| block.height(editor, t));
+        now.slot = match (plan.slot, &message, &status.going) {
+            (Some(slot), Some((_, tall)), _) if holds && slot.chips == layout::Chips::Over => {
+                Some(layout::Slot { height: slot.height + layout::MARGIN + tall, ..slot })
+            }
+            (Some(slot), Some((_, tall)), _) if holds => {
+                Some(layout::Slot { height: slot.height + layout::MARGIN + tall, least: slot.height + layout::MARGIN + tall, ..slot })
+            }
+            (Some(slot), Some((_, tall)), _) if slot.chips == layout::Chips::Over => {
+                Some(layout::Slot { height: slot.height.max(*tall), least: *tall, ..slot })
+            }
+            (Some(slot), Some((_, tall)), _) => Some(layout::Slot::said(slot.height.max(*tall))),
+            (None, Some((_, tall)), _) => Some(layout::Slot::said(*tall)),
+            (None, None, Some(_)) => Some(layout::Slot::making()),
+            (slot, None, _) => slot,
+        };
+        // What is said about a result lies on its picture; without one it has a line, while there is something to say.
+        now.strip = made && !now.slot.is_some_and(|slot| slot.chips == layout::Chips::Over) && (plan.strip || status.note.is_some());
+        now
+    };
+    // What is the matter with a card is said in sight, on one that is too low for it as well.
+    let least = if settings.outdated.is_some() { layout::least_height(ports.rows(), t) } else { 0.0 };
+    // Too far out for what it holds, it is as tall as its place: the poster of a card doesn't come and go.
+    let tall = if framed { plan.drawn(&now, t).max(least) } else { plan.height(t).max(noodle::rows_height(ports.rows())) };
+    let rect = place.with_max_y(place.top() + tall);
+    let screen = view.rect_to_screen(origin, rect);
+    if !parent.clip_rect().intersects(screen.expand(cull_margin(t, view.zoom))) {
+        editor.mark_hidden();
+        return None;
+    }
+    // The chip for the results lies on what they are, where that is a picture or words. A sound has room beside
+    // it, and any other card on a row of its ports.
+    let parts = layout::share(rect, &now, t);
+    let chips = now.slot.filter(|_| parts.slot.is_some()).map_or(layout::Chips::Elsewhere, |slot| slot.chips);
+    let on_slot = chips == layout::Chips::Over;
+    // The icons in the corner of a card too small for words.
+    let signs = status.marks.len().saturating_add(usize::from(bypassed));
+    let title_row = if framed { frame::head(rect, t) } else { poster::name_row(rect, signs, view.zoom, t) };
+    let mut response = ui.interact(rect, ui.id().with("card"), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Node {}", title(node, descriptor))));
     if response.clicked() {
         response.request_focus();
@@ -331,6 +521,8 @@ pub fn show(
     let mut intents = Vec::new();
     let mut context = response.clone();
     let mut save_hit = None;
+    let mut slot_area = None;
+    let mut runs = false;
     // This is geometry for an already-owned context click, not a hover affordance. A popup's
     // sizing pass can already cover the card, making rect_contains_pointer return false.
     let save_pointer = ui.ctx().pointer_interact_pos().map(|point| transform.inverse() * point);
@@ -341,839 +533,192 @@ pub fn show(
             intents.push(Intent::Move(pos));
         }
     }
-    let stroke = if selected {
-        t.card_stroke_selected
-    } else if response.hovered() {
-        t.card_stroke_hover
+    if bypassed {
+        // Over a picture that covers the card it comes after it.
+        if framed {
+            bypass::outline(ui.painter(), rect, view.zoom, solid);
+        }
     } else {
-        t.card_stroke
+        frame::ground(&ui, rect, &response, view.zoom, t);
+    }
+    frame::rings(&ui, rect, &response, selected, view.zoom, solid);
+    let mut port_row = None;
+    let mut chip_row = None;
+    if framed {
+        let chip = if made && chips == layout::Chips::Elsewhere { results::width(&ui, node) } else { 0.0 };
+        let (free, at) = ports.names(&ui, rect, chip, t);
+        chip_row = at;
+        port_row = free.get(&0).copied();
+        if bypassed {
+            // Without a canvas nothing says what is wired.
+            let wired = |port: &str| links.is_none_or(|links| !links.wires.at(node.id, Side::Input, port).is_empty());
+            bypass::through(ui.painter(), rect, node, inputs, wired, &free, solid);
+        }
+    } else {
+        let picture = images.0.first().and_then(|row| row.first());
+        poster::show(&mut ui, rect, node, descriptor, picture, bypassed, signs, view.zoom, t);
+        if bypassed {
+            bypass::outline(ui.painter(), rect, view.zoom, solid);
+        }
+    }
+    // Where a button can be hit, one opens the menu a secondary click opens.
+    let mut title_row = title_row;
+    let mut menu = None;
+    if view.zoom >= edit_min_zoom(t) && framed {
+        let side = t.icon_button_height;
+        let place = Rect::from_center_size(Pos2::new(title_row.right() - t.space_xs - side / 2.0, title_row.center().y), Vec2::splat(side));
+        let mut corner = ui.new_child(egui::UiBuilder::new().id_salt("menu").max_rect(place));
+        if crate::controls::icon_button(&mut corner, solid, crate::icons::Icon::More, MENU, None, crate::controls::Size::Card, false).clicked() {
+            menu = Some(place.left_bottom());
+        }
+        title_row.max.x = place.left() + t.space_s;
+    } else {
+        // So that what is being dragged or typed in below stays the same control at another zoom.
+        ui.skip_ahead_auto_ids(1);
+    }
+    let head = title::Head {
+        node,
+        descriptor,
+        composes: composer.is_some(),
+        bypassed,
+        status,
+        stop: !run_button,
+        on_picture: !framed && poster::on_picture(images.0.first().and_then(|row| row.first())),
+        zoom: view.zoom,
+        solid,
     };
-    ui.painter().rect(rect, t.card_radius, t.card_fill, Stroke::new(1.0 / view.zoom, stroke), StrokeKind::Inside);
-
-    {
-        let px = (t.label_size * view.zoom).round().max(t.title_min_screen_px);
-        if editor.title.as_ref().is_some_and(|draft| draft.original != node.title && draft.text == draft.original) {
-            editor.title = None;
+    let title = title::show(&mut ui, title_row, framed, head, &response, editor, &mut intents, t);
+    // A click on the title is a click on its card. One from the keyboard is the title's own.
+    if let Some(title) = title.filter(|title| title.clicked_by(egui::PointerButton::Primary) || title.secondary_clicked() || title.long_touched()) {
+        if title.clicked_by(egui::PointerButton::Primary) {
+            response.request_focus();
         }
-        if let Some(draft) = &mut editor.title {
-            let r = ui.put(
-                label_rect,
-                egui::TextEdit::singleline(&mut draft.text)
-                    .id(ui.id().with("title_edit"))
-                    .font(FontId::monospace(px / view.zoom))
-                    .char_limit(4096)
-                    .hint_text("Automatic title"),
-            );
-            if draft.focus {
-                r.request_focus();
-                draft.focus = false;
-            }
-            let owned_focus = r.has_focus() || r.lost_focus() || draft.was_focused;
-            let cancel = owned_focus && ui.input(|i| i.key_pressed(egui::Key::Escape));
-            let submit = owned_focus && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            draft.was_focused = r.has_focus();
-            if cancel {
-                editor.title = None;
-                r.surrender_focus();
-            } else if (r.lost_focus() || submit) && draft.text != draft.original {
-                intents.push(Intent::Title(draft.text.clone()));
-                r.surrender_focus();
-            } else if r.lost_focus() {
-                editor.title = None;
-            }
-        } else {
-            let label = title(node, descriptor).to_uppercase();
-            let label = if editor.hidden_dirty { format!("{label} • UNSAVED") } else { label };
-            let r = ui.interact(label_rect, ui.id().with("title"), Sense::click());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), format!("Rename {label}")));
-            let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::monospace(px / view.zoom), t.text_muted);
-            job.wrap = egui::text::TextWrapping { max_width: label_rect.width(), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-            ui.painter().with_clip_rect(label_rect.intersect(ui.clip_rect())).galley(label_rect.left_top(), galley, t.text_muted);
-            // Enter on a focused generation card generates; elsewhere it renames, as F2 does.
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let focused = r.has_focus() || response.has_focus();
-            if composer.is_some() && focused && enter {
-                intents.push(Intent::Generate);
-            } else if r.double_clicked() || focused && (enter || ui.input(|i| i.key_pressed(egui::Key::F2))) {
-                editor.title = Some(Draft { original: node.title.clone(), text: node.title.clone(), focus: true, was_focused: false });
-            }
-            r.on_hover_text("Double-click or press F2 to rename. Clear the title to use the prompt.");
-        }
+        context = context.union(title.clone());
+        response = response.union(title);
     }
     editor.hide_fields(visible);
     if view.zoom >= BODY_MIN_ZOOM {
-        let mut inner = rect.shrink(t.card_padding);
-        let metrics = layout::Metrics::with_roles(node, descriptor, roles, t);
-        let strip = metrics.history;
-        if strip > 0.0 {
-            // The card reserves `strip`; the strip itself sits on the card's bottom edge.
-            let (params, reserved) = inner.split_top_bottom_at_y(inner.bottom() - strip);
-            inner = params;
-            let height = history::height(t).min(reserved.height());
-            let results = Rect::from_min_max(Pos2::new(reserved.left(), reserved.bottom() - height), reserved.max);
-            let mut strip_ui = ui.new_child(egui::UiBuilder::new().id_salt("history").max_rect(results));
-            strip_ui.set_clip_rect(results.intersect(ui.clip_rect()));
-            if let Some(intent) = history::strip(&mut strip_ui, node, response.has_focus(), t) {
-                intents.push(Intent::History(intent));
+        // Below the editing zoom the body's controls are too small to aim at (#1114): they keep
+        // their look but take no clicks, which fall to the card; the wheel pans the canvas and
+        // hovering the controls says to zoom in. A drag already under way (a slider, a scrubber)
+        // keeps its control until released, so zooming out mid-drag still commits it.
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("card-body").max_rect(rect));
+        let other_drag = ui.ctx().dragged_id().or_else(|| ui.ctx().drag_stopped_id()).is_some_and(|id| id != response.id);
+        if view.zoom < edit_min_zoom(t) && !other_drag {
+            crate::stock::inert(&mut ui);
+        }
+        if settings.held.is_some() && port_row.is_none() {
+            // The button there counts as one, or what follows would become another control.
+            ui.skip_ahead_auto_ids(1);
+        }
+        if let Some((spec, room)) = settings.held.zip(port_row) {
+            let y = noodle::anchor(rect, Side::Input, 0, 1).y;
+            let editable = enabled.is_none_or(|names| names.contains(&spec.name));
+            if let Some(value) = rows::beside_port(&mut ui, room, y, spec, settings.value(spec), editable, t) {
+                intents.push(Intent::Parameter { name: spec.name.clone(), value });
             }
         }
-        if node.kind == nodecraft_nodes::deck::ID && metrics.preview > 0.0 {
-            // The shell paints cached live slide thumbnails in this reserved preview area.
-            let (_, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-            inner = rest;
-        } else if !images.0.is_empty() && metrics.preview > 0.0 {
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-            inner = rest;
-            let area = area.shrink2(Vec2::new(0.0, t.control_gap));
-            if save_pointer.is_some_and(|point| area.contains(point)) {
-                save_hit = Some(crate::result_save::Hit::Image(0, 0));
-            }
-            match images.0.as_slice() {
-                [row] if row.len() == 1 && images.1 == 1 => {
-                    if let Some(image) = row.first() {
-                        show_image(&mut ui, area, image, grid, t);
-                    }
-                }
-                // Picking a split shows the image it cuts, with its grid.
-                rows if grid.is_some() => {
-                    if let Some(image) = rows.first().and_then(|row| row.first()) {
-                        show_image(&mut ui, area, image, grid, t);
-                    }
-                }
-                rows => save_hit = gallery(&mut ui, area, rows, images.1, save_pointer, t),
-            }
-        } else if let Some(video) = &video {
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-            inner = rest;
-            show_video(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), video, &mut intents, t);
-            if save_pointer.is_some_and(|point| area.contains(point)) {
-                save_hit = Some(crate::result_save::Hit::Video);
-            }
-        } else if let Some(audio) = &audio {
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-            inner = rest;
-            context = context.union(show_audio(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), audio, &mut intents, t));
-            if save_pointer.is_some_and(|point| area.contains(point)) {
-                save_hit = Some(crate::result_save::Hit::Audio);
-            }
-        } else if let Some(mesh) = mesh {
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-            inner = rest;
-            context = context.union(crate::mesh_view::show(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), view.zoom, mesh, t));
-            if save_pointer.is_some_and(|point| area.contains(point)) {
-                save_hit = Some(crate::result_save::Hit::Mesh);
-            }
-        } else if node.kind == nodecraft_nodes::generation::AUDIO_KIND {
-            // The room `world_size` keeps for the sound to come.
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-            inner = rest;
-            show_audio(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), &crate::audio::AudioView::Unavailable(NO_SOUND), &mut intents, t);
-        } else if metrics.preview > 0.0 {
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.preview);
-            inner = rest;
-            show_image(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), &crate::preview::Preview::Unavailable("No preview yet"), None, t);
+        let mut line = parts.strip;
+        // Without a row of ports it has the line about the result.
+        let chip = chip_row.or_else(|| {
+            let row = line.filter(|_| chips == layout::Chips::Elsewhere && ports.rows() == 0)?;
+            line = Some(row.with_max_x(row.right() - results::width(&ui, node) - t.space_s));
+            Some(row.right_center())
+        });
+        if let Some(row) = line {
+            states::line(&ui, row.with_min_x(row.left() + t.space_s), status, t);
         }
-        if crate::text_preview::eligible(descriptor) {
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.answer);
-            inner = rest;
-            if let Some(row) = crate::text_preview::show(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), local_text, t) {
-                intents.push(Intent::InspectLocalText(row));
+        if let Some(at) = chip {
+            let below = Rect::from_x_y_ranges(rect.shrink(layout::MARGIN).x_range(), egui::Rangef::point(at.y).expand(states::CHIP / 2.0));
+            let corner = Pos2::new(at.x, below.bottom());
+            intents.extend(results::chip(&mut ui, (corner, below, rect), false, node, response.has_focus(), &editor.choosing, t).map(Intent::History));
+        }
+        // The rows of what opens from here on are menu rows, not lines of text.
+        ui.spacing_mut().interact_size.y = t.icon_button_height;
+        if let Some(area) = parts.slot {
+            let slot = slot::Slot {
+                node,
+                descriptor,
+                images: &images,
+                grid,
+                partial,
+                connected: &connected_media,
+                local_text,
+                video: video.as_ref(),
+                audio: audio.as_ref(),
+                mesh,
+                missing: settings.missing,
+                making: status.going.is_some(),
+                note: status.note.as_deref(),
+                chip: if made && chips == layout::Chips::Beside { results::width(&ui, node) } else { 0.0 },
+            };
+            // A bypassed card keeps its picture, faintly; words stay as readable as any.
+            let faint = bypassed && !crate::text_preview::eligible(descriptor) && node.kind != nodecraft_nodes::generation::TEXT_KIND;
+            let opacity = ui.opacity();
+            if faint {
+                ui.multiply_opacity(t.bypass_picture);
             }
-        } else if node.kind == nodecraft_nodes::generation::TEXT_KIND {
-            let (area, rest) = inner.split_top_bottom_at_y(inner.top() + metrics.answer);
-            inner = rest;
-            generate::answer(&mut ui, area.shrink2(Vec2::new(0.0, t.control_gap)), generate::answer_of(node), partial, &mut intents, t);
+            let (content, said) = message.map_or((Some(area), None), |(message, tall)| {
+                let (content, said) = states::split(area, tall, holds, t);
+                (content, said.map(|(place, form)| (place, form, message)))
+            });
+            if let Some(area) = content {
+                let words = slot.is_words();
+                // Words keep a line free for what would lie on a picture.
+                let foot = if on_slot && (made || status.note.is_some() || status.going.is_some()) { states::CHIP + t.space_s } else { 0.0 };
+                let (floor, on_picture) = slot.floor(area, t);
+                let drawn = sketch.and_then(|sketch| sketch(&ui, area));
+                let (floor, on_picture) = drawn.map_or((floor, on_picture), |picture| (slot::on(area, picture), true));
+                if drawn.is_none() {
+                    let nothing = plan.slot.is_none_or(|slot| slot.empty) && status.going.is_none();
+                    slot::show(&mut ui, area, foot, slot, nothing, view.zoom, save_pointer, &mut save_hit, &mut context, &mut intents, t);
+                }
+                ui.set_opacity(opacity);
+                let chip = if on_slot { results::width(&ui, node) } else { 0.0 };
+                if words && drawn.is_none() {
+                    let line = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - foot), area.max).shrink2(Vec2::new(t.space_s, 0.0));
+                    states::line(&ui, line.with_max_y(area.bottom() - t.space_s).with_max_x(line.right() - chip - t.space_s), status, t);
+                } else if on_slot {
+                    states::over(&ui, floor, on_picture, status, chip, t);
+                }
+                if on_slot {
+                    // Words have no bar at their foot.
+                    let bar = if words && drawn.is_none() { 0.0 } else { states::bar_room(status, t) };
+                    let corner = floor.right_bottom() - Vec2::new(t.space_s, t.space_s + bar);
+                    intents
+                        .extend(results::chip(&mut ui, (corner, area, rect), on_picture, node, response.has_focus(), &editor.choosing, t).map(Intent::History));
+                } else if chips == layout::Chips::Beside {
+                    let corner = slot::chip_corner(area, t);
+                    intents.extend(results::chip(&mut ui, (corner, area, rect), false, node, response.has_focus(), &editor.choosing, t).map(Intent::History));
+                }
+            }
+            ui.set_opacity(opacity);
+            if let Some((place, form, message)) = said {
+                states::say(&mut ui, place, form, message, &mut intents, t);
+            }
+            slot_area = content;
         }
-        if let Some(d) = draw_composer {
-            inner = generate::show(
-                &mut ui,
-                inner,
-                generate::Composer {
-                    node,
-                    wired: prompt_wired,
-                    descriptor: d,
-                    roles,
-                    visible,
-                    enabled,
-                    elements,
-                    mentions,
-                    blocked: mention_blocked,
-                    variations,
-                },
-                editor,
-                &mut intents,
-                t,
-            );
+        if let Some(area) = parts.settings {
+            settings::show(&mut ui, area, &settings, editor, &mut intents, t);
         }
-        // Owned either way: with the overlay hidden these parameters are simply not shown, which
-        // is the point of a clean board (#321).
-        let own = |name: &str| generate::owns_parameter(composer.is_some(), roles, name);
-        let mut body = ui.new_child(egui::UiBuilder::new().id_salt("body").max_rect(inner));
-        body.set_clip_rect(inner.intersect(ui.clip_rect()));
-        egui::ScrollArea::vertical().id_salt("parameters").max_height(inner.height().min(metrics.parameters)).auto_shrink([false, false]).show(
-            &mut body,
-            |ui| {
-                ui.set_width(inner.width());
-                // Another version's ports or settings may not fit this one's schema at all.
-                if outdated {
-                    ui.label(egui::RichText::new("This card was made with another version of its plugin.").color(t.text_muted));
-                    if ui.button("Update card").clicked() {
-                        intents.push(Intent::Migrate);
-                    }
-                }
-                match descriptor {
-                    None if outdated => {}
-                    None if let Some(lock) = nodecraft_engine::plugin_runtime::PluginLock::of(node) => {
-                        ui.label(missing_plugin(&lock));
-                    }
-                    None => {
-                        ui.label("This node kind or its controls are unavailable. Check its schema and view cache budget.");
-                        if nodecraft_engine::generation_catalog::GenerationCatalog::is_model_selector(&node.kind, nodecraft_nodes::generation::MODEL)
-                            && ui.button("Choose supported model…").clicked()
-                        {
-                            intents.push(Intent::Model);
-                        }
-                    }
-                    Some(d) => {
-                        if node.kind == nodecraft_nodes::folder::ID {
-                            ui.label(folder_summary(node));
-                            let label =
-                                if nodecraft_nodes::folder::stored(node).is_ok_and(|files| files.is_empty()) { "Import folder…" } else { "Import again…" };
-                            if ui.button(label).on_hover_text("Choose a folder; its files replace the ones this card holds").clicked() {
-                                intents.push(Intent::ImportFolder);
-                            }
-                        }
-                        for spec in &d.params.params {
-                            if !visible.is_some_and(|visible| visible.contains(&spec.name)) || own(&spec.name) {
-                                continue;
-                            }
-                            // A workflow card's model is fixed: it runs the workflow it holds.
-                            if node.kind == nodecraft_nodes::comfy_workflow::ID && spec.name == nodecraft_nodes::comfy_workflow::MODEL {
-                                continue;
-                            }
-                            ui.push_id(&spec.name, |ui| {
-                                let label = ui.add_sized(
-                                    [ui.available_width(), t.body_size + t.control_gap],
-                                    egui::Label::new(egui::RichText::new(&spec.label).color(t.text_muted)).truncate().halign(egui::Align::LEFT),
-                                );
-                                let label = if let Some(description) = &spec.description { label.on_hover_text(description) } else { label };
-                                let value = node.params.get(&spec.name).or(spec.default.as_ref());
-                                let editable = enabled.is_none_or(|names| names.contains(&spec.name));
-                                if nodecraft_engine::generation_catalog::GenerationCatalog::is_model_selector(&node.kind, &spec.name) {
-                                    let current = match value {
-                                        Some(Value::Text(id)) => id.as_str(),
-                                        _ => "Unavailable saved model",
-                                    };
-                                    let preview: String = current.chars().take(t.preview_chars).collect();
-                                    ui.add_sized([ui.available_width(), t.body_size + t.control_gap], egui::Label::new(&preview).truncate());
-                                    if ui.add_enabled(editable, egui::Button::new("Change model…")).labelled_by(label.id).on_hover_text(&preview).clicked() {
-                                        intents.push(Intent::Model);
-                                    }
-                                } else {
-                                    let list = listed_params.and_then(|listed| listed.get(&spec.name));
-                                    // A stored value of another type (a hand-edited project) keeps the
-                                    // ordinary control, which shows it as it is.
-                                    let text = value.is_none_or(|value| matches!(value, Value::Text(_)));
-                                    let choices = list.filter(|_| text).and_then(|list| list.choices(lists));
-                                    // A stored copy of the default (a new card stores its defaults) is not an override.
-                                    let overridden = node.params.get(&spec.name).is_some_and(|stored| spec.default.as_ref() != Some(stored));
-                                    let changed = match choices {
-                                        Some(choices) => ui.add_enabled_ui(editable, |ui| listed::picker(ui, choices, value, overridden, label.id, t)).inner,
-                                        None if editable => control(ui, &spec.control, value, &spec.name, editor, label.id, t),
-                                        None => ui.add_enabled_ui(false, |ui| control(ui, &spec.control, value, &spec.name, editor, label.id, t)).inner,
-                                    };
-                                    if let Some(hint) = list.filter(|_| text && choices.is_none()).and_then(Listed::hint) {
-                                        ui.label(egui::RichText::new(hint).color(t.text_muted).small());
-                                    }
-                                    if editable && let Some(value) = changed {
-                                        intents.push(Intent::Parameter { name: spec.name.clone(), value });
-                                    }
-                                }
-                            });
-                        }
-                    }
-                }
-
-                if let Some((_, error)) = &editor.error {
-                    ui.label(error);
-                }
-            },
-        );
+        if let Some((block, area)) = block.zip(parts.prompt) {
+            runs = true;
+            block.show(&mut ui, (area, rect), editor, &mut intents, t);
+        }
+        // Where hovering at overview zoom gives the hint.
+        let controls = [parts.settings, parts.prompt];
+        let over_controls = save_pointer.is_some_and(|point| controls.iter().flatten().any(|part| part.contains(point)));
+        if !ui.is_enabled() && view.zoom < edit_min_zoom(t) && response.hovered() && over_controls {
+            // The disabled controls pass the pointer to the card, so the hint is the card's.
+            response.clone().on_hover_text(ZOOM_TO_EDIT);
+        }
     }
-    if view.zoom < BODY_MIN_ZOOM {
+    if !framed {
+        poster::state(&ui, rect, (poster::on_picture(images.0.first().and_then(|row| row.first())), bypassed), status, view.zoom, &mut intents, t);
         editor.mark_hidden();
     }
-    let mut ports = Vec::new();
-    let hit = PORT_HIT / view.zoom;
-    for (index, port) in inputs.iter().enumerate() {
-        let c = noodle::anchor(rect, Side::Input, index, inputs.len());
-        let radius = t.port_radius.max(t.port_min_radius / view.zoom);
-        ui.painter().circle(c, radius, t.card_fill, Stroke::new(t.port_stroke / view.zoom, t.wire(port.port_type.modality)));
-        let r = ui.interact(port_hit_rect(rect, c, radius + hit, index, inputs.len()), ui.id().with(("in", &port.name)), Sense::drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("{} input", port.name)));
-        let hint = if node.inputs.iter().any(|saved| saved == port) {
-            port.name.clone()
-        } else {
-            format!("{}: connect to add the new inputs to this older card. Undo restores its saved inputs.", port.name)
-        };
-        ports.push((Side::Input, port.name.clone(), r.on_hover_text(hint)));
-    }
-    let radius = t.handle_radius.max(t.handle_min_screen_radius / view.zoom);
-    for (index, port) in node.outputs.iter().enumerate() {
-        let c = noodle::anchor(rect, Side::Output, index, node.outputs.len());
-        ui.painter().circle(c, radius, t.handle_fill, Stroke::new(t.handle_stroke / view.zoom, t.wire(port.port_type.modality)));
-        for axis in [Vec2::X, Vec2::Y] {
-            let arm = axis * radius * 0.5;
-            ui.painter().line_segment([c - arm, c + arm], Stroke::new(t.handle_stroke / view.zoom, t.handle_glyph));
-        }
-        let r = ui.interact(port_hit_rect(rect, c, radius + hit, index, node.outputs.len()), ui.id().with(("out", &port.name)), Sense::drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, format!("{} output", port.name)));
-        ports.push((Side::Output, port.name.clone(), r.on_hover_text(format!("Drag to connect {}", port.name))));
-    }
-    Some(CardResponse { response, context, save_hit, intents, ports })
-}
-
-// At overview zoom, and for additive migration input previews, screen-sized hit targets can
-// overlap several anchors. Keep the original x envelope and outer tails, but split neighboring
-// y targets halfway between centers so a later registered port cannot steal an earlier one.
-fn port_hit_rect(body: Rect, center: Pos2, reach: f32, index: usize, count: usize) -> Rect {
-    let mut hit = Rect::from_center_size(center, Vec2::splat(reach) * 2.0);
-    if count > 1 {
-        let pitch = body.height() / count.saturating_add(1) as f32;
-        if pitch.is_finite() && pitch > 0.0 {
-            if index > 0 {
-                hit.min.y = hit.min.y.max(center.y - pitch * 0.5);
-            }
-            if index.saturating_add(1) < count {
-                hit.max.y = hit.max.y.min(center.y + pitch * 0.5);
-            }
-        }
-    }
-    hit
-}
-
-/// Several images in `area`, a row each (one per batch item, #519), every tile the same size;
-/// a note says how many more the result holds than fit.
-fn gallery(
-    ui: &mut egui::Ui,
-    area: Rect,
-    rows: &[Vec<crate::preview::Preview>],
-    count: usize,
-    pointer: Option<Pos2>,
-    t: &Tokens,
-) -> Option<crate::result_save::Hit> {
-    let mut hit = None;
-    let shown: usize = rows.iter().map(Vec::len).sum();
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-    let gap = t.control_gap;
-    // Bounded by the gallery's row and column caps, so the casts are exact.
-    let tile = Vec2::new(
-        ((area.width() - gap * (columns - 1) as f32) / columns as f32).max(1.0),
-        ((area.height() - gap * (rows.len().max(1) - 1) as f32) / rows.len().max(1) as f32).max(1.0),
-    );
-    for (r, row) in rows.iter().enumerate() {
-        for (c, image) in row.iter().enumerate() {
-            let min = area.min + Vec2::new(c as f32 * (tile.x + gap), r as f32 * (tile.y + gap));
-            let rect = Rect::from_min_size(min, tile);
-            show_image_with(ui, rect, image, None, (r, c), t);
-            if pointer.is_some_and(|point| rect.contains(point)) {
-                hit = Some(crate::result_save::Hit::Image(r, c));
-            }
-        }
-    }
-    if count > shown {
-        let more = format!("+{} more", count - shown);
-        let at = area.right_bottom() - Vec2::splat(gap);
-        let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-        let text = painter.layout_no_wrap(more.clone(), FontId::proportional(t.label_size), t.text);
-        let backdrop = egui::Align2::RIGHT_BOTTOM.anchor_size(at, text.size()).expand(gap / 2.0);
-        painter.rect_filled(backdrop, t.card_radius, t.card_fill);
-        painter.galley(backdrop.min + Vec2::splat(gap / 2.0), text, t.text);
-        let response = ui.interact(backdrop, ui.id().with("gallery_more"), Sense::hover());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{} more images", count - shown)));
-    }
-    hit
-}
-
-/// An image preview fitted in `area`, keeping its aspect; or a placeholder saying why not.
-pub(crate) fn show_image(ui: &mut egui::Ui, area: Rect, image: &crate::preview::Preview, grid: Option<(u32, u32, Option<[u32; 2]>)>, t: &Tokens) {
-    show_image_with(ui, area, image, grid, (0, 0), t);
-}
-
-/// [`show_image`] for one of several images on a card, told apart by `tile` (row, column).
-fn show_image_with(
-    ui: &mut egui::Ui,
-    area: Rect,
-    image: &crate::preview::Preview,
-    grid: Option<(u32, u32, Option<[u32; 2]>)>,
-    tile: (usize, usize),
-    t: &Tokens,
-) {
-    use crate::preview::Preview;
-    let response = ui.interact(area, ui.id().with("image").with(tile), Sense::hover());
-    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    match image {
-        Preview::Ready { texture, size, source_size } => {
-            let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
-            let scale = (area.width() / w).min(area.height() / h);
-            let fitted = Rect::from_center_size(area.center(), Vec2::new(w * scale, h * scale));
-            painter.image(*texture, fitted, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
-            if let Some((rows, columns, full)) = grid {
-                draw_grid(&painter, fitted, rows, columns, full.unwrap_or(*source_size), t);
-                let label = format!("Image {}×{}, split preview {rows} rows by {columns} columns", source_size[0], source_size[1]);
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, label.clone()));
-            } else {
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Image {}×{}", source_size[0], source_size[1])));
-            }
-        }
-        Preview::Pending | Preview::Unavailable(_) => {
-            painter.rect_filled(area, t.card_radius, t.canvas_bg);
-            let text = match image {
-                Preview::Unavailable(why) => *why,
-                _ => "Loading preview…",
-            };
-            painter.text(area.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(t.body_size), t.text_muted);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, text));
-        }
-    }
-}
-
-/// A card's video (#105): the frame fitted to `area` above a row with play/pause, a scrubber and
-/// the time. Without a frame, why not.
-fn show_video(ui: &mut egui::Ui, area: Rect, video: &crate::video::VideoView, intents: &mut Vec<Intent>, t: &Tokens) {
-    use crate::video::{VideoIntent, VideoView, clock};
-    let button = ui.spacing().interact_size.y;
-    let (picture, controls) = area.split_top_bottom_at_y(area.bottom() - button - t.control_gap);
-    let response = ui.interact(picture, ui.id().with("video"), Sense::hover());
-    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    painter.rect_filled(picture, t.card_radius, t.canvas_bg);
-    let VideoView::Frame { texture, size, position_us, duration_us, playing } = video else {
-        let text = match video {
-            VideoView::Unavailable(why) => *why,
-            _ => "Loading video…",
-        };
-        let galley = painter.layout(text.to_owned(), FontId::proportional(t.body_size), t.text_muted, picture.width() - 2.0 * t.card_padding);
-        painter.galley(picture.center() - galley.size() / 2.0, galley, t.text_muted);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, text));
-        return;
-    };
-    let (w, h) = (size[0].max(1) as f32, size[1].max(1) as f32);
-    let scale = (picture.width() / w).min(picture.height() / h);
-    let fitted = Rect::from_center_size(picture.center(), Vec2::new(w * scale, h * scale));
-    painter.image(*texture, fitted, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, format!("Video, {}", clock(*duration_us))));
-    let mut row = ui.new_child(egui::UiBuilder::new().id_salt("video_controls").max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    row.set_clip_rect(controls.intersect(ui.clip_rect()));
-    let name = if *playing { "Pause video" } else { "Play video" };
-    if play_button(&mut row, *playing, name, button).clicked() {
-        intents.push(Intent::Video(VideoIntent::Toggle));
-    }
-    let time = format!("{} / {}", clock(*position_us), clock(*duration_us));
-    let time_width = row.fonts_mut(|f| f.layout_no_wrap(time.clone(), FontId::proportional(t.body_size), t.text_muted).size().x);
-    row.spacing_mut().slider_width = (row.available_width() - time_width - 2.0 * row.spacing().item_spacing.x).max(t.control_row_height);
-    let mut seconds = *position_us as f64 / 1_000_000.0;
-    let end = *duration_us as f64 / 1_000_000.0;
-    let slider = row.add(egui::Slider::new(&mut seconds, 0.0..=end).show_value(false));
-    slider.widget_info(|| egui::WidgetInfo::slider(true, seconds, "Video position"));
-    if slider.changed() && seconds.is_finite() {
-        intents.push(Intent::Video(VideoIntent::Seek((seconds.max(0.0) * 1_000_000.0).min(u64::MAX as f64) as u64)));
-    }
-    row.label(egui::RichText::new(time).color(t.text_muted));
-}
-
-/// A square play or pause button `size` across, named `name`.
-fn play_button(row: &mut egui::Ui, playing: bool, name: &str, size: f32) -> egui::Response {
-    let (square, toggle) = row.allocate_exact_size(Vec2::splat(size), Sense::click());
-    toggle.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-    // Drawn, not a glyph: the default fonts have no pause sign.
-    let style = row.style().interact(&toggle);
-    row.painter().rect(square, style.corner_radius, style.weak_bg_fill, style.bg_stroke, StrokeKind::Inside);
-    let icon = Rect::from_center_size(square.center(), Vec2::splat(size * 0.4));
-    if playing {
-        let bar = Vec2::new(icon.width() / 3.0, icon.height());
-        row.painter().rect_filled(Rect::from_min_size(icon.left_top(), bar), 0.0, style.fg_stroke.color);
-        row.painter().rect_filled(Rect::from_min_size(icon.right_top() - Vec2::new(bar.x, 0.0), bar), 0.0, style.fg_stroke.color);
-    } else {
-        let points = vec![icon.left_top(), Pos2::new(icon.right(), icon.center().y), icon.left_bottom()];
-        row.painter().add(egui::Shape::convex_polygon(points, style.fg_stroke.color, Stroke::NONE));
-    }
-    toggle.on_hover_text(name.to_owned())
-}
-
-/// A card's sound (#106): its waveform over `area`, which a click or a drag seeks, above a row
-/// with play/pause and the time. Without the sound, why not.
-fn show_audio(ui: &mut egui::Ui, area: Rect, audio: &crate::audio::AudioView, intents: &mut Vec<Intent>, t: &Tokens) -> egui::Response {
-    use crate::audio::{AudioIntent, AudioView, time_at};
-    use crate::video::clock;
-    let button = ui.spacing().interact_size.y;
-    let (wave, controls) = area.split_top_bottom_at_y(area.bottom() - button - t.control_gap);
-    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    painter.rect_filled(wave, t.card_radius, t.canvas_bg);
-    let AudioView::Sound { peaks, position_us, duration_us, playing, notice } = audio else {
-        let text = match audio {
-            AudioView::Unavailable(why) => *why,
-            _ => "Loading sound…",
-        };
-        let response = ui.interact(wave, ui.id().with("audio"), Sense::hover());
-        let galley = painter.layout(text.to_owned(), FontId::proportional(t.body_size), t.text_muted, wave.width() - 2.0 * t.card_padding);
-        painter.galley(wave.center() - galley.size() / 2.0, galley, t.text_muted);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
-        return response;
-    };
-    let (position, duration) = (*position_us, *duration_us);
-    let bars = wave.shrink2(Vec2::new(t.card_padding, t.control_gap));
-    let response = ui.interact(wave, ui.id().with("audio"), Sense::click_and_drag());
-    let seconds = position as f64 / 1_000_000.0;
-    response.widget_info(|| egui::WidgetInfo::slider(true, seconds, format!("Sound, {}", clock(duration))));
-    let moved = response.clicked() || response.drag_started() || (response.dragged() && response.drag_delta().x != 0.0);
-    if let Some(at) = response.interact_pointer_pos().filter(|_| moved) {
-        let target = time_at(at.x, bars.left(), bars.width(), duration);
-        let intent = if response.clicked() { AudioIntent::Seek(target) } else { AudioIntent::PreviewSeek(target) };
-        intents.push(Intent::Audio(intent));
-    }
-    if response.drag_stopped() {
-        intents.push(Intent::Audio(AudioIntent::FinishSeek));
-    }
-    let along = if duration == 0 { 0.0 } else { (position as f64 / duration as f64).clamp(0.0, 1.0) as f32 };
-    let playhead = bars.left() + bars.width() * along;
-    match peaks {
-        Some(peaks) if !peaks.is_empty() => {
-            // A bar and a gap every three points, each the loudest of the slices under it.
-            let count = ((bars.width() / 3.0).floor() as usize).max(1);
-            let width = bars.width() / count as f32;
-            for i in 0..count {
-                let from = i * peaks.len() / count;
-                let to = ((i + 1) * peaks.len() / count).max(from + 1);
-                let peak = peaks.get(from..to.min(peaks.len())).and_then(|s| s.iter().max()).copied().unwrap_or(0);
-                let height = (f32::from(peak) / 255.0 * bars.height()).max(1.0);
-                let x = bars.left() + width * i as f32;
-                let bar = Rect::from_center_size(Pos2::new(x + width / 2.0, bars.center().y), Vec2::new((width - 1.0).max(1.0), height));
-                painter.rect_filled(bar, 0.0, if bar.center().x <= playhead { t.wire_audio } else { t.waveform });
-            }
-        }
-        _ => {
-            painter.hline(bars.x_range(), bars.center().y, Stroke::new(1.0, t.waveform));
-        }
-    }
-    painter.vline(playhead, bars.y_range(), Stroke::new(1.5, t.text));
-    let mut row = ui.new_child(egui::UiBuilder::new().id_salt("audio_controls").max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    row.set_clip_rect(controls.intersect(ui.clip_rect()));
-    let name = if *playing { "Pause sound" } else { "Play sound" };
-    if play_button(&mut row, *playing, name, button).clicked() {
-        intents.push(Intent::Audio(AudioIntent::Toggle));
-    }
-    let time = format!("{} / {}", clock(position), clock(duration));
-    match notice {
-        Some(why) => {
-            row.add(egui::Label::new(egui::RichText::new(*why).color(t.danger)).truncate()).on_hover_text(time);
-        }
-        None => {
-            row.label(egui::RichText::new(time).color(t.text_muted));
-        }
-    }
-    response
-}
-
-/// What a plugin card whose plugin isn't here says it needs.
-fn missing_plugin(lock: &nodecraft_engine::plugin_runtime::PluginLock) -> String {
-    if cfg!(target_arch = "wasm32") {
-        format!("This card runs {} {}, and plugins can't run in the browser yet. Its settings and connections are kept.", lock.package, lock.version)
-    } else {
-        format!("This card needs {} {}. Install, grant and enable it to run the card; its settings and connections are kept.", lock.package, lock.version)
-    }
-}
-
-/// Where the split's cuts fall on `fitted`, the image drawn on screen: the same edges
-/// `split_grid` cuts at, scaled from the image's `full` size.
-pub fn grid_lines(fitted: Rect, rows: u32, columns: u32, full: [u32; 2]) -> (Vec<f32>, Vec<f32>) {
-    let at = |length: u32, count: u32, index: u32, start: f32, span: f32| {
-        start + span * nodecraft_engine::split::edge(length, count, index) as f32 / length.max(1) as f32
-    };
-    let xs = (1..columns).map(|i| at(full[0], columns, i, fitted.left(), fitted.width())).collect();
-    let ys = (1..rows).map(|i| at(full[1], rows, i, fitted.top(), fitted.height())).collect();
-    (xs, ys)
-}
-
-fn draw_grid(painter: &egui::Painter, fitted: Rect, rows: u32, columns: u32, full: [u32; 2], t: &Tokens) {
-    let (xs, ys) = grid_lines(fitted, rows, columns, full);
-    let stroke = Stroke::new(t.port_stroke, t.accent);
-    for x in xs {
-        painter.line_segment([Pos2::new(x, fitted.top()), Pos2::new(x, fitted.bottom())], stroke);
-    }
-    for y in ys {
-        painter.line_segment([Pos2::new(fitted.left(), y), Pos2::new(fitted.right(), y)], stroke);
-    }
-    painter.rect_stroke(fitted, 0.0, stroke, StrokeKind::Inside);
-}
-
-fn control(
-    ui: &mut egui::Ui,
-    control: &ParamControl,
-    value: Option<&Value>,
-    name: &str,
-    editor: &mut EditorState,
-    label: egui::Id,
-    t: &Tokens,
-) -> Option<Option<Value>> {
-    control_with_mode(ui, control, value, name, editor, label, t, false)
-}
-
-/// Bulk Mixed numeric values have no meaningful slider position: enter an exact value instead.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn control_with_mode(
-    ui: &mut egui::Ui,
-    control: &ParamControl,
-    value: Option<&Value>,
-    name: &str,
-    editor: &mut EditorState,
-    label: egui::Id,
-    t: &Tokens,
-    numeric_text: bool,
-) -> Option<Option<Value>> {
-    match control {
-        ParamControl::Toggle => {
-            let mut checked = matches!(value, Some(Value::Bool(true)));
-            let response = ui.add(egui::Checkbox::without_text(&mut checked)).labelled_by(label);
-            // An empty intrinsic checkbox label shadows its labelled-by relation.
-            ui.ctx().accesskit_node_builder(response.id, |node| node.clear_label());
-            if response.changed() {
-                return Some(Some(Value::Bool(checked)));
-            }
-        }
-        ParamControl::Choice { options } => {
-            let current = match value {
-                Some(Value::Text(s)) => s.as_str(),
-                _ => "",
-            };
-            let mut selected = current.to_owned();
-            let width = ui.available_width();
-            let response = egui::ComboBox::from_id_salt("choice")
-                .width(width)
-                .height(t.card_preview_height)
-                .wrap_mode(egui::TextWrapMode::Truncate)
-                .selected_text(options.iter().find(|o| o.value == current).map_or("Choose…", |o| o.label.as_str()))
-                .show_ui(ui, |ui| {
-                    let row = ui.spacing().interact_size.y;
-                    ui.set_width((width - ui.spacing().menu_margin.sum().x).max(row));
-                    // ComboBox owns the popup's only vertical scroll area.
-                    for option in options {
-                        if ui.add_sized([ui.available_width(), row], egui::Button::selectable(option.value == current, &option.label).truncate()).clicked() {
-                            selected = option.value.clone();
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .labelled_by(label);
-            if editor.draft_limit.is_some() {
-                editor.choices.insert(response.id);
-            }
-            if selected != current {
-                return Some(Some(Value::Text(selected)));
-            }
-        }
-        ParamControl::Slider { min: Some(min), max: Some(max), step } if !numeric_text => {
-            let original = match value {
-                Some(Value::Number(n)) => n.get(),
-                _ => min.get(),
-            };
-            if editor.sliders.get(name).is_some_and(|draft| draft.original != original) {
-                editor.sliders.remove(name);
-            }
-            let dragging = editor.sliders.contains_key(name);
-            let mut number = editor.sliders.get(name).map_or(original, |draft| draft.value);
-            // Separate the track from exact entry: both use the complete usable width, rather
-            // than egui's intrinsic slider width plus a variably-sized trailing DragValue.
-            ui.spacing_mut().slider_width = ui.available_width();
-            let r = ui.add(egui::Slider::new(&mut number, min.get()..=max.get()).step_by(step.get()).show_value(false)).labelled_by(label);
-            let mut committed = None;
-            if r.dragged() {
-                editor.sliders.insert(name.to_owned(), SliderDraft { original, value: number });
-            } else if r.changed() || r.drag_stopped() {
-                editor.sliders.remove(name);
-                // Only a finished drag or focused keyboard change sets a value: snapping a
-                // stored value to the step by a rounding error must not edit the document.
-                let by_user = (r.drag_stopped() && dragging) || (r.changed() && (r.has_focus() || r.lost_focus()));
-                let moved = (number - original).abs() > (max.get() - min.get()).abs() * 1e-9;
-                if by_user
-                    && moved
-                    && let Ok(n) = Number::new(number)
-                {
-                    committed = Some(Some(Value::Number(n)));
-                }
-            }
-            // Show the live pointer value without replacing a dirty exact-entry draft. Always
-            // draw this row, including the release frame, so controls below it never jump.
-            let preview = r.dragged().then(|| Number::new(number).ok().map(Value::Number)).flatten();
-            let entry_value = if editor.text.contains_key(name) { value } else { preview.as_ref().or(value) };
-            let typed = control_with_mode(ui, control, entry_value, name, editor, label, t, true);
-            if let Some(value) = committed.or(typed) {
-                return Some(value);
-            }
-        }
-        ParamControl::Asset { modality } => {
-            let summary = match value {
-                Some(Value::Media(asset)) => match asset.meta.page_count {
-                    Some(1) if *modality == nodecraft_types::Modality::Document => "PDF, 1 page".to_owned(),
-                    Some(pages) if *modality == nodecraft_types::Modality::Document => format!("PDF, {pages} pages"),
-                    _ => format!("{} asset", asset.mime.essence()),
-                },
-                _ => format!(
-                    "No {} selected",
-                    match modality {
-                        nodecraft_types::Modality::Text => "text",
-                        nodecraft_types::Modality::Image => "image",
-                        nodecraft_types::Modality::Video => "video",
-                        nodecraft_types::Modality::Audio => "audio",
-                        nodecraft_types::Modality::Mesh => "3D asset",
-                        nodecraft_types::Modality::Document => "document",
-                        nodecraft_types::Modality::Style => "style",
-                    }
-                ),
-            };
-            ui.add_sized([ui.available_width(), t.body_size + t.control_gap], egui::Label::new(summary).truncate());
-            if value.is_some() && ui.small_button("Remove").clicked() {
-                return Some(None);
-            }
-        }
-        _ => {
-            let original: Cow<'_, str> = match value {
-                Some(Value::Text(s)) => Cow::Borrowed(s),
-                Some(Value::Integer(n)) => Cow::Owned(n.0.to_string()),
-                Some(Value::Unsigned(n)) => Cow::Owned(n.0.to_string()),
-                Some(Value::Number(n)) => Cow::Owned(n.get().to_string()),
-                _ => Cow::Borrowed(""),
-            };
-            if !editor.text.contains_key(name) {
-                // A prompt's `@` mentions read as `@Title` until it is edited (#505).
-                let mut preview: String = if name == nodecraft_nodes::generation::PROMPT {
-                    nodecraft_nodes::mention::display_start(&original, t.preview_chars.saturating_add(1))
-                } else {
-                    original.chars().take(t.preview_chars.saturating_add(1)).collect()
-                };
-                if preview.chars().count() > t.preview_chars {
-                    preview = preview.chars().take(t.preview_chars).collect();
-                    preview.push('…');
-                }
-                let response = if matches!(control, ParamControl::Text { multiline: true, .. }) {
-                    // A wrapping Button treats add_sized as a minimum and can grow beyond the
-                    // card. Keep native button focus/input but paint the wrapped preview ourselves.
-                    let response = ui.add_sized([ui.available_width(), t.body_size * t.text_rows as f32], egui::Button::new("").frame(false));
-                    let area = response.rect;
-                    let mut job = egui::text::LayoutJob::simple(preview, FontId::proportional(t.body_size), t.text, area.width());
-                    job.wrap.max_rows = t.text_rows;
-                    job.wrap.overflow_character = Some('…');
-                    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                    ui.painter().with_clip_rect(area.intersect(ui.clip_rect())).galley(area.min, galley, t.text);
-                    response
-                } else {
-                    ui.add_sized(Vec2::new(ui.available_width(), t.control_row_height / 2.0), egui::Button::new(preview).frame(false).truncate())
-                }
-                .labelled_by(label);
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, ui.is_enabled(), ""));
-                ui.ctx().accesskit_node_builder(response.id, |node| node.clear_label());
-                if response.clicked() || response.has_focus() {
-                    editor.text.insert(name.to_owned(), Draft { original: original.to_string(), text: original.to_string(), focus: true, was_focused: false });
-                    ui.ctx().request_repaint();
-                }
-                return None;
-            }
-            let remaining_draft_chars = editor.draft_limit.map(|limit| {
-                let others =
-                    editor.text.iter().filter(|(field, _)| field.as_str() != name).map(|(_, draft)| draft.text.len()).fold(0usize, usize::saturating_add);
-                limit.saturating_sub(others) / 4
-            });
-            let draft = editor.text.get_mut(name)?;
-            if draft.original != original && draft.text == draft.original {
-                *draft = Draft { original: original.to_string(), text: original.to_string(), focus: false, was_focused: false };
-                if editor.error.as_ref().is_some_and(|(field, _)| *field == EditTarget::Parameter(name.to_owned())) {
-                    editor.error = None;
-                }
-            }
-            let multiline = matches!(control, ParamControl::Text { multiline: true, .. });
-            let max = match control {
-                ParamControl::Text { max_bytes, .. } => *max_bytes,
-                ParamControl::Integer { .. } | ParamControl::Unsigned { .. } | ParamControl::Seed { .. } => 20,
-                ParamControl::Slider { .. } => 32,
-                ParamControl::Color => 9,
-                _ => 512,
-            };
-            let char_limit = remaining_draft_chars.map_or(max, |limit| max.min(limit));
-            // A prompt's `@` mentions are chips while it is edited (#579).
-            let chips = multiline && name == nodecraft_nodes::generation::PROMPT;
-            let old = (chips && draft.text.contains("@[")).then(|| draft.text.clone());
-            let before = old.as_ref().and_then(|_| {
-                egui::TextEdit::load_state(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new("value"))).and_then(|state| state.cursor.char_range())
-            });
-            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| chips::layout(ui, text.as_str(), wrap, t);
-            let widget =
-                if multiline { egui::TextEdit::multiline(&mut draft.text).desired_rows(t.text_rows) } else { egui::TextEdit::singleline(&mut draft.text) };
-            let widget = if chips { widget.layouter(&mut layouter) } else { widget };
-            // TextEdit's desired_rows is a minimum, not a limit. Keep long drafts inside
-            // their own bounded viewport, without changing the field's persistent identity
-            // (prompt mentions and exact cursor restoration use that identity).
-            let id = ui.make_persistent_id(egui::IdSalt::new("value"));
-            let widget = widget.id(id).desired_width(f32::INFINITY).char_limit(char_limit);
-            let r = if multiline {
-                egui::ScrollArea::vertical()
-                    .id_salt("text_scroll")
-                    .max_height(t.body_size * t.text_rows as f32)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| ui.add(widget))
-                    .inner
-            } else {
-                ui.add_sized(Vec2::new(ui.available_width(), t.control_row_height / 2.0), widget)
-            }
-            .labelled_by(label);
-            if let Some(old) = old {
-                chips::settle(ui, r.id, &old, &mut draft.text, before);
-            }
-            if editor.draft_limit.is_some() {
-                editor.text_ids.insert(name.to_owned(), r.id);
-            }
-            if draft.focus {
-                r.request_focus();
-                if editor.draft_limit.is_some() {
-                    editor.focus_request = Some(r.id);
-                }
-                draft.focus = false;
-            }
-            let owned_focus = r.has_focus() || r.lost_focus() || draft.was_focused;
-            let cancel = owned_focus && ui.input(|i| i.key_pressed(egui::Key::Escape));
-            let submit = owned_focus && ui.input(|i| i.key_pressed(egui::Key::Enter) && (!multiline || i.modifiers.command));
-            draft.was_focused = r.has_focus();
-            if cancel {
-                draft.text = draft.original.clone();
-                r.surrender_focus();
-                if editor.error.as_ref().is_some_and(|(field, _)| *field == EditTarget::Parameter(name.to_owned())) {
-                    editor.error = None;
-                }
-                editor.text.remove(name);
-                editor.hidden_dirty = false;
-            } else if (r.lost_focus() || submit) && draft.text != draft.original {
-                let parsed = match control {
-                    ParamControl::Integer { .. } => draft.text.parse::<i64>().ok().map(|n| Value::Integer(Integer(n))),
-                    ParamControl::Unsigned { .. } | ParamControl::Seed { .. } => draft.text.parse::<u64>().ok().map(|n| Value::Unsigned(Unsigned(n))),
-                    ParamControl::Slider { .. } => draft.text.parse::<f64>().ok().and_then(|n| Number::new(n).ok()).map(Value::Number),
-                    _ => Some(Value::Text(draft.text.clone())),
-                };
-                if let Some(value) = parsed.filter(|v| control.validate_value(v).is_ok()) {
-                    r.surrender_focus();
-                    return Some(Some(value));
-                }
-                let message = if draft.text.len() > max {
-                    format!("This value exceeds the {max}-byte limit.")
-                } else {
-                    "Enter a value within this parameter's allowed range and step.".into()
-                };
-                editor.failed(EditTarget::Parameter(name.to_owned()), message);
-            } else if r.lost_focus() {
-                editor.text.remove(name);
-            }
-        }
-    }
-    None
+    let ports = ports.sockets(&ui, rect, selected, bypassed, view.zoom, solid);
+    Some(CardResponse { response, menu, context, save_hit, intents, slot: slot_area, runs, ports })
 }
 
 impl EditorState {
@@ -1192,6 +737,10 @@ impl EditorState {
     pub(crate) fn owns_popup(&self, ctx: &egui::Context) -> bool {
         self.choices.iter().any(|id| egui::ComboBox::is_open(ctx, *id))
     }
+    /// Whether something is being typed for `name`, or was and couldn't be set.
+    pub(crate) fn is_typed(&self, name: &str) -> bool {
+        self.text.contains_key(name)
+    }
     pub(crate) fn begin_empty(&mut self, name: &str) {
         self.text.insert(name.to_owned(), Draft { original: String::new(), text: String::new(), focus: true, was_focused: false });
     }
@@ -1203,6 +752,16 @@ impl EditorState {
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_ref().map(|(_, message)| message.as_str())
     }
+    /// What is wrong with what was typed for `name`.
+    pub(crate) fn error_of(&self, name: &str) -> Option<&str> {
+        self.error.as_ref().filter(|(target, _)| matches!(target, EditTarget::Parameter(field) if field == name)).map(|(_, message)| message.as_str())
+    }
+    /// A title being typed that isn't saved yet.
+    #[cfg(test)]
+    pub(crate) fn draft_title(&mut self, text: &str) {
+        self.title = Some(Draft { original: String::new(), text: text.to_owned(), focus: false, was_focused: true });
+    }
+
     /// Drafts remain recoverable view state while a model preview is open. Applying a model
     /// cannot silently discard them or copy them into a semantically different parameter.
     pub(crate) fn has_uncommitted(&self) -> bool {
@@ -1312,15 +871,16 @@ mod tests {
 mod layout_metrics_tests {
     use super::*;
     #[test]
-    fn minimum_zoom_outer_metrics_cover_painted_handle_stroke_and_clipped_notice() {
+    fn the_outer_metrics_cover_ports_at_the_smallest_zoom() {
         let t = &crate::theme::DARK;
         let zoom = crate::canvas::MIN_ZOOM;
-        let (_, top, right, bottom) = outer_insets(t, zoom, true);
-        let painted = t.handle_radius.max(t.handle_min_screen_radius / zoom) + t.handle_stroke / (2.0 * zoom);
-        assert_eq!(right, painted);
-        assert_eq!(bottom, painted);
-        assert!(top >= t.label_size.max(t.title_min_screen_px / zoom) + t.label_gap + t.control_gap);
-        assert!(cull_margin(t, zoom) >= painted * zoom);
+        let (left, top, right, bottom) = outer_insets(t, zoom, true, true);
+        let handle = t.handle_radius.max(t.handle_min_screen_radius / zoom);
+        assert_eq!((left, top, right), (t.port_radius.max(t.port_min_radius / zoom), 0.0, handle));
+        // The last row of ports is 16 points above a card's lower edge at the least.
+        assert_eq!(bottom, handle - 16.0);
+        assert_eq!(outer_insets(t, 1.0, false, true), (0.0, 0.0, t.handle_radius, 0.0));
+        assert!(cull_margin(t, zoom) >= handle * zoom);
     }
 }
 

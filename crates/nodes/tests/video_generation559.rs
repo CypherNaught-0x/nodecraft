@@ -25,6 +25,7 @@ fn mode(id: &str, inputs: Vec<GenerationRole>, params: Option<&[&str]>, audio: O
         audio,
         edit: None,
         document: None,
+        reads: None,
     }
 }
 fn speech(longer: AudioOverrun) -> AudioUse {
@@ -40,6 +41,8 @@ fn model(longer: AudioOverrun) -> GenerationModel {
     let prompt = || role("prompt", Modality::Text, 1, 1);
     GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: MODEL.into(),
         provider: "mock".into(),
         remote: "mock-video".into(),

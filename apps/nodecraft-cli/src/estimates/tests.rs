@@ -9,6 +9,7 @@ use nodecraft_graph::{Canvas, Change, Project};
 use nodecraft_provider_testkit::mock::{MockModel, MockOutput, MockProvider};
 use nodecraft_providers::Provider;
 use nodecraft_types::{Currency, Money, ProjectId, Value as Output};
+use serde_json::json;
 use std::sync::Arc;
 
 const C: CanvasId = CanvasId::from_bytes([83; 16]);

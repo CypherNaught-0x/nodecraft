@@ -193,6 +193,40 @@ fn a_build_without_a_key_or_a_platform_payload_cant_install() {
 }
 
 #[test]
+fn the_payload_matches_this_build_and_macos_is_apple_silicon_only() {
+    let expected = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("macos-arm64")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("linux-x86_64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("linux-aarch64")
+    } else if cfg!(all(windows, target_arch = "x86_64")) {
+        Some("windows-x64")
+    } else if cfg!(all(windows, target_arch = "aarch64")) {
+        Some("windows-arm64")
+    } else {
+        // Intel Macs included: an arm64 app would not run there.
+        None
+    };
+    assert_eq!(target(), expected);
+    assert_ne!(target(), Some("macos-universal"), "the universal payload is retired");
+}
+
+#[test]
+fn an_arm64_mac_does_not_take_a_universal_payload_or_the_reverse() {
+    let entry = Payload { file: "nodecraft-0.2.0-macos-universal.app.zip".into(), size: 1, blake3: "0".repeat(64) };
+    let old = Feed { format: FEED_FORMAT, version: "0.2.0".into(), prerelease: false, targets: BTreeMap::from([("macos-universal".to_owned(), entry)]) };
+    let refused = payload(&old, "macos-arm64").unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Unsupported);
+    assert_eq!(refused.message, "NodeCraft 0.2.0 has no update for this platform; download it from the releases page");
+
+    let entry = Payload { file: "nodecraft-0.3.0-macos-arm64.app.zip".into(), size: 1, blake3: "0".repeat(64) };
+    let new = Feed { format: FEED_FORMAT, version: "0.3.0".into(), prerelease: false, targets: BTreeMap::from([("macos-arm64".to_owned(), entry)]) };
+    assert_eq!(payload(&new, "macos-universal").unwrap_err().kind, ErrorKind::Unsupported, "an Intel Mac on a universal build is not offered arm64");
+    assert_eq!(payload(&new, "macos-arm64").unwrap().file, "nodecraft-0.3.0-macos-arm64.app.zip");
+}
+
+#[test]
 fn hostile_feeds_are_refused_not_panicked_on() {
     let good = Payload { file: "nodecraft.bin".into(), size: 3, blake3: "a".repeat(64) };
     let names = ["", ".hidden", "../app", "a/b", "a\\b", "c:app", "app\u{0}", &"a".repeat(200), "naïve"];

@@ -1,0 +1,238 @@
+{
+  "revision": 0,
+  "last_node_id": 13,
+  "last_link_id": 18,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "EmptyImage",
+      "pos": [0, 0],
+      "size": [270, 130],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {},
+      "inputs": [],
+      "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [11, 15, 17]}],
+      "widgets_values": [64, 48, 1, 3355545],
+      "widgets_values_named": {"width": 64, "height": 48, "batch_size": 1, "color": 3355545}
+    },
+    {
+      "id": 7,
+      "type": "SaveImage",
+      "pos": [1300, 0],
+      "size": [270, 58],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {},
+      "inputs": [{"name": "images", "type": "IMAGE", "link": 14}],
+      "outputs": [{"name": "images", "type": "IMAGE", "links": null}],
+      "widgets_values": ["nodecraft-subgraph-a"],
+      "widgets_values_named": {"filename_prefix": "nodecraft-subgraph-a"}
+    },
+    {
+      "id": 9,
+      "type": "48e5a86f-f6c6-4791-b5aa-63637e359b4a",
+      "pos": [-87, 2],
+      "size": [210, 82],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {},
+      "inputs": [{"name": "image", "type": "IMAGE", "link": 11}],
+      "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [14]}],
+      "title": "Soft negative",
+      "widgets_values": [2, 0.25],
+      "widgets_values_named": {"scale_by": 2, "blend_factor": 0.25}
+    },
+    {
+      "id": 10,
+      "type": "48e5a86f-f6c6-4791-b5aa-63637e359b4a",
+      "pos": [600, 400],
+      "size": [210, 82],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {},
+      "inputs": [{"name": "image", "type": "IMAGE", "link": 15}],
+      "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [16]}],
+      "title": "Strong negative",
+      "widgets_values": [0.5, 0.9],
+      "widgets_values_named": {"scale_by": 0.5, "blend_factor": 0.9}
+    },
+    {
+      "id": 11,
+      "type": "SaveImage",
+      "pos": [1300, 400],
+      "size": [270, 58],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "properties": {},
+      "inputs": [{"name": "images", "type": "IMAGE", "link": 16}],
+      "outputs": [{"name": "images", "type": "IMAGE", "links": null}],
+      "widgets_values": ["nodecraft-subgraph-b"],
+      "widgets_values_named": {"filename_prefix": "nodecraft-subgraph-b"}
+    },
+    {
+      "id": 12,
+      "type": "48e5a86f-f6c6-4791-b5aa-63637e359b4a",
+      "pos": [600, 800],
+      "size": [210, 82],
+      "flags": {},
+      "order": 3,
+      "mode": 4,
+      "properties": {},
+      "inputs": [{"name": "image", "type": "IMAGE", "link": 17}],
+      "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [18]}],
+      "title": "Bypassed",
+      "widgets_values": [null, null],
+      "widgets_values_named": {"scale_by": null, "blend_factor": null}
+    },
+    {
+      "id": 13,
+      "type": "SaveImage",
+      "pos": [1300, 800],
+      "size": [270, 58],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "properties": {},
+      "inputs": [{"name": "images", "type": "IMAGE", "link": 18}],
+      "outputs": [{"name": "images", "type": "IMAGE", "links": null}],
+      "widgets_values": ["nodecraft-subgraph-c"],
+      "widgets_values_named": {"filename_prefix": "nodecraft-subgraph-c"}
+    }
+  ],
+  "links": [
+    [11, 1, 0, 9, 0, "IMAGE"],
+    [14, 9, 0, 7, 0, "IMAGE"],
+    [15, 1, 0, 10, 0, "IMAGE"],
+    [16, 10, 0, 11, 0, "IMAGE"],
+    [17, 1, 0, 12, 0, "IMAGE"],
+    [18, 12, 0, 13, 0, "IMAGE"]
+  ],
+  "groups": [],
+  "definitions": {
+    "subgraphs": [
+      {
+        "id": "7cdf97d4-aa78-4eec-8c10-f84d88401348",
+        "version": 1,
+        "state": {"lastGroupId": 0, "lastNodeId": 13, "lastLinkId": 18, "lastRerouteId": 0},
+        "revision": 0,
+        "config": {},
+        "name": "Mix with negative",
+        "inputNode": {"id": -10, "bounding": [-188, -50, 128, 100]},
+        "outputNode": {"id": -20, "bounding": [60, -34, 128, 68]},
+        "inputs": [
+          {"id": "485653b2-c407-41a0-b392-d556786c5d28", "name": "image", "type": "IMAGE", "linkIds": [2, 3], "pos": [51, 24]},
+          {"id": "ca10dd4c-0a60-4ba0-81a3-435c1eb45434", "name": "blend_factor", "type": "FLOAT", "linkIds": [6], "pos": [51, 44]}
+        ],
+        "outputs": [{"id": "55a63718-11e3-4cc2-8135-d98f2b16c0d1", "name": "IMAGE", "type": "IMAGE", "linkIds": [7], "pos": [24, 24]}],
+        "widgets": [],
+        "nodes": [
+          {
+            "id": 3,
+            "type": "ImageInvert",
+            "pos": [600, 100],
+            "size": [169, 26],
+            "flags": {},
+            "order": 0,
+            "mode": 0,
+            "properties": {},
+            "inputs": [{"name": "image", "type": "IMAGE", "link": 2}],
+            "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [4]}]
+          },
+          {
+            "id": 4,
+            "type": "ImageBlend",
+            "pos": [900, 0],
+            "size": [270, 102],
+            "flags": {},
+            "order": 1,
+            "mode": 0,
+            "properties": {},
+            "inputs": [
+              {"name": "image1", "type": "IMAGE", "link": 3},
+              {"name": "image2", "type": "IMAGE", "link": 4},
+              {"name": "blend_factor", "type": "FLOAT", "widget": {"name": "blend_factor"}, "link": 6}
+            ],
+            "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [7]}],
+            "widgets_values": [0.5, "normal"],
+            "widgets_values_named": {"blend_factor": 0.5, "blend_mode": "normal"}
+          }
+        ],
+        "groups": [],
+        "links": [
+          {"id": 4, "origin_id": 3, "origin_slot": 0, "target_id": 4, "target_slot": 1, "type": "IMAGE"},
+          {"id": 7, "origin_id": 4, "origin_slot": 0, "target_id": -20, "target_slot": 0, "type": "IMAGE"},
+          {"id": 2, "origin_id": -10, "origin_slot": 0, "target_id": 3, "target_slot": 0, "type": "IMAGE"},
+          {"id": 3, "origin_id": -10, "origin_slot": 0, "target_id": 4, "target_slot": 0, "type": "IMAGE"},
+          {"id": 6, "origin_id": -10, "origin_slot": 1, "target_id": 4, "target_slot": 2, "type": "FLOAT"}
+        ],
+        "extra": {}
+      },
+      {
+        "id": "48e5a86f-f6c6-4791-b5aa-63637e359b4a",
+        "version": 1,
+        "state": {"lastGroupId": 0, "lastNodeId": 13, "lastLinkId": 18, "lastRerouteId": 0},
+        "revision": 0,
+        "config": {},
+        "name": "Soft negative",
+        "inputNode": {"id": -10, "bounding": [-188, -54, 128, 108]},
+        "outputNode": {"id": -20, "bounding": [60, -34, 128, 68]},
+        "inputs": [
+          {"id": "1d92ff22-b76e-46d5-a15c-0f44328ecf30", "name": "image", "type": "IMAGE", "linkIds": [1], "pos": [51, 24]},
+          {"id": "73b3e1a5-dfe0-4a91-afe7-f8bd44858cc5", "name": "scale_by", "type": "FLOAT", "linkIds": [5], "pos": [51, 44]},
+          {"id": "ab170a8b-8372-4786-8078-85a2e052af15", "name": "blend_factor", "type": "FLOAT", "linkIds": [9], "pos": [51, 64]}
+        ],
+        "outputs": [{"id": "953e3f92-449a-4266-811a-a581e23ee315", "name": "IMAGE", "type": "IMAGE", "linkIds": [10], "pos": [24, 24]}],
+        "widgets": [],
+        "nodes": [
+          {
+            "id": 2,
+            "type": "ImageScaleBy",
+            "pos": [300, 0],
+            "size": [270, 82],
+            "flags": {},
+            "order": 0,
+            "mode": 0,
+            "properties": {},
+            "inputs": [{"name": "image", "type": "IMAGE", "link": 1}, {"name": "scale_by", "type": "FLOAT", "widget": {"name": "scale_by"}, "link": 5}],
+            "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [8]}],
+            "widgets_values": ["nearest-exact", 1],
+            "widgets_values_named": {"upscale_method": "nearest-exact", "scale_by": 1}
+          },
+          {
+            "id": 8,
+            "type": "7cdf97d4-aa78-4eec-8c10-f84d88401348",
+            "pos": [-87, 2],
+            "size": [210, 58],
+            "flags": {},
+            "order": 1,
+            "mode": 0,
+            "properties": {},
+            "inputs": [{"name": "image", "type": "IMAGE", "link": 8}, {"name": "blend_factor", "type": "FLOAT", "widget": {"name": "blend_factor"}, "link": 9}],
+            "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [10]}],
+            "title": "Mix with negative",
+            "widgets_values": [0.5],
+            "widgets_values_named": {"blend_factor": 0.5}
+          }
+        ],
+        "groups": [],
+        "links": [
+          {"id": 8, "origin_id": 2, "origin_slot": 0, "target_id": 8, "target_slot": 0, "type": "IMAGE"},
+          {"id": 10, "origin_id": 8, "origin_slot": 0, "target_id": -20, "target_slot": 0, "type": "IMAGE"},
+          {"id": 1, "origin_id": -10, "origin_slot": 0, "target_id": 2, "target_slot": 0, "type": "IMAGE"},
+          {"id": 5, "origin_id": -10, "origin_slot": 1, "target_id": 2, "target_slot": 1, "type": "FLOAT"},
+          {"id": 9, "origin_id": -10, "origin_slot": 2, "target_id": 8, "target_slot": 1, "type": "FLOAT"}
+        ],
+        "extra": {}
+      }
+    ]
+  },
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

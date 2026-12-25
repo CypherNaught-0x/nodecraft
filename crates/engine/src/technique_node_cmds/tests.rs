@@ -194,3 +194,68 @@ fn an_upgrade_that_changes_the_outputs_keeps_the_history_but_not_the_result() {
     s.dispatch("edit.undo", &json!({})).unwrap();
     assert_eq!(placed(&s).unwrap().active, Some(id));
 }
+
+#[test]
+fn every_older_use_is_upgraded_in_one_step() {
+    let mut s = session_placed();
+    s.dispatch("technique.place", &json!({"canvas": C, "version": V1, "id": id(0x61), "pos": {"x": 0.0, "y": 200.0}})).unwrap();
+    s.dispatch("technique.place", &json!({"canvas": C, "version": V2, "id": id(0x62), "pos": {"x": 0.0, "y": 400.0}})).unwrap();
+    // One wired into the other: its wire comes off once, whichever end lost its port.
+    s.dispatch("edge.connect", &json!({"canvas": C, "edge": {"id": EdgeId::from_bytes([25; 16]), "from": {"node": PLACED, "port": "swapped"}, "to": {"node": id(0x61), "port": "brief"}, "order": 0}}))
+        .unwrap();
+    let before = s.document().clone();
+    let made = s.dispatch("technique.upgrade_all", &json!({"version": V2})).unwrap();
+    assert_eq!(made["nodes"].as_array().unwrap().len(), 2, "the one already on it stays: {made}");
+    assert_eq!((made["disconnected"].clone(), made["dropped_params"].clone()), (json!(2), json!(2)), "{made}");
+    let versions: Vec<u32> = [PLACED, id(0x61), id(0x62)]
+        .iter()
+        .map(|node| technique::interface(s.document().canvases().get(&C).unwrap().nodes().get(node).unwrap()).unwrap().version)
+        .collect();
+    assert_eq!(versions, [2, 2, 2]);
+    assert_eq!(s.enabled("technique.upgrade_all", &json!({"version": V2})).unwrap_err().kind, ErrorKind::Conflict, "nothing older is left");
+    s.dispatch("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.document(), &before);
+}
+
+#[test]
+fn older_uses_past_the_limit_are_reached_by_asking_again() {
+    let mut project = session().document().clone();
+    let kinds = nodecraft_nodes::Registry::builtins().unwrap();
+    let use_of = |version: CanvasId, n: u16| {
+        let interface = technique::interface_of(project.canvases().get(&version).unwrap(), &kinds).unwrap();
+        let mut bytes = [0xee; 16];
+        [bytes[0], bytes[1]] = n.to_be_bytes();
+        let node = kinds.get(technique::ID).unwrap().instantiate_instance(NodeId::from_bytes(bytes), interface.config().unwrap(), &Default::default()).unwrap();
+        Change::AddNode { canvas: C, node }
+    };
+    // As many cards that run the new version come first, in the order they are looked at.
+    let changes: Vec<Change> = (0..1000).map(|n| use_of(V2, n)).chain((1000..2100).map(|n| use_of(V1, n))).collect();
+    Changeset::new(changes).apply(&mut project).unwrap();
+    let mut s = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap();
+    for (upgraded, left) in [(1000, 100), (100, 0)] {
+        let made = s.dispatch("technique.upgrade_all", &json!({"version": V2})).unwrap();
+        assert_eq!((made["nodes"].as_array().unwrap().len(), made["left"].clone()), (upgraded, json!(left)));
+    }
+    assert_eq!(s.enabled("technique.upgrade_all", &json!({"version": V2})).unwrap_err().kind, ErrorKind::Conflict);
+}
+
+/// A card pasted from before a version was undone names a version 2 that is gone. It can't run, and the
+/// version 2 that is here now is what it goes to.
+#[test]
+fn a_card_on_a_version_that_is_gone_goes_to_the_one_with_its_number() {
+    let mut s = session();
+    s.dispatch("technique.place", &json!({"canvas": C, "version": V2, "id": PLACED, "pos": {"x": 0.0, "y": 0.0}})).unwrap();
+    let card = placed(&s).unwrap().clone();
+    // The card, the other Technique and version 2.
+    for _ in 0..3 {
+        s.dispatch("edit.undo", &json!({})).unwrap();
+    }
+    let publish = json!({"canvas": C, "published": OTHER, "seed": id(43), "technique": T, "name": "Swap",
+        "inputs": [{"node": id(1), "name": "Brief"}], "outputs": [{"node": id(2), "name": "Result"}]});
+    assert_eq!(s.dispatch("technique.publish", &publish).unwrap()["version"], json!(2));
+    s.dispatch("node.add", &json!({"canvas": C, "node": card})).unwrap();
+    let made = s.dispatch("technique.upgrade_all", &json!({"version": OTHER})).unwrap();
+    assert_eq!(made["nodes"], json!([{"canvas": C, "node": PLACED}]));
+    assert_eq!(technique::interface(placed(&s).unwrap()).unwrap().canvas, OTHER);
+    assert_eq!(s.enabled("technique.upgrade_all", &json!({"version": OTHER})).unwrap_err().kind, ErrorKind::Conflict, "it runs this one now");
+}

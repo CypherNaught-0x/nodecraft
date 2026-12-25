@@ -1,8 +1,8 @@
 use nodecraft_graph::{
-    Canvas, Change, Changeset, Comment, Edge, Endpoint, Field, Generation, MAX_CHANGES, MAX_VALUE_DEPTH, MAX_VALUE_ITEMS, Node, Port, Position, Project, Skill,
-    SkillSource, Tag,
+    Canvas, CardLayout, Change, Changeset, Comment, Edge, Endpoint, Field, Generation, MAX_CHANGES, MAX_VALUE_DEPTH, MAX_VALUE_ITEMS, Node, Port, Position,
+    Project, Skill, SkillSource, Tag, Version,
 };
-use nodecraft_types::{CanvasId, CommentId, EdgeId, FieldId, GenerationId, Modality, NodeId, PortType, ProjectId, SkillId, TagId, Value};
+use nodecraft_types::{Blake3, CanvasId, CommentId, EdgeId, FieldId, GenerationId, Modality, NodeId, PortType, ProjectId, SkillId, TagId, Value, VersionId};
 use proptest::prelude::*;
 
 fn canvas() -> CanvasId {
@@ -141,6 +141,7 @@ fn all_edit_types_and_annotation_stubs_are_reversible() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     replacement.active = Some(generation.id);
@@ -153,6 +154,7 @@ fn all_edit_types_and_annotation_stubs_are_reversible() {
             Change::SetCanvasTitle { canvas: canvas(), title: "Renamed".into() },
             Change::SetCanvasPrivate { canvas: canvas(), private: true },
             Change::SetCanvasVariationCards { canvas: canvas(), cards: true },
+            Change::SetCanvasCardLayout { canvas: canvas(), layout: CardLayout::Roomy },
             Change::PutField { canvas: canvas(), field: field.clone() },
             Change::PutTag { canvas: canvas(), tag: tag.clone() },
             Change::PutComment { canvas: canvas(), comment: comment.clone() },
@@ -367,9 +369,66 @@ fn skills_put_replace_and_remove_undoably_and_refuse_invalid_ones() {
     assert!(!serde_json::to_string(&project).unwrap().contains("skills"), "a project without skills writes none");
 }
 
+fn version(n: u8, name: String) -> Version {
+    Version {
+        id: VersionId::from_bytes([n; 16]),
+        name,
+        note: String::new(),
+        created_ms: u64::from(n),
+        canvases: 1,
+        cards: 2,
+        state: Blake3::from_bytes([n; 32]),
+        media: [Blake3::from_bytes([9; 32])].into(),
+    }
+}
+
+#[test]
+fn versions_put_replace_and_remove_undoably_and_refuse_invalid_ones() {
+    let mut project = connected_project();
+    let start = project.clone();
+    let put = Changeset::new(vec![Change::PutVersion { version: version(1, "First".into()) }, Change::PutVersion { version: version(2, "First".into()) }]);
+    let undo = put.apply(&mut project).unwrap();
+    assert_eq!(project.versions().len(), 2, "two may have the same name: their dates tell them apart");
+    let rename = Change::PutVersion { version: version(1, "Approved".into()) }.apply(&mut project).unwrap();
+    assert_eq!(project.versions()[&VersionId::from_bytes([1; 16])].name, "Approved");
+    rename.apply(&mut project).unwrap();
+    let before = project.clone();
+    let named = |name: &str| Change::PutVersion { version: version(3, name.into()) };
+    for bad in [
+        named(" "),
+        named("two\nlines"),
+        named(&"n".repeat(nodecraft_graph::MAX_VERSION_NAME_BYTES + 1)),
+        Change::PutVersion { version: Version { note: "n".repeat(nodecraft_graph::MAX_VERSION_NOTE_BYTES + 1), ..version(3, "Long note".into()) } },
+        Change::RemoveVersion { id: VersionId::from_bytes([9; 16]) },
+    ] {
+        assert!(bad.apply(&mut project).is_err(), "{bad:?}");
+        assert_eq!(project, before);
+    }
+    let many = (0..=nodecraft_graph::MAX_VERSIONS).map(|n| Change::PutVersion { version: version(10 + n as u8, format!("v{n}")) }).collect();
+    assert!(Changeset::new(many).apply(&mut project).is_err(), "more than a project keeps");
+    assert_eq!(project, before);
+    let removed = Change::RemoveVersion { id: VersionId::from_bytes([2; 16]) }.apply(&mut project).unwrap();
+    assert_eq!(project.versions().len(), 1);
+    removed.apply(&mut project).unwrap();
+    assert_eq!(project, before);
+    assert!(project.without_versions().versions().is_empty());
+    assert_eq!(project.without_versions().with_versions_of(&project), project);
+    // A document that takes another's place keeps, drops and replaces versions as the target has them.
+    let mut target = start.clone();
+    Change::PutVersion { version: version(1, "Renamed".into()) }.apply(&mut target).unwrap();
+    let mut moved = project.clone();
+    for set in nodecraft_graph::diff::diff(&project, &target).unwrap() {
+        set.apply(&mut moved).unwrap();
+    }
+    assert_eq!(moved, target);
+    undo.apply(&mut project).unwrap();
+    assert_eq!(project, start);
+    assert!(!serde_json::to_string(&project).unwrap().contains("versions"), "a project without versions writes none");
+}
+
 fn arbitrary_change() -> impl Strategy<Value = Change> {
     // Deliberately tiny ID pools generate missing references, collisions, cycles and reuse.
-    (0u8..30, 1u8..5, 1u8..5, 1u8..3, ".{0,16}").prop_map(|(op, n, other, c, text)| {
+    (0u8..34, 1u8..5, 1u8..5, 1u8..3, ".{0,16}").prop_map(|(op, n, other, c, text)| {
         let canvas = CanvasId::from_bytes([c; 16]);
         let id = node_id(n);
         let generation = GenerationId::from_bytes([n; 16]);
@@ -397,6 +456,7 @@ fn arbitrary_change() -> impl Strategy<Value = Change> {
                     items: Vec::new(),
                     settings: Vec::new(),
                     source_versions: Vec::new(),
+                    job_keys: None,
                     incomplete: None,
                 },
             },
@@ -428,7 +488,10 @@ fn arbitrary_change() -> impl Strategy<Value = Change> {
             26 => Change::PutSkill { skill: skill(n, format!("skill {other}")) },
             27 => Change::SetCanvasPrivate { canvas, private: other % 2 == 0 },
             28 => Change::SetCanvasVariationCards { canvas, cards: other % 2 == 0 },
-            _ => Change::RemoveSkill { id: SkillId::from_bytes([n; 16]) },
+            29 => Change::RemoveSkill { id: SkillId::from_bytes([n; 16]) },
+            30 | 31 => Change::PutVersion { version: version(n, text) },
+            32 => Change::SetCanvasCardLayout { canvas, layout: if other % 2 == 0 { CardLayout::Roomy } else { CardLayout::Compact } },
+            _ => Change::RemoveVersion { id: VersionId::from_bytes([n; 16]) },
         }
     })
 }
@@ -480,6 +543,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
     }
@@ -497,6 +561,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         },
     };
@@ -526,6 +591,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         },
@@ -540,6 +606,7 @@ fn generation_edits_preserve_middle_entry_order_and_keep_undo_small() {
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         },
@@ -620,6 +687,7 @@ fn aggregate_parameters_and_history_are_bounded_together() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     assert!(Change::SetNode { canvas: canvas(), node: item }.apply(&mut project).is_err());

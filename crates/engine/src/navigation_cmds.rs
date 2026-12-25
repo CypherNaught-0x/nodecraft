@@ -124,7 +124,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
             id: "canvas.fit_all",
-            label: "Fit all nodes",
+            label: "Fit all cards",
             shortcut: Some("Shift+1"),
             alternate_shortcuts: &[],
             input_schema: empty_schema,
@@ -134,7 +134,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         CommandSpec {
             id: "canvas.fit_selection",
-            label: "Fit selected nodes",
+            label: "Fit selected cards",
             shortcut: Some("Shift+2"),
             alternate_shortcuts: &[],
             input_schema: selection_schema,
@@ -148,7 +148,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: Some("Shift+M"),
             alternate_shortcuts: &[],
             input_schema: empty_schema,
-            params_doc: "{}; toggle the live canvas minimap; session-local view state.",
+            params_doc: "{}; toggle the live canvas minimap; view state, remembered with this app's settings.",
             enabled: |c, v| toggle(c, v).map(|_| ()),
             run: toggle,
         },

@@ -5,6 +5,7 @@
 //! clip whose wire is gone is still listed (and not played) until it is deleted or wired again.
 //! Editing stores the automatic clips too, so each keeps its place from then on. Nothing here runs.
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use crate::wired_media::wired_media;
 use nodecraft_graph::{Change, Changeset, Node};
 use nodecraft_nodes::timeline::{
     self, CONFIG, Caption, Clip, ID, Input, MAX_CAPTIONS, MAX_CLIPS, MAX_STRUCTURAL_CLIPS, MAX_TRACKS, Timeline, Track, TrackKind, Wire,
@@ -39,18 +40,14 @@ fn rendered_count(timeline: &Timeline, wires: &[Wire]) -> usize {
     timeline.resolve(wires).len()
 }
 
-/// The media type and source kind of what `input` takes.
-fn takes(input: Input) -> (&'static str, &'static str) {
-    match input {
-        Input::Clips => ("video/", "source.video"),
-        Input::Audio => ("audio/", "source.audio"),
-        Input::Stills => ("image/", "source.image"),
-    }
-}
-
 fn media(value: &Value, input: Input) -> Option<&AssetRef> {
+    let takes = match input {
+        Input::Clips => "video/",
+        Input::Audio => "audio/",
+        Input::Stills => "image/",
+    };
     match value {
-        Value::Media(asset) if asset.mime.essence().starts_with(takes(input).0) => Some(asset),
+        Value::Media(asset) if asset.mime.essence().starts_with(takes) => Some(asset),
         _ => None,
     }
 }
@@ -65,40 +62,13 @@ pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(Wire
     let incoming = nodecraft_exec::routing::incoming(canvas, c.kinds)?;
     let mut out = Vec::new();
     for input in Input::ALL {
-        let feeds = incoming.feeds.get(&id).into_iter().flatten().filter(|(port, ..)| *port == input.port());
-        for (_, _, from, from_port) in feeds {
-            let items = canvas.nodes().get(from).map(|node| shown(node, from_port, input)).unwrap_or_else(|| vec![None]);
-            out.extend(items.into_iter().map(|v| (Wire::new(input, from.to_string()), v.cloned())));
-            if out.len() > MAX_INPUTS {
-                return Err(Error::new(ErrorKind::InvalidInput, format!("a timeline has more than {MAX_INPUTS} wired inputs: disconnect some before editing")));
-            }
+        let wired = wired_media(canvas, c.kinds, (&incoming, id), input.port(), MAX_INPUTS, &|value| media(value, input));
+        out.extend(wired.into_iter().map(|(origin, media, _)| (Wire::new(input, origin), media)));
+        if out.len() > MAX_INPUTS {
+            return Err(Error::new(ErrorKind::InvalidInput, format!("a timeline has more than {MAX_INPUTS} wired inputs: disconnect some before editing")));
         }
     }
     Ok(out)
-}
-
-/// The media `node` sends on `port` now that `input` takes, one per value a run receives (a
-/// batch's per-item lists flattened, as the planner collects them), and one None without a result.
-fn shown<'a>(node: &'a Node, port: &str, input: Input) -> Vec<Option<&'a AssetRef>> {
-    if node.kind == takes(input).1 {
-        return vec![node.params.get("asset").and_then(|v| media(v, input))];
-    }
-    let result = node.outputs.iter().position(|p| p.name == port).and_then(|index| Some((node.history.iter().find(|g| Some(g.id) == node.active)?, index)));
-    let Some(value) = result.and_then(|(result, index)| result.outputs.get(index).map(|v| (v, !result.items.is_empty()))) else {
-        return vec![None];
-    };
-    match value {
-        (Value::List(items), fanned) => items
-            .iter()
-            .flat_map(|item| match item {
-                Value::List(inner) if fanned => inner.as_slice(),
-                single => std::slice::from_ref(single),
-            })
-            .take(MAX_INPUTS.saturating_add(1))
-            .map(|v| media(v, input))
-            .collect(),
-        (single, _) => vec![media(single, input)],
-    }
 }
 
 /// Each wire into the node, in input order.
@@ -207,7 +177,9 @@ fn list(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     }
     let tracks: Vec<Json> = std::iter::once(TrackKind::Video).chain(shown.tracks.iter().map(|t| t.kind)).map(|kind| json!({"kind": kind})).collect();
     let inputs: Vec<Json> = inputs.into_iter().map(|(wire, media)| json!({"origin": wire.origin, "input": wire.input, "media": media})).collect();
-    Ok(Effect::None { result: json!({"clips": clips, "tracks": tracks, "inputs": inputs, "captions": shown.captions}) })
+    Ok(Effect::None {
+        result: json!({"clips": clips, "tracks": tracks, "inputs": inputs, "captions": shown.captions, "fonts": crate::timeline_fonts::listed(node)}),
+    })
 }
 
 /// Each current clip's last successful use, no later than the selected output. This includes
@@ -497,34 +469,62 @@ fn clip_id() -> Json {
     json!({"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"})
 }
 
-fn clip_fields() -> Map<String, Json> {
-    let time = json!({"type": "integer", "minimum": 0, "maximum": timeline::MAX_US});
-    let position = json!({"type": "integer", "minimum": timeline::MIN_POS, "maximum": timeline::MAX_POS, "description": "Where the picture's centre is, in thousandths of the frame (500 is the middle)."});
-    let crop = json!({"type": "integer", "minimum": 0, "maximum": 899, "description": "Thousandths of the picture cut from this edge; opposite edges leave at least a tenth."});
-    props(json!({
-        "in_us": time, "fade_in_us": time, "fade_out_us": time, "transition_us": time,
-        "out_us": {"type": ["integer", "null"], "minimum": 1, "maximum": timeline::MAX_US, "description": "Where the clip ends in its video; absent or null plays to the video's end."},
-        "volume": {"type": "integer", "minimum": 0, "maximum": timeline::MAX_VOLUME, "description": "Thousandths: 1000 plays the sound as recorded."},
-        "muted": {"type": "boolean"}, "enabled": {"type": "boolean"},
-        "track": {"type": "integer", "minimum": 0, "maximum": MAX_TRACKS, "description": "0 is the main track; 1 the first of the timeline's other tracks."},
-        "at_us": {"type": "integer", "minimum": 0, "maximum": timeline::MAX_US, "description": "Where the clip starts on a track beyond the main one, from the start of the output."},
-        "pos_x": position, "pos_y": position,
-        "scale": {"type": "integer", "minimum": timeline::MIN_SCALE, "maximum": timeline::MAX_SCALE, "description": "Thousandths of the size at which the cropped picture fits the frame."},
-        "crop_left": crop, "crop_top": crop, "crop_right": crop, "crop_bottom": crop,
-        "rotation": {"type": "integer", "minimum": -180, "maximum": 180, "description": "Clockwise degrees about the picture's centre."},
-        "opacity": {"type": "integer", "minimum": 0, "maximum": timeline::UNIT, "description": "Thousandths: 1000 is opaque."},
-        "speed": {"type": "integer", "minimum": timeline::MIN_SPEED, "maximum": timeline::MAX_SPEED, "description": "Playback rate in thousandths: 2000 plays twice as fast. Not for stills."},
-    }))
+/// A whole number from `min` to `max`.
+fn whole(min: i64, max: u64) -> Json {
+    json!({"type": "integer", "minimum": min, "maximum": max})
 }
+
+/// `schema`, saying what it is about.
+pub(crate) fn about(mut schema: Json, says: &str) -> Json {
+    schema["description"] = says.into();
+    schema
+}
+
+/// An object of `properties` and nothing else.
+pub(crate) fn only(required: &[&str], properties: Json) -> Json {
+    json!({"type": "object", "additionalProperties": false, "required": required, "properties": properties})
+}
+
+fn clip_fields() -> Map<String, Json> {
+    use timeline::{MAX_POS, MAX_SCALE, MAX_SPEED, MAX_US, MAX_VOLUME, MIN_POS, MIN_SCALE, MIN_SPEED, UNIT};
+    let bool = || json!({"type": "boolean"});
+    let mut end = whole(1, MAX_US);
+    end["type"] = json!(["integer", "null"]);
+    let fields = [
+        ("in_us", whole(0, MAX_US), ""),
+        ("fade_in_us", whole(0, MAX_US), ""),
+        ("fade_out_us", whole(0, MAX_US), ""),
+        ("transition_us", whole(0, MAX_US), ""),
+        ("out_us", end, "Where the clip ends in its video; absent or null plays to the video's end."),
+        ("volume", whole(0, MAX_VOLUME.into()), "Thousandths: 1000 plays the sound as recorded."),
+        ("muted", bool(), ""),
+        ("enabled", bool(), ""),
+        ("track", whole(0, MAX_TRACKS as u64), "0 is the main track; 1 the first of the timeline's other tracks."),
+        ("at_us", whole(0, MAX_US), "Where the clip starts on a track beyond the main one, from the start of the output."),
+        ("pos_x", whole(MIN_POS.into(), MAX_POS.unsigned_abs().into()), CENTRE),
+        ("pos_y", whole(MIN_POS.into(), MAX_POS.unsigned_abs().into()), CENTRE),
+        ("scale", whole(MIN_SCALE.into(), MAX_SCALE.into()), "Thousandths of the size at which the cropped picture fits the frame."),
+        ("crop_left", whole(0, 899), CROP),
+        ("crop_top", whole(0, 899), CROP),
+        ("crop_right", whole(0, 899), CROP),
+        ("crop_bottom", whole(0, 899), CROP),
+        ("rotation", whole(-180, 180), "Clockwise degrees about the picture's centre."),
+        ("opacity", whole(0, UNIT.into()), "Thousandths: 1000 is opaque."),
+        ("speed", whole(MIN_SPEED.into(), MAX_SPEED.into()), "Playback rate in thousandths: 2000 plays twice as fast. Not for stills."),
+    ];
+    fields.into_iter().map(|(name, schema, says)| (name.to_owned(), if says.is_empty() { schema } else { about(schema, says) })).collect()
+}
+
+const CENTRE: &str = "Where the picture's centre is, in thousandths of the frame (500 is the middle).";
+const CROP: &str = "Thousandths of the picture cut from this edge; opposite edges leave at least a tenth.";
 
 fn clip_schema() -> Json {
     let mut properties = clip_fields();
     properties.insert("id".into(), clip_id());
-    properties
-        .insert("origin".into(), json!({"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "The id of the node the media comes from."}));
+    properties.insert("origin".into(), about(clip_id(), "The id of the node the media comes from."));
     properties.insert("nth".into(), json!({"type": "integer", "minimum": 0, "description": "Which of that node's media on this input, from 0."}));
     properties.insert("input".into(), json!({"enum": ["clips", "audio", "stills"], "description": "The port the media is wired into; clips when absent."}));
-    json!({"type": "object", "additionalProperties": false, "required": ["id", "origin"], "properties": properties})
+    only(&["id", "origin"], properties.into())
 }
 
 pub(crate) fn object(required: &[&str], mut properties: Map<String, Json>) -> Json {
@@ -551,7 +551,7 @@ fn track_kind() -> Json {
 }
 
 fn set_schema() -> Json {
-    let track = json!({"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": track_kind()}});
+    let track = only(&["kind"], json!({"kind": track_kind()}));
     object(
         &["clips"],
         props(json!({
@@ -594,7 +594,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: list_schema,
-            params_doc: "{canvas, id: Timeline NodeId} -> {clips, tracks, inputs, captions}; every clip: the stored ones and a whole clip for each wired video, sound or picture no stored clip names. A clip is {id, origin, input, nth, track, at_us, in_us, out_us?, fade_in_us, fade_out_us, volume, muted, transition_us, enabled, pos_x, pos_y, scale, crop_left, crop_top, crop_right, crop_bottom, rotation, opacity, speed, wired, media_us, source_hash, rendered_sources, rendered_generation}: input the port its media is wired into (clips, audio or stills), track 0 the main track (its clips play in list order) or another track (its clips start at at_us), times in microseconds into its media, out_us absent to play to the end (a still's length), volume in thousandths, transition_us the cross-fade into the next main-track clip (0 cuts), pos_x/pos_y the picture's centre in thousandths of the frame (500 the middle), scale thousandths of the size that fits the frame, crop_* thousandths cut from each edge, rotation clockwise degrees, opacity thousandths, speed the playback rate in thousandths (fades and transitions are in played time, in_us and out_us in the media's), wired whether its media is connected now and media_us the video's or sound's length when known. source_hash is the current wired asset's content hash (null when unknown); rendered_sources lists {role, hash, item?} from this clip's last recorded use at or before the selected output history entry; rendered_generation names that entry or is null. Disabled or disconnected clips keep their earlier recorded use while that history is retained. The list is empty without an eligible recorded use and never borrows future history. These hashes do not keep old media bytes alive. tracks lists every track as {kind: video|audio}, the main track first: video tracks draw over the ones before them, audio tracks mix in. inputs lists each wired item in input order as {origin, input, media}: the node it comes from, its port and the asset it shows now (null until that node has a result). captions lists the text drawn over the picture, in drawing order (see timeline.caption_add), every field included.",
+            params_doc: "{canvas, id: Timeline NodeId} -> {clips, tracks, inputs, captions, fonts}; every clip: the stored ones and a whole clip for each wired video, sound or picture no stored clip names. A clip is {id, origin, input, nth, track, at_us, in_us, out_us?, fade_in_us, fade_out_us, volume, muted, transition_us, enabled, pos_x, pos_y, scale, crop_left, crop_top, crop_right, crop_bottom, rotation, opacity, speed, wired, media_us, source_hash, rendered_sources, rendered_generation}: input the port its media is wired into (clips, audio or stills), track 0 the main track (its clips play in list order) or another track (its clips start at at_us), times in microseconds into its media, out_us absent to play to the end (a still's length), volume in thousandths, transition_us the cross-fade into the next main-track clip (0 cuts), pos_x/pos_y the picture's centre in thousandths of the frame (500 the middle), scale thousandths of the size that fits the frame, crop_* thousandths cut from each edge, rotation clockwise degrees, opacity thousandths, speed the playback rate in thousandths (fades and transitions are in played time, in_us and out_us in the media's), wired whether its media is connected now and media_us the video's or sound's length when known. source_hash is the current wired asset's content hash (null when unknown); rendered_sources lists {role, hash, item?} from this clip's last recorded use at or before the selected output history entry; rendered_generation names that entry or is null. Disabled or disconnected clips keep their earlier recorded use while that history is retained. The list is empty without an eligible recorded use and never borrows future history. These hashes do not keep old media bytes alive. tracks lists every track as {kind: video|audio}, the main track first: video tracks draw over the ones before them, audio tracks mix in. inputs lists each wired item in input order as {origin, input, media}: the node it comes from, its port and the asset it shows now (null until that node has a result). captions lists the text drawn over the picture, in drawing order (see timeline.caption_add), every field included. fonts lists the fonts the card holds for them as {name, font} (see timeline.font_add).",
             enabled: always,
             run: list,
         },

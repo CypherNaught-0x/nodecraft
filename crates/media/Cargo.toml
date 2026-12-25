@@ -29,6 +29,14 @@ craft-pdf = { workspace = true, optional = true, features = ["write-pdf"] }
 # Geometry types in the PDF reader's device interface (the version hayro-interpret uses).
 kurbo = { version = "0.13", optional = true }
 
+# Text chunks in PNG files: zlib and the chunk checksum, both already in the tree (through `png`
+# and `zip`), used here without a second PNG decoder.
+flate2 = { workspace = true }
+crc32fast = "=1.5.2"
+# Reads embedded ICC profiles (BSD-3-Clause OR Apache-2.0); already in the tree through `image` and
+# `hayro-interpret`. The conversion itself is scalar code here, so every machine makes the same pixels.
+moxcms = { version = "=0.8.1", default-features = false }
+
 # Shared static SVG renderer; exact existing permissive versions, no system resources/fonts.
 resvg = { version = "=0.45.1", default-features = false }
 roxmltree = "=0.20.0"

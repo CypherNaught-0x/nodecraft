@@ -26,9 +26,12 @@ fn model(document: Option<DocumentUse>) -> GenerationModel {
         audio: None,
         edit: None,
         document,
+        reads: None,
     };
     GenerationModel {
         style_family: None,
+        retired_values: Vec::new(),
+        hashed_params: Default::default(),
         id: MODEL.into(),
         provider: "mock".into(),
         remote: "mock-reader".into(),

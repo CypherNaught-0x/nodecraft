@@ -30,13 +30,30 @@ fn version(kinds: &Registry) -> Canvas {
         description: String::new(),
         category: String::new(),
         tags: Vec::new(),
-        inputs: vec![TechniquePort { name: "Brief text".into(), description: String::new(), node: BRIEF, port: "out".into(), port_type: text() }],
-        outputs: vec![TechniquePort { name: "Swapped".into(), description: String::new(), node: REPLACE, port: "out".into(), port_type: text() }],
-        params: vec![TechniqueParam { name: "Find".into(), description: String::new(), node: REPLACE, param: "find".into() }],
+        inputs: vec![TechniquePort { name: "Brief text".into(), description: String::new(), node: BRIEF, port: "out".into(), port_type: text(), key: None }],
+        outputs: vec![TechniquePort { name: "Swapped".into(), description: String::new(), node: REPLACE, port: "out".into(), port_type: text(), key: None }],
+        params: vec![TechniqueParam { name: "Find".into(), description: String::new(), node: REPLACE, param: "find".into(), key: None }],
         source: None,
         retired: false,
     };
     Canvas::technique(VERSION, "Swap v2", technique, vec![brief, replace], vec![edge]).unwrap()
+}
+
+#[test]
+fn a_stored_key_outlives_its_name_and_is_never_given_twice() {
+    assert_eq!(keys([("Photo", None), ("Photo!", None)]), ["photo", "photo_2"]);
+    assert_eq!(keys([("Photo", None), ("Portrait", Some("photo"))]), ["photo_2", "photo"], "a new port doesn't take over an old one's wires");
+    let kinds = Registry::builtins().unwrap();
+    let mut info = version(&kinds).technique_info().unwrap().clone();
+    info.inputs[0].name = "What to swap in".into();
+    info.inputs[0].key = Some("brief_text".into());
+    info.params[0].name = "Word".into();
+    info.params[0].key = Some("find".into());
+    let made = version(&kinds);
+    let renamed = Canvas::technique(VERSION, "Swap v3", info, made.nodes().values().cloned().collect(), made.edges().values().cloned().collect()).unwrap();
+    let interface = interface_of(&renamed, &kinds).unwrap();
+    assert_eq!((interface.inputs[0].port.as_str(), interface.inputs[0].name.as_str()), ("brief_text", "What to swap in"));
+    assert_eq!((interface.params[0].name.as_str(), interface.params[0].label.as_str()), ("find", "Word"));
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nodecraft_engine::Session;
 use nodecraft_engine::provider_setup::{self, HostEnv, Readiness};
-use nodecraft_engine::secrets::KeyringStore;
+use nodecraft_engine::secrets::{KeyringStore, SecretStore};
 use nodecraft_engine::settings::ProviderSettings;
 use nodecraft_providers::Provider;
 use nodecraft_types::{Error, ErrorKind};
@@ -23,13 +23,18 @@ pub fn command(args: &[String]) -> std::process::ExitCode {
 
 /// The host's maker over the keychain and `settings`, as the app builds adapters.
 pub fn keychain_maker(settings: ProviderSettings) -> Result<impl FnMut(&str) -> Result<Arc<dyn Provider>, Readiness>, Error> {
+    maker_with(KeyringStore, settings)
+}
+
+/// [`keychain_maker`], its keys read from `keys`.
+pub(crate) fn maker_with(keys: impl SecretStore, settings: ProviderSettings) -> Result<impl FnMut(&str) -> Result<Arc<dyn Provider>, Readiness>, Error> {
     let http: Arc<dyn nodecraft_providers::http::Http> =
         Arc::new(nodecraft_providers::http::ReqwestHttp::new().map_err(|e| Error::new(ErrorKind::Unsupported, e.message))?);
     let start = std::time::Instant::now();
     let now_ms: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(move || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
-    let progress: Arc<dyn nodecraft_providers::comfyui::progress::Feeds> = Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds);
+    let progress: Arc<dyn nodecraft_providers::comfyui::progress::Feeds> = Arc::new(nodecraft_providers::comfyui::progress::native::NativeFeeds::default());
     Ok(move |adapter: &str| {
-        let env = HostEnv { keys: &KeyringStore, http: http.clone(), settings: &settings, now_ms: now_ms.clone(), progress: Some(progress.clone()) };
+        let env = HostEnv { keys: &keys, http: http.clone(), settings: &settings, now_ms: now_ms.clone(), progress: Some(progress.clone()) };
         provider_setup::make(adapter, &env)
     })
 }

@@ -46,8 +46,9 @@ struct File {
     state: Option<String>,
 }
 
-/// A reply that isn't a success becomes the error a person can act on.
-pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool) -> Result<(), ProviderError> {
+/// A reply that isn't a success becomes the error a person can act on. `about` is the request it
+/// answers: a file to check on is a video already made and billed.
+pub(super) fn check(reply: &HttpResponse, l: Limits, about: About, key: &Secret) -> Result<(), ProviderError> {
     if reply.body.len() > l.response_bytes {
         return Err(malformed("the Gemini reply exceeds its byte limit"));
     }
@@ -65,18 +66,22 @@ pub(super) fn check(reply: &HttpResponse, l: Limits, paid: bool) -> Result<(), P
         503 => ErrorKind::Busy,
         _ => ErrorKind::Server,
     };
+    let paid = about == About::Create;
+    let refused = paid && crate::gemini_error::refused_create(reply);
     let message = match (paid, reply.status) {
+        (true, 400) if refused => "Gemini refused the video request",
+        (true, 401 | 403) if refused => "Gemini refused the key for this model",
+        (true, 402) if refused => "the Google account needs billing set up or credit",
+        (true, 404) if refused => "Gemini has no such video model for this key",
+        (true, 429) if refused => "Gemini's limit for this key is used up for now; try again shortly",
         (true, _) => "the Gemini video request failed; it may have been billed",
-        (false, 404 | 410) => "the Gemini video file is gone; Google keeps files for two days",
-        (false, _) => "the Gemini video file check failed",
+        (false, 404 | 410) => "the Gemini video file is gone, but the video was billed; Google keeps files for two days",
+        (false, _) => "the Gemini video file check failed; the video was billed",
     };
-    let mut error = ProviderError::new(kind, format!("{message} (HTTP {})", reply.status));
-    error.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|n| n.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    // Google's own words say what to change in a request it refused.
+    let why = if refused { crate::gemini_error::why(reply, key) } else { String::new() };
+    let mut error = ProviderError::new(kind, crate::reason::because(&format!("{message} (HTTP {})", reply.status), &why));
+    error.retry_after_ms = crate::common::retry_after(reply);
     Err(error)
 }
 /// The file id in a file reference: `files/<id>`, or any path on the API's origin ending in

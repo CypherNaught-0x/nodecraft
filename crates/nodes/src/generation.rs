@@ -10,7 +10,7 @@ use crate::{
 use nodecraft_graph::{Node, Port};
 use nodecraft_types::{
     AssetRef, AudioOverrun, AudioUse, ConnectedText, Contract, DocumentUse, Error, ErrorKind, Modality, NodeId, ParamControl, ParamOwner, ParamSchema,
-    ParamSpec, ParamValues, PortType, ResolvedParams, TextPrecedence, Value, VideoEdit, compose_text,
+    ParamSpec, ParamValues, PortType, ReadingUse, ResolvedParams, TextPrecedence, Value, VideoEdit, compose_text,
 };
 use std::{
     borrow::Cow,
@@ -35,6 +35,9 @@ pub const PROMPT: &str = "prompt";
 /// Longest typed prompt a generation card holds, in bytes.
 pub const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_PROMPTS: usize = 1024;
+/// How the error of a card ends whose provider isn't there. A window that says which key or server is
+/// missing leaves it out.
+pub const NO_ROUTE: &str = "provider route is not configured";
 
 mod known;
 
@@ -56,7 +59,7 @@ pub fn kind_for(output: Modality) -> Option<&'static str> {
 }
 
 /// Original provider role cardinality; wire-to-prompt composition is a separate operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GenerationRole {
     pub role: String,
     pub modality: Modality,
@@ -64,7 +67,7 @@ pub struct GenerationRole {
     pub max: u16,
     pub inline: bool,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GenerationMode {
     pub id: ModeId,
     pub inputs: Vec<GenerationRole>,
@@ -76,6 +79,10 @@ pub struct GenerationMode {
     pub edit: Option<VideoEdit>,
     /// How it reads wired PDFs, when it takes them (#591).
     pub document: Option<DocumentUse>,
+    /// What a text mode promises about reading its inputs (#84): its context window, and how it
+    /// samples a wired video. Planning refuses a prompt clearly past the window, and a video of
+    /// a type it doesn't list or longer than the frames it reads, before anything is quoted.
+    pub reads: Option<ReadingUse>,
 }
 impl GenerationMode {
     /// Whether this mode sends the model setting `name`.
@@ -83,7 +90,7 @@ impl GenerationMode {
         self.params.as_ref().is_none_or(|names| names.iter().any(|n| n == name))
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct GenerationModel {
     pub id: String,
     pub provider: String,
@@ -92,9 +99,44 @@ pub struct GenerationModel {
     pub modes: Vec<GenerationMode>,
     /// The base-model family of the styles it trains or takes (#167).
     pub style_family: Option<String>,
+    /// Choices of its settings the provider has switched off (#1221). Left out of
+    /// [`Self::version`] when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub retired_values: Vec<RetiredValue>,
+    /// Settings as input hashes keep seeing them, where that differs from `parameters` (#1221).
+    /// Not part of [`Self::version`]: they change nothing a run does.
+    #[serde(skip)]
+    pub hashed_params: ParamSchema,
+}
+/// A choice a setting no longer lists because the model's provider switched it off (#1221). A card
+/// saved with it opens, copies and edits as it is, is refused before a run is quoted, and takes
+/// `replacement` from [`NodeKind::migrate`], never by itself.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RetiredValue {
+    pub param: String,
+    pub value: String,
+    pub replacement: String,
+    /// What the card says: what happened, and what to do.
+    pub notice: String,
+    /// What it says after taking the replacement.
+    pub replaced: String,
+}
+impl GenerationModel {
+    /// The first setting in `params` that holds a switched-off choice.
+    pub fn retired_value(&self, params: &ParamValues) -> Option<&RetiredValue> {
+        self.retired_values.iter().find(|retired| matches!(params.get(&retired.param), Some(Value::Text(value)) if *value == retired.value))
+    }
+    /// A digest of this definition: the same for equal definitions on every machine, and
+    /// different once the model's modes, settings or provider name change behind its id.
+    fn version(&self) -> Result<String, Error> {
+        let bytes = serde_json::to_vec(self).map_err(|_| invalid("the model definition can't be versioned"))?;
+        // 128 bits: it tells versions of one model apart, it is not a security boundary.
+        Ok(blake3::hash(&bytes).to_hex().chars().take(32).collect())
+    }
 }
 struct Definition {
     model: GenerationModel,
+    version: String,
     descriptor: NodeDescriptor,
     contract: NodeContract,
 }
@@ -167,6 +209,12 @@ fn earlier(output: Modality, base: &NodeDescriptor, descriptor: &NodeDescriptor,
 fn saved_earlier(output: Modality, base: &[Port], current: &[Port], saved: &[Port]) -> bool {
     output == Modality::Text && saved == base && saved.len() < current.len() && current.starts_with(saved)
 }
+/// Whether no mode of a model takes more than one file as `role`, so a batch can only mean one run
+/// per file.
+fn takes_one(modes: &[GenerationMode], role: &str) -> bool {
+    modes.iter().flat_map(|mode| &mode.inputs).filter(|input| input.role == role).all(|input| input.max <= 1)
+}
+
 /// What a kind's messages call its output, so image wording stays exactly as it was.
 fn noun(output: Modality) -> &'static str {
     match output {
@@ -217,6 +265,9 @@ impl GenerationKind {
     fn unavailable(&self) -> Error {
         said(ErrorKind::Unsupported, self.output, "selected {noun} model is unavailable; choose a supported catalog model")
     }
+    fn unchosen(&self) -> Error {
+        said(ErrorKind::InvalidInput, self.output, "no {noun} model is chosen; choose one on the card")
+    }
     fn making(output: Modality, models: Vec<GenerationModel>, snapshot: [u8; 32]) -> Result<Self, Error> {
         let id = kind_for(output).ok_or_else(|| Error::new(ErrorKind::Unsupported, "generation of this modality is not supported"))?;
         if models.len() > 4096 {
@@ -235,6 +286,8 @@ impl GenerationKind {
                 || model.modes.is_empty()
                 || model.modes.len() > 32
                 || model.style_family.as_deref().is_some_and(|family| !nodecraft_types::style_family(family))
+                || !model.retired_values.iter().all(|retired| retired_fits(&model.parameters.schema, retired))
+                || !model.hashed_params.params.iter().all(|spec| model.parameters.schema.params.iter().any(|own| own.name == spec.name))
             {
                 return Err(bad(output, "invalid {noun} model definition"));
             }
@@ -279,6 +332,13 @@ impl GenerationKind {
                 }) {
                     return Err(bad(output, "a {noun} mode describes PDFs it doesn't take"));
                 }
+                if mode.reads.as_ref().is_some_and(|reads| {
+                    output != Modality::Text
+                        || reads.validate().is_err()
+                        || reads.frames.is_some() != mode.inputs.iter().any(|role| role.modality == Modality::Video)
+                }) {
+                    return Err(bad(output, "a {noun} mode describes reading it can't do"));
+                }
                 if mode.edit.as_ref().is_some_and(|edit| {
                     output != Modality::Video
                         || !mode.inputs.iter().any(|role| role.role == edit.role && role.modality == Modality::Video && role.min == 1 && role.max == 1)
@@ -307,8 +367,10 @@ impl GenerationKind {
                     min: 0,
                     max: Some(if p.name == PROMPT { 1024 } else { 255 }),
                     // A batch of prompts makes one result per prompt (an answer, or a list of
-                    // media that a list port downstream flattens, #519); media roles collect.
-                    fans_out: p.name == PROMPT,
+                    // media that a list port downstream flattens, #519), and so does a batch into
+                    // a role that takes one file, such as a first frame (#1248): together its
+                    // files would only be refused. Roles taking several collect them.
+                    fans_out: p.name == PROMPT || takes_one(&model.modes, &p.name),
                 })
                 .collect();
             contract.modes = model
@@ -331,7 +393,8 @@ impl GenerationKind {
             descriptor.validate()?;
             contract.validate(&descriptor)?;
             let model_id = model.id.clone();
-            if definitions.insert(model_id, Definition { model, descriptor, contract }).is_some() {
+            let version = model.version()?;
+            if definitions.insert(model_id, Definition { model, version, descriptor, contract }).is_some() {
                 return Err(bad(output, "duplicate {noun} model"));
             }
         }
@@ -378,9 +441,17 @@ impl GenerationKind {
     pub fn model(&self, id: &str) -> Option<&GenerationModel> {
         self.definitions.get(id).map(|d| &d.model)
     }
+    /// The setting of `node` that holds a choice its model's provider has switched off.
+    pub fn retired_value(&self, node: &Node) -> Option<&RetiredValue> {
+        self.definition(node).ok()?.model.retired_value(&node.params)
+    }
     /// Every model this kind defines, by id.
     pub fn models(&self) -> impl Iterator<Item = &GenerationModel> {
         self.definitions.values().map(|d| &d.model)
+    }
+    /// The catalog entry model `id` has now, as results record it.
+    pub fn entry(&self, id: &str) -> Option<nodecraft_graph::CatalogEntry> {
+        self.definitions.get(id).map(|d| nodecraft_graph::CatalogEntry { model: d.model.id.clone(), version: d.version.clone() })
     }
     /// Borrow immutable destination layout/contracts without constructing a candidate node.
     pub fn model_descriptor(&self, id: &str) -> Option<&NodeDescriptor> {
@@ -390,8 +461,11 @@ impl GenerationKind {
         self.definitions.get(id).map(|d| &d.contract)
     }
     fn definition(&self, node: &Node) -> Result<&Definition, Error> {
-        let Some(Value::Text(id)) = node.params.get(MODEL) else {
-            return Err(self.unavailable());
+        let id = match node.params.get(MODEL) {
+            Some(Value::Text(id)) => id,
+            // Nobody chose one yet, unlike a saved choice the catalog no longer has.
+            None => return Err(self.unchosen()),
+            Some(_) => return Err(self.unavailable()),
         };
         self.definitions.get(id).ok_or_else(|| self.unavailable())
     }
@@ -429,6 +503,14 @@ impl GenerationKind {
         Ok(candidate)
     }
 }
+/// Whether `retired` is a choice its setting no longer lists, with a replacement it does.
+fn retired_fits(schema: &ParamSchema, retired: &RetiredValue) -> bool {
+    let lists = |wanted: &str| match schema.params.iter().find(|spec| spec.name == retired.param).map(|spec| &spec.control) {
+        Some(ParamControl::Choice { options }) => Some(options.iter().any(|option| option.value == wanted)),
+        _ => None,
+    };
+    lists(&retired.value) == Some(false) && lists(&retired.replacement) == Some(true)
+}
 impl NodeKind for GenerationKind {
     fn contract(&self, descriptor: &NodeDescriptor) -> NodeContract {
         let mut contract = NodeContract::derive(descriptor);
@@ -444,21 +526,39 @@ impl NodeKind for GenerationKind {
     fn definition_snapshot(&self) -> Option<[u8; 32]> {
         Some(self.snapshot)
     }
+    fn catalog_entry(&self, node: &Node) -> Option<nodecraft_graph::CatalogEntry> {
+        match node.params.get(MODEL) {
+            Some(Value::Text(id)) => self.entry(id),
+            _ => None,
+        }
+    }
     fn instance<'a>(&'a self, node: &Node) -> Result<Cow<'a, NodeDescriptor>, Error> {
         Self::version(node)?;
         let Ok(d) = self.definition(node) else { return Ok(Cow::Borrowed(&self.base)) };
         Ok(earlier(self.output, &self.base, &d.descriptor, node).map_or(Cow::Borrowed(&d.descriptor), Cow::Owned))
     }
     /// A card saved before its model gained an input role (a vision mode, #592) takes the new
-    /// ports; the inputs it had keep their place and wires.
+    /// ports; the inputs it had keep their place and wires. One that holds a switched-off choice
+    /// (#1221) takes its replacement, and the warning says so.
     fn migrate(&self, node: &Node) -> Result<Option<NodeMigration>, Error> {
         let Ok(d) = self.definition(node) else { return Ok(None) };
-        if earlier(self.output, &self.base, &d.descriptor, node).is_none() {
+        let ports = earlier(self.output, &self.base, &d.descriptor, node).is_some();
+        if !ports && d.model.retired_value(&node.params).is_none() {
             return Ok(None);
         }
         let mut node = node.clone();
-        node.inputs = d.descriptor.inputs.clone();
-        Ok(Some(NodeMigration { node, warnings: Vec::new() }))
+        if ports {
+            node.inputs = d.descriptor.inputs.clone();
+        }
+        let mut warnings = Vec::new();
+        // Each replacement is a listed choice, so none is replaced twice.
+        for retired in &d.model.retired_values {
+            if matches!(node.params.get(&retired.param), Some(Value::Text(value)) if *value == retired.value) {
+                node.params.insert(retired.param.clone(), Value::Text(retired.replacement.clone()));
+                warnings.push(retired.replaced.clone());
+            }
+        }
+        Ok(Some(NodeMigration { node, warnings }))
     }
     fn instance_contract(&self, node: &Node) -> Result<NodeContract, Error> {
         node.validate_payload()?;
@@ -468,6 +568,21 @@ impl NodeKind for GenerationKind {
             Err(_) => Ok(self.contract(&self.base)),
         }
     }
+    /// A check only refuses a run, and `hashed_params` stands for the settings whose definition
+    /// changed after results were made with it, so neither makes a finished result stale.
+    fn identity_contract(&self, node: &Node) -> Result<NodeContract, Error> {
+        let mut contract = self.instance_contract(node)?;
+        let hashed = self.definition(node).map(|d| d.model.hashed_params.params.as_slice()).unwrap_or_default();
+        for group in &mut contract.owned_groups {
+            group.checks.clear();
+            for spec in &mut group.schema.params {
+                if let Some(earlier) = hashed.iter().find(|earlier| earlier.name == spec.name) {
+                    *spec = earlier.clone();
+                }
+            }
+        }
+        Ok(contract)
+    }
     fn validate_instance(&self, node: &Node, ready: bool) -> Result<ResolvedParams, Error> {
         node.validate_payload()?;
         Self::version(node)?;
@@ -475,6 +590,23 @@ impl NodeKind for GenerationKind {
         let inputs = node.inputs == d.descriptor.inputs || saved_earlier(self.output, &self.base.inputs, &d.descriptor.inputs, &node.inputs);
         if node.kind != self.id || !inputs || node.outputs != d.descriptor.outputs {
             return Err(invalid("generation ports do not match the selected model"));
+        }
+        if let Some(retired) = d.model.retired_value(&node.params) {
+            if ready {
+                return Err(Error::new(ErrorKind::Unsupported, retired.notice.clone()));
+            }
+            // The card opens, copies and edits as it was saved: everything else is checked, and the
+            // choice itself is kept, so a result made with it is hashed as it was.
+            let mut params = node.params.clone();
+            let mut kept = Vec::new();
+            for retired in &d.model.retired_values {
+                if let Some(value) = params.get_mut(&retired.param).filter(|value| matches!(value, Value::Text(text) if *text == retired.value)) {
+                    kept.push((retired.param.clone(), std::mem::replace(value, Value::Text(retired.replacement.clone()))));
+                }
+            }
+            let mut resolved = d.contract.resolve(&params, ready)?.into_identity(ready)?;
+            resolved.values.extend(kept);
+            return Ok(resolved);
         }
         // Generation submits through submission() in plan; visible is only its identity.
         d.contract.resolve(&node.params, ready)?.into_identity(ready)
@@ -543,6 +675,10 @@ impl NodeKind for GenerationKind {
     fn check_known_inputs(&self, ctx: &crate::PreflightCtx<'_>) -> Result<(), Error> {
         self.check_known_media(ctx)
     }
+    /// One model call, whatever text or media its inputs bring.
+    fn fixed_jobs(&self, _: &Node) -> Option<usize> {
+        Some(1)
+    }
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
         self.validate_instance(ctx.node, true)?;
         let definition = self.definition(ctx.node)?;
@@ -605,10 +741,13 @@ impl NodeKind for GenerationKind {
             None if !mentioned.is_empty() => return Err(bad(self.output, "this {noun} model takes no prompt, so it can't use @mentions")),
             None => None,
         };
+        if let (Some(reads), Some(prompt)) = (&mode.reads, &prompt) {
+            reads.context_fits(&definition.model.id, prompt.len())?;
+        }
         let target = ctx
             .targets
             .get(ctx.node.id, &definition.model.provider)
-            .ok_or_else(|| said(ErrorKind::Unsupported, self.output, "{noun} provider route is not configured"))?;
+            .ok_or_else(|| said(ErrorKind::Unsupported, self.output, &format!("{{noun}} {NO_ROUTE}")))?;
         // A mode that doesn't take a setting (an audio-driven clip has no duration) never sends
         // it, whatever the card holds; the card keeps it for the modes that do.
         let mut params = definition.model.parameters.resolve_selected(&ctx.node.params, true)?.submission()?;
@@ -685,6 +824,12 @@ fn media_fits<'a>(model: &GenerationModel, mode: &GenerationMode, media: impl It
     }
     if let Some(document) = &mode.document {
         document_fits(document, media.clone())?;
+    }
+    if let Some(reads) = &mode.reads {
+        for (role, asset) in media.filter(|(_, asset)| Modality::Video.accepts_mime(asset.mime.essence())) {
+            reads.video_type_fits(role, asset.mime.essence())?;
+            reads.frames_fit(role, asset.meta.duration_ms)?;
+        }
     }
     Ok(())
 }

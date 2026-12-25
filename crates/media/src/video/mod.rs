@@ -5,13 +5,17 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
     time::Duration,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+mod foreign;
+#[cfg(not(target_arch = "wasm32"))]
+mod hdr;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,12 +23,16 @@ mod probe;
 mod timeline;
 pub use timeline::{
     ComposeCaption, ComposeClip, ComposeSpec, Effect, Key, Look, MAX_BLUR, MAX_CAPTIONS, MAX_CLIPS, MAX_DURATION_US, MAX_PLACED_SIDE, MAX_SPEED, MAX_VOLUME,
-    MIN_SPEED, MIN_TRANSITION_US, Placement, Quality, Source, layer_room_us,
+    MIN_SPEED, MIN_TRANSITION_US, Placement, Quality, Source, VideoFormat, layer_room_us,
 };
 #[cfg(not(target_arch = "wasm32"))]
 mod process;
 mod quota;
+#[cfg(not(target_arch = "wasm32"))]
+mod version;
 use quota::Lease;
+#[cfg(not(target_arch = "wasm32"))]
+pub use version::{Tool, tool_version};
 
 /// Public-safe errors; tool stderr, paths and input metadata are never included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +44,11 @@ pub enum VideoError {
     Unavailable,
     Unsupported,
     InvalidMetadata,
+    /// The tools can decode this video, but it isn't one of the kinds that are edited: it has to
+    /// be converted first. The job's detail names what it is.
+    NeedsConversion,
+    /// No encoder for the asked-for output format works on this computer.
+    NoEncoder,
     NoFrame,
     Cancelled,
     Timeout,
@@ -53,6 +66,8 @@ impl std::fmt::Display for VideoError {
             Self::Unavailable => "configured video tools are unavailable",
             Self::Unsupported => "video capability is unsupported",
             Self::InvalidMetadata => "video metadata is invalid or unsupported",
+            Self::NeedsConversion => "video needs converting before it can be edited",
+            Self::NoEncoder => "no working encoder for this video format",
             Self::NoFrame => "no video frame at this time",
             Self::Cancelled => "video operation cancelled",
             Self::Timeout => "video operation timed out",
@@ -209,6 +224,9 @@ pub struct AudioMetadata {
     pub(crate) codec: &'static str,
     pub(crate) format_start: i128,
     pub(crate) stream_start: i128,
+    /// How long after the file's picture the sound starts, in microseconds: 0 unless it was
+    /// staged as a video's sound track, whose time 0 is the picture's first frame.
+    pub(crate) lead: i64,
     /// Samples per second, 8000..=384000.
     pub sample_rate: u32,
     /// 1..=8.
@@ -273,6 +291,56 @@ impl FrameRequest {
         self
     }
 }
+/// Most times one [`FramesRequest`] names.
+pub const MAX_FRAMES_REQUEST: usize = 64;
+/// Several frames of one video, at times in order, each fitted within a size.
+#[derive(Clone, Debug)]
+pub struct FramesRequest {
+    pub(crate) times: Vec<u64>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+impl FramesRequest {
+    pub fn new(times: Vec<u64>, width: u32, height: u32) -> Result<Self> {
+        if times.is_empty() || times.len() > MAX_FRAMES_REQUEST || !times.is_sorted() || width == 0 || height == 0 || width > 2048 || height > 2048 {
+            return Err(VideoError::Invalid);
+        }
+        Ok(Self { times, width, height })
+    }
+}
+/// The longest sound played backwards: all of it is held in memory meanwhile.
+pub const MAX_REVERSED_SOUND_US: u64 = 1200 * 1_000_000;
+/// How a video of `count` frames at `fps` is played: last frame to first or, with `there_first`,
+/// first to last and back without showing either end twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backwards {
+    count: u32,
+    fps: (u32, u32),
+    pub(crate) there_first: bool,
+}
+impl Backwards {
+    pub fn new(count: u32, fps: (u32, u32), there_first: bool) -> Result<Self> {
+        if count == 0 || fps.0 == 0 || fps.1 == 0 {
+            return Err(VideoError::Invalid);
+        }
+        Ok(Self { count, fps, there_first })
+    }
+    fn at(self, frame: u32) -> u64 {
+        u64::try_from(u128::from(frame) * u128::from(self.fps.1) * 1_000_000 / u128::from(self.fps.0)).unwrap_or(u64::MAX)
+    }
+    /// How long the video is, once.
+    pub(crate) fn shown_us(self) -> u64 {
+        self.at(self.count)
+    }
+    /// The part played on the way back, after it was played forwards.
+    pub(crate) fn back_us(self) -> (u64, u64) {
+        (self.at(1), self.at(self.count.saturating_sub(1)))
+    }
+    /// How long it is played in all.
+    pub(crate) fn total_us(self) -> u64 {
+        if self.there_first { self.at(self.count.saturating_add(self.count.saturating_sub(2))) } else { self.shown_us() }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub struct RenderSpec {
     pub(crate) width: u32,
@@ -281,6 +349,7 @@ pub struct RenderSpec {
     pub(crate) count: u32,
     pub(crate) background: [u8; 3],
     pub(crate) quality: Quality,
+    pub(crate) format: VideoFormat,
 }
 impl RenderSpec {
     pub fn new(width: u32, height: u32, fps: (u32, u32), count: u32, background: [u8; 3]) -> Result<Self> {
@@ -303,10 +372,14 @@ impl RenderSpec {
         {
             return Err(VideoError::Invalid);
         }
-        Ok(Self { width, height, fps, count, background, quality: Quality::default() })
+        Ok(Self { width, height, fps, count, background, quality: Quality::default(), format: VideoFormat::default() })
     }
     pub fn with_quality(mut self, quality: Quality) -> Self {
         self.quality = quality;
+        self
+    }
+    pub fn with_format(mut self, format: VideoFormat) -> Self {
+        self.format = format;
         self
     }
     pub(crate) fn bytes(self) -> Result<usize> {
@@ -314,10 +387,45 @@ impl RenderSpec {
     }
 }
 
+/// How far a job has got, and what its tool said when it failed. Shared by the job's handle,
+/// the worker and the threads reading the tool.
+#[derive(Default)]
+pub(crate) struct JobStatus {
+    started: AtomicBool,
+    /// Millionths of the work done.
+    done: AtomicU64,
+    /// Counts signs of life, so a tool that has stopped getting anywhere is noticed.
+    beats: AtomicU64,
+    detail: Mutex<Option<String>>,
+}
+impl JobStatus {
+    fn start(&self) {
+        self.started.store(true, Ordering::Release);
+    }
+    /// The work is alive, though not further along.
+    fn touch(&self) {
+        self.beats.fetch_add(1, Ordering::AcqRel);
+    }
+    /// `done` of `total` is finished. The work is alive only when that is news.
+    fn advance(&self, done: u64, total: u64) {
+        let share = u64::try_from(u128::from(done).saturating_mul(1_000_000) / u128::from(total.max(1))).unwrap_or(u64::MAX).min(1_000_000);
+        self.done.fetch_max(share, Ordering::AcqRel);
+        self.touch();
+    }
+    fn beats(&self) -> u64 {
+        self.beats.load(Ordering::Acquire)
+    }
+    /// Why it failed, in a few words with no paths in them.
+    fn explain(&self, detail: Option<String>) {
+        *self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = detail;
+    }
+}
+
 /// Pollable one-shot; Drop requests cancellation, never joins or touches the filesystem.
 pub struct VideoJob<T> {
     rx: Receiver<Result<T>>,
     pub(crate) cancel: Arc<AtomicBool>,
+    status: Arc<JobStatus>,
     consumed: bool,
     _slot: Arc<Lease>,
 }
@@ -341,6 +449,16 @@ impl<T> VideoJob<T> {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release)
     }
+    /// How much of the work is done, from 0 to 1; `None` while it waits for other video work.
+    /// Only renders and sound extraction report steps in between.
+    pub fn progress(&self) -> Option<f32> {
+        self.status.started.load(Ordering::Acquire).then(|| self.status.done.load(Ordering::Acquire) as f32 / 1_000_000.0)
+    }
+    /// What the video tool said when this job failed: a line or two, without paths. `None` when
+    /// it said nothing, or something else went wrong.
+    pub fn detail(&self) -> Option<String> {
+        self.status.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
 }
 impl<T> Drop for VideoJob<T> {
     fn drop(&mut self) {
@@ -349,8 +467,8 @@ impl<T> Drop for VideoJob<T> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    AudioAsset, FramePacket, FrameSender, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket, ShutdownWaitError, StillAsset,
-    TrySendFrameError, VideoAsset, VideoChunk, VideoFrame, VideoOpening, VideoService,
+    AudioAsset, ForeignVideo, FramePacket, FrameSender, FrameStream, NextFrame, RenderedAudio, RenderedVideo, ScrubSession, ShutdownReport, ShutdownTicket,
+    ShutdownWaitError, StillAsset, TrySendFrameError, VideoAsset, VideoChunk, VideoFrame, VideoOpening, VideoService,
 };
 #[cfg(target_arch = "wasm32")]
 mod unsupported;

@@ -153,6 +153,38 @@ fn text_draws_inside_its_box_and_aligns() {
     assert!(text_size(&layer("t", 0.0, 0.0, 1.0, 1.0, wide), &Fonts::default()).unwrap().0 > w + 30.0);
 }
 
+/// A picture drawn much smaller than it is keeps the light of all its pixels, whichever way it is
+/// turned and whether or not it keeps its shape.
+#[test]
+fn a_picture_drawn_far_below_its_size_is_averaged() {
+    let checks: Vec<u8> = (0..640u32 * 640).flat_map(|i| if (i % 640 + i / 640) % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    let checks = Raster::new(640, 640, checks, ImageLimits::default()).unwrap();
+    for (rotation, fit, width) in [(0.0, true, 101.0), (30.0, true, 101.0), (0.0, false, 60.0)] {
+        let mut small = layer("a", 100.0, 100.0, width, 101.0, Content::Image { input: 0, fit });
+        small.rotation = rotation;
+        let out = draw(frame(200, 200, WHITE), vec![small], std::slice::from_ref(&checks));
+        for y in 75..125 {
+            for x in 75..125 {
+                assert!(at(&out, x, y)[..3].iter().all(|c| c.abs_diff(188) <= 4), "{rotation} {fit} {x},{y}: {:?}", at(&out, x, y));
+            }
+        }
+        assert_eq!(at(&out, 10, 10), WHITE);
+    }
+}
+
+/// Averaging never makes a scene too large to draw that could be drawn without it.
+#[test]
+fn a_scene_without_room_to_average_its_pictures_still_draws() {
+    let picture = halves(400, 200);
+    let layers = Layers { layers: vec![layer("a", 100.0, 100.0, 100.0, 50.0, Content::Image { input: 0, fit: true })] };
+    let whole = Pictures::plan(&[&layers.layers[0]], &[Some(picture.clone())], 1.0, false, 200 * 200 * 4).unwrap();
+    let averaged = Pictures::plan(&[&layers.layers[0]], &[Some(picture.clone())], 1.0, true, 200 * 200 * 4).unwrap();
+    assert!(averaged.work > whole.work && averaged.working < whole.working);
+    let limits = ImageLimits { work: whole.work, ..ImageLimits::default() };
+    let out = composite(frame(200, 200, WHITE), &layers, &[Some(picture)], &Fonts::default(), 1.0, limits).unwrap();
+    assert_eq!((at(&out, 60, 100), at(&out, 140, 100)), ([255, 0, 0, 255], [0, 0, 255, 255]));
+}
+
 #[test]
 fn an_unknown_font_falls_back_to_the_bundled_one() {
     let other = styled("Hi", "no such font", 40.0, 0.0, Align::Left);

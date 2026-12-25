@@ -358,6 +358,30 @@ async fn actual_llm_provider_local_build_and_post_response_errors_use_evidence()
         assert!(f.uncertain);
     }
 }
+/// The agent's conversation is no job, and hears the same evidence (#1264).
+#[cfg(all(feature = "llm", feature = "http", not(target_arch = "wasm32")))]
+#[tokio::test(flavor = "current_thread")]
+async fn a_conversation_hears_whether_its_request_was_taken() {
+    use crate::llm::{ApiKey, ChatRequest, Dialect, Endpoint, LlmClient, Message, Part, Role};
+    let client = |url: String, key| {
+        let endpoint = Endpoint { id: "fixture".into(), dialect: Dialect::OpenAi, base_url: url, key };
+        LlmClient::new(endpoint, Arc::new(crate::ReqwestHttp::new().unwrap()))
+    };
+    let request = ChatRequest {
+        model: "public".into(),
+        system: None,
+        messages: vec![Message { role: Role::User, parts: vec![Part::Text("public".into())] }],
+        max_tokens: None,
+        temperature: None,
+        tools: vec![],
+    };
+    let (_, unsent) = client("http://127.0.0.1:1".into(), Some(ApiKey::new("public\ninvalid"))).chat_tracked(&request).await.unwrap_err();
+    assert!(unsent, "such a key can't be sent");
+    let (url, seen, task) = served(vec![reply("200 OK", "", b"invalid JSON")]);
+    let (error, unsent) = client(url, None).chat_tracked(&request).await.unwrap_err();
+    task.join().unwrap();
+    assert_eq!((seen.load(Ordering::SeqCst), error.kind, unsent), (1, ErrorKind::Malformed, false), "an answer was made");
+}
 #[cfg(all(feature = "llm", feature = "http", not(target_arch = "wasm32")))]
 #[tokio::test(flavor = "current_thread")]
 async fn a_streamed_answer_that_breaks_after_its_200_header_may_be_billed() {

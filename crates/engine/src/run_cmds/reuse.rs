@@ -7,7 +7,12 @@
 //! Technique nodes never reuse in a run: a technique runs its version's nodes, which may call a
 //! model, and its own result would be reused in their place. Live recompute reuses only those
 //! made of local work.
+//!
+//! A node a run names in `if_outdated` keeps a result that is still right whether or not it has
+//! caching on, a technique node too: nobody asked for another take of it. It is there because it
+//! lies between two nodes of the run, and has to run after the first of them when that one does.
 
+use super::{MAX_REQUESTED, ModeParam, RunParams, invalid};
 use crate::cache::{self, Hit};
 use nodecraft_exec::planner::RunPlan;
 use nodecraft_graph::{Change, Changeset, Project};
@@ -45,6 +50,44 @@ impl Reuse {
     }
 }
 
+pub(super) fn check(p: &RunParams) -> Result<(), Error> {
+    if p.if_outdated.is_empty() {
+        return Ok(());
+    }
+    if !matches!(p.mode, ModeParam::Selected | ModeParam::WithUpstream) {
+        return Err(invalid("`if_outdated` is only for the modes selected and with_upstream"));
+    }
+    if p.if_outdated.len() > MAX_REQUESTED {
+        return Err(invalid(format!("`if_outdated` names at most {MAX_REQUESTED} cards")));
+    }
+    let named: BTreeSet<_> = p.nodes.iter().collect();
+    if p.if_outdated.iter().any(|node| !named.contains(node)) {
+        return Err(invalid("`if_outdated` names a card that isn't in `nodes`"));
+    }
+    if p.if_outdated.iter().any(|node| p.variations.contains_key(node)) {
+        return Err(invalid("a card can't be in both `if_outdated` and `variations`"));
+    }
+    Ok(())
+}
+
+/// What marks the nodes in a quote's token.
+const BOUND: &[u8] = b"nodecraft.run.if_outdated";
+
+/// What [`bind`] hashes, in bytes.
+pub(super) fn binding_bytes(p: &RunParams) -> Option<usize> {
+    if p.if_outdated.is_empty() { Some(0) } else { p.if_outdated.len().checked_mul(16)?.checked_add(BOUND.len()) }
+}
+
+/// Makes the quote's token one for these nodes alone. The last of what is hashed.
+pub(super) fn bind(p: &RunParams, hash: &mut blake3::Hasher) {
+    if !p.if_outdated.is_empty() {
+        hash.update(BOUND);
+        for node in &p.if_outdated {
+            hash.update(node.as_bytes());
+        }
+    }
+}
+
 /// The nodes that don't run, the hits among them and the changes applying those.
 type Picked = (BTreeSet<NodeId>, Vec<Hit>, Vec<Change>);
 
@@ -64,20 +107,30 @@ fn settle(plan: &RunPlan, may: impl Fn(&NodeId) -> bool) -> BTreeSet<NodeId> {
 
 /// The cached results `plan`'s steps on `canvas` can reuse, if any. Nodes inlined from a
 /// technique aren't on the document and never reuse, nor do technique nodes (see the module
-/// docs). The changes stay within what one undo step may hold: past it, the latest hits in
-/// dependency order run instead.
-pub(super) fn find(document: &Project, canvas: CanvasId, kinds: &Registry, plan: &RunPlan) -> Result<Option<Reuse>, Error> {
+/// docs), nor does one that `may` refuses. The nodes in `kept` don't run either when their
+/// result is still right. The changes stay within what one undo step may hold: past it, the latest
+/// hits in dependency order run instead.
+pub(super) fn find(
+    document: &Project,
+    canvas: CanvasId,
+    kinds: &Registry,
+    plan: &RunPlan,
+    may: impl Fn(NodeId) -> bool,
+    kept: &BTreeSet<NodeId>,
+) -> Result<Option<Reuse>, Error> {
     let Some(on) = document.canvases().get(&canvas) else { return Ok(None) };
     let candidates: Vec<NodeId> = plan
         .steps
         .iter()
         .map(|step| step.node)
+        .filter(|id| may(*id))
         .filter(|id| !plan.inner.contains_key(id) && on.nodes().get(id).is_some_and(|node| node.kind != technique::ID && cache::enabled(node, kinds)))
         .collect();
-    if candidates.is_empty() {
+    let judged: BTreeSet<NodeId> = plan.steps.iter().map(|step| step.node).filter(|id| kept.contains(id) && !candidates.contains(id)).collect();
+    if candidates.is_empty() && judged.is_empty() {
         return Ok(None);
     }
-    let found = cache::lookup(document, canvas, kinds, candidates, cache::fresh_id)?;
+    let found = cache::lookup(document, canvas, kinds, candidates, &judged, cache::fresh_id)?;
     if found.hits.is_empty() && found.current.is_empty() {
         return Ok(None);
     }
@@ -86,7 +139,9 @@ pub(super) fn find(document: &Project, canvas: CanvasId, kinds: &Registry, plan:
     let hit_of = |id: &NodeId| found.hits.iter().find(|hit| hit.node() == *id);
     let pick = |keep: usize| -> Result<Picked, Error> {
         let allowed: BTreeSet<NodeId> = order.iter().take(keep).copied().collect();
-        let settled = settle(plan, |id| allowed.contains(id) || found.current.contains(id));
+        // A technique node that keeps its result has no use for the nodes inlined for it.
+        let mut settled = settle(plan, |id| allowed.contains(id) || found.current.contains(plan.inner.get(id).unwrap_or(id)));
+        settled.retain(|id| !plan.inner.contains_key(id));
         let hits: Vec<Hit> = order.iter().filter(|id| settled.contains(id)).filter_map(|id| hit_of(id).cloned()).collect();
         let changes = cache::changes(canvas, on, &hits)?;
         Ok((settled, hits, changes))

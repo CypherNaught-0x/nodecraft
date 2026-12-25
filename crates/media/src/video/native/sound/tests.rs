@@ -2,7 +2,7 @@ use super::*;
 use crate::video::native::tests::{service, wait};
 
 fn metadata(stream_start: i128, format_start: i128) -> AudioMetadata {
-    AudioMetadata { duration_us: 4_000_000, stream: 1, codec: "flac", format_start, stream_start, sample_rate: 44_100, channels: 2 }
+    AudioMetadata { duration_us: 4_000_000, stream: 1, codec: "flac", format_start, stream_start, lead: 0, sample_rate: 44_100, channels: 2 }
 }
 
 fn text(args: &[std::ffi::OsString]) -> Vec<String> {
@@ -40,11 +40,11 @@ fn pcm_requests_are_bounded() {
 fn peaks_take_the_loudest_sample_of_each_slice() {
     let samples: Vec<i16> = vec![0, 100, -32768, 5, 0, 0, 32767, -1];
     let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-    let w = peaks(&bytes, 4, 0).unwrap();
+    let w = peaks(&bytes, 4, 0, 0).unwrap();
     assert_eq!(w.peaks, vec![1, 255, 0, 255]);
     // Fewer buckets than samples per bucket, more buckets than samples.
-    assert_eq!(peaks(&bytes, 1, 0).unwrap().peaks, vec![255]);
-    let wide = peaks(&bytes, 16, 0).unwrap();
+    assert_eq!(peaks(&bytes, 1, 0, 0).unwrap().peaks, vec![255]);
+    let wide = peaks(&bytes, 16, 0, 0).unwrap();
     assert_eq!(wide.peaks.len(), 16);
     assert_eq!(wide.peaks[4], 255);
     assert_eq!(loudness(0), 0);
@@ -53,26 +53,53 @@ fn peaks_take_the_loudest_sample_of_each_slice() {
 }
 
 #[test]
+fn a_sound_that_starts_after_its_picture_has_silence_first() {
+    let part = |silence_us, from_us, length_us| Part { silence_us, from_us, length_us };
+    // On its own, a sound is read from where it is asked for.
+    assert_eq!(placed(0, 5, 10), part(0, 5, 10));
+    // Two seconds late: silence, then across its start, then the sound that much earlier.
+    assert_eq!(placed(2_000_000, 0, 1_000_000), part(1_000_000, 0, 0));
+    assert_eq!(placed(2_000_000, 1_500_000, 1_000_000), part(500_000, 0, 500_000));
+    assert_eq!(placed(2_000_000, 3_000_000, 1_000_000), part(0, 1_000_000, 1_000_000));
+    // Early: what comes before the picture isn't heard.
+    assert_eq!(placed(-250_000, 0, 1_000_000), part(0, 250_000, 1_000_000));
+    assert_eq!(placed(i64::MIN, u64::MAX, u64::MAX), part(0, u64::MAX, u64::MAX));
+    assert_eq!(placed(i64::MAX, 0, 1), part(1, 0, 0));
+
+    let bytes: Vec<u8> = [1i16, -1, 2, -2].iter().flat_map(|s| s.to_le_bytes()).collect();
+    assert_eq!(&*pcm_samples(&bytes, 1, 10).unwrap(), &[0, 0, 1, -1, 2, -2]);
+    assert_eq!(&*pcm_samples(&bytes, 1, 2).unwrap(), &[0, 0, 1, -1], "no more than asked for");
+    assert_eq!(&*pcm_samples(&bytes, usize::MAX, 2).unwrap(), &[0; 4]);
+
+    let loud: Vec<u8> = [i16::MAX; 4].iter().flat_map(|s| s.to_le_bytes()).collect();
+    assert_eq!((silent_samples(500_000, 8), silent_samples(-500_000, 8)), (4, -4));
+    assert_eq!(peaks(&loud, 4, 8, 4).unwrap().peaks, vec![0, 0, 255, 255]);
+    assert_eq!(peaks(&loud, 4, 4, -2).unwrap().peaks, vec![255, 255, 0, 0]);
+    assert_eq!(peaks(&loud, 4, 4, i64::MIN).unwrap().peaks, vec![0; 4]);
+    assert_eq!(peaks(&loud, 4, u64::MAX, i64::MAX).unwrap().peaks.len(), 4, "hostile numbers stay in bounds");
+}
+
+#[test]
 fn peaks_survive_hostile_input() {
-    assert_eq!(peaks(&[], 0, 0), Err(VideoError::Invalid));
-    assert_eq!(peaks(&[], MAX_WAVEFORM_BUCKETS + 1, 0), Err(VideoError::Invalid));
-    assert_eq!(peaks(&[], 8, 0).unwrap().peaks, vec![0; 8]);
-    assert_eq!(peaks(&[], 8, u64::MAX).unwrap().peaks, vec![0; 8]);
+    assert_eq!(peaks(&[], 0, 0, 0), Err(VideoError::Invalid));
+    assert_eq!(peaks(&[], MAX_WAVEFORM_BUCKETS + 1, 0, 0), Err(VideoError::Invalid));
+    assert_eq!(peaks(&[], 8, 0, 0).unwrap().peaks, vec![0; 8]);
+    assert_eq!(peaks(&[], 8, u64::MAX, 0).unwrap().peaks, vec![0; 8]);
     // A stray odd byte is ignored.
-    assert_eq!(peaks(&[0xff, 0x7f, 0x12], 2, 0).unwrap().peaks, vec![255, 0]);
+    assert_eq!(peaks(&[0xff, 0x7f, 0x12], 2, 0, 0).unwrap().peaks, vec![255, 0]);
     // A sound that decodes short of its length leaves its end silent.
     let loud: Vec<u8> = [i16::MAX; 4].iter().flat_map(|s| s.to_le_bytes()).collect();
-    assert_eq!(peaks(&loud, 4, 8).unwrap().peaks, vec![255, 255, 0, 0]);
-    assert_eq!(peaks(&loud, MAX_WAVEFORM_BUCKETS, u64::MAX).unwrap().peaks.len(), MAX_WAVEFORM_BUCKETS);
+    assert_eq!(peaks(&loud, 4, 8, 0).unwrap().peaks, vec![255, 255, 0, 0]);
+    assert_eq!(peaks(&loud, MAX_WAVEFORM_BUCKETS, u64::MAX, 0).unwrap().peaks.len(), MAX_WAVEFORM_BUCKETS);
 }
 
 #[test]
 fn pcm_keeps_whole_frames_up_to_the_request() {
     let bytes: Vec<u8> = [1i16, -1, 2, -2, 3].iter().flat_map(|s| s.to_le_bytes()).collect();
-    assert_eq!(&*pcm_samples(&bytes, 10).unwrap(), &[1, -1, 2, -2], "a part frame is dropped");
-    assert_eq!(&*pcm_samples(&bytes, 1).unwrap(), &[1, -1], "no more than asked for");
-    assert!(pcm_samples(&bytes[..3], 10).unwrap().is_empty());
-    assert!(pcm_samples(&[], 0).unwrap().is_empty());
+    assert_eq!(&*pcm_samples(&bytes, 0, 10).unwrap(), &[1, -1, 2, -2], "a part frame is dropped");
+    assert_eq!(&*pcm_samples(&bytes, 0, 1).unwrap(), &[1, -1], "no more than asked for");
+    assert!(pcm_samples(&bytes[..3], 0, 10).unwrap().is_empty());
+    assert!(pcm_samples(&[], 0, 0).unwrap().is_empty());
 }
 
 #[test]
@@ -84,17 +111,19 @@ fn arguments_map_the_stream_and_seek_from_where_it_starts() {
     assert_eq!(after(&args, "-map"), "0:1");
     assert_eq!(after(&args, "-ac"), "2");
     assert_eq!(after(&args, "-ar"), "48000");
+    assert_eq!(after(&args, "-af"), "aresample=48000,asetpts=min(PTS\\,96000),aresample=48000:async=1:first_pts=0", "a pause is silent to the end asked for");
     assert_eq!(after(&args, "-f"), "flac", "the demuxer is named before the input");
     assert_eq!(args.last().map(String::as_str), Some("pipe:1"));
     assert!(args.iter().position(|a| a == "-ss") < args.iter().position(|a| a == "-i"), "the input seeks");
     let early = text(&pcm_args("wav", &metadata(0, 1_000_000), path, 0, 1));
     assert_eq!(after(&early, "-ss"), "0.000000", "a stream before the file's start seeks from 0");
     let mono = text(&pcm_args("wav", &AudioMetadata { channels: 1, ..metadata(0, 0) }, path, 0, 1));
-    assert_eq!(after(&mono, "-af"), "pan=stereo|c0=c0|c1=c0", "a mono sound plays at full level on both sides");
+    assert!(after(&mono, "-af").ends_with(",pan=stereo|c0=c0|c1=c0"), "a mono sound plays at full level on both sides");
     assert!(!mono.iter().any(|a| a == "-ac"));
     let wave = text(&waveform_args("mp3", &metadata(0, 0), path, 4000));
     assert_eq!(after(&wave, "-ac"), "1");
     assert_eq!(after(&wave, "-ar"), "4000");
+    assert_eq!(after(&wave, "-af"), "aresample=4000,aformat=channel_layouts=mono,aresample=4000:async=1", "silence before the sound is added apart");
     assert!(!wave.iter().any(|a| a == "-ss"));
 }
 
@@ -104,7 +133,7 @@ fn pattern() -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("nodecraft-sound-fixture-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("pattern.wav");
-    let tool = PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap());
+    let tool = crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap();
     let source = "aevalsrc=exprs='if(lt(mod(t\\,2)\\,1)\\,0.5*sin(2*PI*440*t)\\,0)':d=4:s=44100";
     let args = process::args(&["-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", source, "-c:a", "pcm_s16le"]);
     let status = std::process::Command::new(tool).args(&args).arg(&path).status().unwrap();
@@ -216,7 +245,7 @@ fn vbr_without_duration_header() -> Vec<u8> {
     let input = dir.join("noise-and-silence.wav");
     let output = dir.join("no-duration-header.mp3");
     fs::write(&input, wave).unwrap();
-    let mut child = std::process::Command::new(PathBuf::from(std::env::var_os("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap()))
+    let mut child = std::process::Command::new(crate::video_test_tool("NODECRAFT_VIDEO_TEST_FFMPEG").unwrap())
         .args(["-v", "error", "-nostdin", "-y", "-i"])
         .arg(input)
         .args(["-c:a", "libmp3lame", "-q:a", "0", "-write_xing", "0", "-id3v2_version", "0"])

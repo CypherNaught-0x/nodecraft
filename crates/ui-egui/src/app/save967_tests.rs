@@ -35,6 +35,7 @@ fn scene_with(kind: &str, media: &[(&str, Vec<u8>)], gpu: bool, setup: impl FnOn
     let builder = Harness::builder().with_size(Vec2::new(1120.0, 760.0));
     let builder = if gpu { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+    super::tests::pictures(&mut h);
     h.run();
     h
 }
@@ -45,16 +46,20 @@ fn image() -> Vec<u8> {
 
 fn card_point(h: &Harness<'static, NodeCraftApp>) -> Pos2 {
     let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&NODE).unwrap());
+    // The canvas below the bars, which can cover a card's top.
+    let viewport = h.state().viewport;
+    let below = Rect::from_min_max(Pos2::new(viewport.left(), viewport.top().max(h.state().topbar_rect().bottom())), viewport.max);
     let top = rect.left_top() + Vec2::splat(3.0);
-    if h.state().viewport.contains(top) {
+    if below.contains(top) {
         top
     } else {
         // A tall 3D card can extend above the viewport. Avoid its edge port hit targets.
-        rect.intersect(h.state().viewport).left_top() + Vec2::splat(2.0 * h.state().theme.tokens().card_padding)
+        rect.intersect(below).left_top() + Vec2::splat(2.0 * h.state().theme.tokens().card_padding)
     }
 }
 
 fn secondary(h: &mut Harness<'static, NodeCraftApp>, position: Pos2) {
+    super::tests::pictures(h);
     h.hover_at(position);
     h.step();
     for pressed in [true, false] {
@@ -66,7 +71,7 @@ fn secondary(h: &mut Harness<'static, NodeCraftApp>, position: Pos2) {
 
 fn wait(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while h.query_by_label(label).is_none() {
+    while h.query_all_by_label(label).next().is_none() {
         h.step();
         assert!(std::time::Instant::now() < deadline, "waiting for {label}");
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -100,7 +105,8 @@ fn save967_each_media_card_writes_only_the_chosen_bytes() {
         let before = h.state().session.document().clone();
         let point = card_point(&h);
         secondary(&mut h, point);
-        assert!(h.query_by_label("Save to folder…").is_some(), "{kind} context at {point:?}, popup {}", egui::Popup::is_any_open(&h.ctx));
+        let row = crate::result_save::folder_row();
+        assert!(h.query_by_label(row).is_some(), "{kind} context at {point:?}, popup {}", egui::Popup::is_any_open(&h.ctx));
         h.get_by_label("Save as…").click();
         finish_file(&mut h);
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "{kind}: {:?}", h.state().notice);
@@ -138,7 +144,7 @@ fn save967_no_result_is_disabled_with_an_explanation() {
     let point = card_point(&h);
     secondary(&mut h, point);
     assert!(h.get_by_label("Save as…").accesskit_node().is_disabled());
-    assert!(h.get_by_label("Save to folder…").accesskit_node().is_disabled());
+    assert!(h.get_by_label(crate::result_save::folder_row()).accesskit_node().is_disabled());
     assert!(h.query_by_label("No saved media result. Generate or select a media result first.").is_some());
     assert!(!h.state().export_pending());
 }
@@ -156,7 +162,11 @@ fn save967_preview_menus_cover_audio_video_and_interactive_mesh() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("chosen.bin");
         h.state_mut().exports.answer = Some(path.clone());
-        h.get_by_label(label).click_secondary();
+        // The preview's part below the bars, which can cover a tall card's top.
+        let viewport = h.state().viewport;
+        let below = Rect::from_min_max(Pos2::new(viewport.left(), viewport.top().max(h.state().topbar_rect().bottom())), viewport.max);
+        let at = h.get_by_label(label).rect().intersect(below).center();
+        secondary(&mut h, at);
         h.run();
         h.get_by_label("Save as…").click();
         finish_file(&mut h);
@@ -232,7 +242,7 @@ fn save967_nested_collection_card_menu_saves_one_exact_media_leaf() {
     h.state_mut().exports.answer = Some(dir.path().join("nested.png"));
     let point = card_point(&h);
     secondary(&mut h, point);
-    h.get_by_label_contains("Save as…").click();
+    h.get_by_label("Save as").click();
     h.run();
     h.get_by_label(&format!("{port}: item 3 of 3")).click();
     finish_file(&mut h);
@@ -261,8 +271,12 @@ fn save967_gallery_after_a_nested_collection_uses_the_export_leaf_index() {
 #[test]
 fn save967_replacing_a_project_revokes_an_open_result_menu() {
     let _serial = export_tests::EXPORT_TESTS.lock().unwrap();
-    for (kind, toolbar) in [("generation.image", false), ("image.blur", true)] {
-        let mut h = scene(kind, "image/png", &image(), false);
+    for toolbar in [false, true] {
+        // The toolbar has a menu where there are several results.
+        let kind = "generation.image";
+        let mut h = scene_with(kind, &vec![("image/png", image()); if toolbar { 2 } else { 1 }], false, |node, media| {
+            node.history.first_mut().unwrap().outputs = vec![Value::List(media.to_vec())];
+        });
         if toolbar {
             h.state_mut().selection.only(NODE);
             h.run();
@@ -272,7 +286,8 @@ fn save967_replacing_a_project_revokes_an_open_result_menu() {
             let point = card_point(&h);
             secondary(&mut h, point);
         }
-        assert!(!h.get_by_label("Save as…").accesskit_node().is_disabled());
+        let row = if toolbar { "All 2 to a folder…" } else { "Save as…" };
+        assert!(!h.get_by_label(row).accesskit_node().is_disabled());
         // Matching node/generation ids in the replacement are not authority for the old menu.
         let other_bytes = nodecraft_media::encode_png(6, 8, &[220; 192], &Default::default()).unwrap();
         let other = scene(kind, "image/png", &other_bytes, false);
@@ -280,7 +295,7 @@ fn save967_replacing_a_project_revokes_an_open_result_menu() {
         replacement.import_asset(&other_bytes).unwrap();
         h.state_mut().session = replacement;
         h.run_steps(3);
-        if let Some(action) = h.query_by_label("Save as…") {
+        if let Some(action) = h.query_by_label(row) {
             assert!(action.accesskit_node().is_disabled(), "an old {kind} menu must never export from the replacement project");
         }
         assert!(!h.state().export_pending());
@@ -298,8 +313,8 @@ fn save967_closed_card_menus_retain_at_most_one_snapshot_across_projects() {
         h.state_mut().session = replacement;
         h.run_steps(3);
         let id = NodeId::from_bytes([byte; 16]);
-        let rect = h.state().view.rect_to_screen(h.state().viewport.min, *h.state().painted.get(&id).unwrap());
-        secondary(&mut h, rect.left_top() + Vec2::splat(3.0));
+        let at = super::tests::card_grip(h.state(), id);
+        secondary(&mut h, at);
         h.get_by_label("Save as…");
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
@@ -308,7 +323,7 @@ fn save967_closed_card_menus_retain_at_most_one_snapshot_across_projects() {
 }
 
 #[test]
-fn save967_non_generator_hover_toolbar_uses_the_same_exact_file_action() {
+fn save967_the_toolbar_saves_the_one_result_of_any_card_with_one_click() {
     let _serial = export_tests::EXPORT_TESTS.lock().unwrap();
     let bytes = image();
     let mut h = scene("image.blur", "image/png", &bytes, false);
@@ -317,8 +332,6 @@ fn save967_non_generator_hover_toolbar_uses_the_same_exact_file_action() {
     let dir = tempfile::tempdir().unwrap();
     h.state_mut().exports.answer = Some(dir.path().join("blur.png"));
     h.get_by_label("Save result").click();
-    h.run();
-    h.get_by_label("Save as…").click();
     finish_file(&mut h);
     assert_eq!(std::fs::read(dir.path().join("blur.png")).unwrap(), bytes);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -338,7 +351,7 @@ fn save967_exact_result_folder_action_uses_the_shared_batch_preview_and_worker()
     h.run_steps(3);
     assert!(h.query_by_label("Only the chosen historical result items.").is_some());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "preview is not permission to start copying");
-    h.get_by_label("Save files").click();
+    h.get_by_label("Save to folder…").click();
     wait(&mut h, "Workflow result save finished");
     h.get_by_label("Done").click();
     h.run_steps(2);

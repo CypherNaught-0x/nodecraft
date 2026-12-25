@@ -1,13 +1,17 @@
 //! Model descriptors: what a model makes, from which inputs, with which parameters, at what
 //! price. Catalog files are untrusted data and every descriptor is validated before use.
+use crate::date::Date;
 use crate::pricing::{Pricing, TokenRates, Unit};
 use nodecraft_types::{
-    AudioDuration, AudioUse, Currency, DocumentUse, Error, ErrorKind, MAX_AUDIO_MS, Modality, Money, ParamControl, ParamSchema, ParamValues, VideoEdit,
+    AudioDuration, AudioUse, Currency, DocumentUse, Error, ErrorKind, MAX_AUDIO_MS, Modality, Money, ParamControl, ParamSchema, ParamValues, ReadingUse,
+    VideoEdit,
 };
 use serde::Deserialize;
 
 pub const MAX_MODES: usize = 32;
 pub const MAX_ROLES: usize = 16;
+/// Most switched-off choices one model remembers.
+pub const MAX_RETIRED_VALUES: usize = 16;
 pub const MAX_TEXT: usize = 4096;
 /// What the legacy `quality` field means in model comparison and automatic selection.
 pub const SELECTION_TIER_HELP: &str =
@@ -64,6 +68,10 @@ pub struct ModeSpec {
     /// How it reads wired PDFs, when it takes them (#591).
     #[serde(default)]
     pub document: Option<DocumentUse>,
+    /// What a text mode promises about reading its inputs (#84): context window, longest
+    /// answer, video frame sampling, timestamps and speaker labels. Undeclared is not offered.
+    #[serde(default)]
+    pub reads: Option<ReadingUse>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -84,7 +92,24 @@ pub struct ModelDescriptor {
     /// original schema-only catalog interpretation.
     #[serde(default)]
     pub parameter_contract: Option<nodecraft_types::Contract>,
+    /// Settings as input hashes keep seeing them, where that differs from `params` (#1221). A
+    /// result's input hash covers its model's setting definitions, so new choices, bounds or a new
+    /// default would make every finished result look out of date, and be bought again by a run of
+    /// the changed cards. The values a card holds are hashed either way.
+    #[serde(default)]
+    pub hashed_params: ParamSchema,
     pub pricing: Pricing,
+    /// The quote is the most a run can cost, not what it will cost: shown as "up to". Set where
+    /// the provider publishes a unit price but measures the units itself, or sells the same units
+    /// for less in some plans.
+    #[serde(default)]
+    pub up_to: bool,
+    /// The page the price (or the token rates) was read on.
+    #[serde(default)]
+    pub price_source: Option<String>,
+    /// The day somebody last compared the price with that page.
+    #[serde(default)]
+    pub price_checked: Option<Date>,
     /// What a run is charged once its reply reports the tokens it used (chat models); without
     /// it a run is charged its quote, or what the provider says it cost.
     #[serde(default)]
@@ -104,6 +129,44 @@ pub struct ModelDescriptor {
     /// admitted for that card, never offered on others.
     #[serde(default = "offered")]
     pub cards: bool,
+    /// The day the provider switches the model off, once it has announced one. From that day
+    /// (UTC) no card can choose or run it; its entry stays so saved projects open and say what
+    /// to switch to.
+    #[serde(default)]
+    pub retires: Option<Retirement>,
+    /// Choices of its settings the provider has switched off while the model itself goes on, such
+    /// as an older version (#1221). They are no longer offered; a card saved with one says so, and
+    /// `node.migrate` gives it the replacement.
+    #[serde(default)]
+    pub retired_values: Vec<RetiredValue>,
+}
+
+/// An announced end of a model.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retirement {
+    /// The first day it no longer works.
+    pub on: Date,
+    /// The catalog id of the model to use instead.
+    #[serde(default)]
+    pub replacement: Option<String>,
+}
+
+/// A choice of a setting the provider has switched off.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredValue {
+    /// The choice setting.
+    pub param: String,
+    /// The value cards were saved with, which the setting doesn't list any more.
+    pub value: String,
+    /// What the setting called it.
+    pub label: String,
+    /// The first day it no longer worked.
+    pub on: Date,
+    /// The listed value that takes its place. Prefer one at the same price: a card gets it from a
+    /// button that says so, and its price follows.
+    pub replacement: String,
 }
 
 fn offered() -> bool {
@@ -111,6 +174,98 @@ fn offered() -> bool {
 }
 
 impl ModelDescriptor {
+    /// Whether it carries an amount of money that can go out of date: a price or token rates.
+    pub fn priced(&self) -> bool {
+        self.usage.is_some() || !matches!(self.pricing, Pricing::Free | Pricing::ByUsage { .. })
+    }
+
+    /// Whether its provider has switched it off by `today`.
+    pub fn retired(&self, today: Date) -> bool {
+        self.retires.as_ref().is_some_and(|retires| retires.on <= today)
+    }
+
+    /// The label of setting `param`, and of its listed choice `value`.
+    fn choice_labels(&self, param: &str, value: &str) -> Option<(&str, &str)> {
+        let spec = self.params.params.iter().find(|spec| spec.name == param)?;
+        let ParamControl::Choice { options } = &spec.control else { return None };
+        Some((spec.label.as_str(), options.iter().find(|option| option.value == value)?.label.as_str()))
+    }
+
+    /// What a card saved with `retired` says.
+    pub fn retired_value_notice(&self, retired: &RetiredValue) -> String {
+        let (setting, instead) = self.choice_labels(&retired.param, &retired.replacement).unwrap_or((&retired.param, &retired.replacement));
+        let (label, on) = (&retired.label, retired.on);
+        format!("{setting} {label} was switched off by its provider on {on}. Update the card to use {instead}, or choose another.")
+    }
+
+    /// What a card says once it was given the replacement of `retired`.
+    pub fn retired_value_replaced(&self, retired: &RetiredValue) -> String {
+        let (setting, instead) = self.choice_labels(&retired.param, &retired.replacement).unwrap_or((&retired.param, &retired.replacement));
+        format!("{setting} changed from {}, which its provider switched off, to {instead}.", retired.label)
+    }
+
+    /// Each retired value belongs to a choice setting that lists its replacement and not itself.
+    fn validate_retired_values(&self) -> Result<(), Error> {
+        let id = self.id.as_str();
+        if self.retired_values.len() > MAX_RETIRED_VALUES {
+            return Err(invalid(id, &format!("a model has at most {MAX_RETIRED_VALUES} `retired_values`")));
+        }
+        let text = |text: &str| !text.trim().is_empty() && text.len() <= 128 && !text.chars().any(char::is_control);
+        let mut seen = std::collections::BTreeSet::new();
+        for retired in &self.retired_values {
+            if !text(&retired.value) || !text(&retired.label) || !seen.insert((retired.param.as_str(), retired.value.as_str())) {
+                return Err(invalid(id, "`retired_values` need a value and a label of 1-128 bytes, each value once"));
+            }
+            if self.choice_labels(&retired.param, &retired.replacement).is_none() || self.choice_labels(&retired.param, &retired.value).is_some() {
+                return Err(invalid(
+                    id,
+                    &format!("`retired_values`: `{}` must be a choice setting that lists `replacement` and no longer lists `value`", retired.param),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each setting `hashed_params` describes is one of the model's, once.
+    fn validate_hashed_params(&self) -> Result<(), Error> {
+        let mut hashed = self.params.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        for spec in &self.hashed_params.params {
+            match hashed.params.iter_mut().find(|own| own.name == spec.name) {
+                Some(own) if seen.insert(spec.name.as_str()) => *own = spec.clone(),
+                _ => return Err(invalid(&self.id, "`hashed_params` describes settings the model has, each once")),
+            }
+        }
+        hashed.validate().map_err(|error| invalid(&self.id, &format!("`hashed_params`: {}", error.message)))
+    }
+
+    /// A text mode's reading capabilities (#84) are explicit: a mode that reads video says how
+    /// it samples frames, and each promise needs the inputs it is about.
+    fn validate_reads(&self, mode: &ModeSpec) -> Result<(), Error> {
+        let id = self.id.as_str();
+        let takes = |modality: Modality| mode.inputs.iter().any(|role| role.modality == modality);
+        let Some(reads) = &mode.reads else {
+            if mode.output == Modality::Text && takes(Modality::Video) {
+                return Err(invalid(id, &format!("mode `{}` reads video, so it says how it samples frames in `reads.frames`", mode.id)));
+            }
+            return Ok(());
+        };
+        if mode.output != Modality::Text {
+            return Err(invalid(id, &format!("mode `{}`: `reads` describes a text answer, and this mode doesn't write one", mode.id)));
+        }
+        reads.validate().map_err(|why| invalid(id, &format!("mode `{}`: {}", mode.id, why.message)))?;
+        if reads.frames.is_some() != takes(Modality::Video) {
+            return Err(invalid(id, &format!("mode `{}`: `reads.frames` is set exactly when the mode takes a video", mode.id)));
+        }
+        if (reads.timestamps || reads.speakers) && !takes(Modality::Audio) && !takes(Modality::Video) {
+            return Err(invalid(id, &format!("mode `{}`: timestamps and speaker labels need an audio or video input", mode.id)));
+        }
+        if (!reads.video_types.is_empty() || reads.video_bytes.is_some()) && !takes(Modality::Video) {
+            return Err(invalid(id, &format!("mode `{}`: `video_types` and `video_bytes` need a video input", mode.id)));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         let id = if is_id(&self.id) { self.id.as_str() } else { "?" };
         if !is_id(&self.id) {
@@ -126,6 +281,11 @@ impl ModelDescriptor {
         }
         if !(1..=5).contains(&self.quality) {
             return Err(invalid(id, "quality is 1 to 5"));
+        }
+        if let Some(replacement) = self.retires.as_ref().and_then(|retires| retires.replacement.as_ref())
+            && (!is_id(replacement) || *replacement == self.id)
+        {
+            return Err(invalid(id, "`retires.replacement` is another model's id"));
         }
         if self.modes.is_empty() || self.modes.len() > MAX_MODES {
             return Err(invalid(id, &format!("a model has 1-{MAX_MODES} modes")));
@@ -189,6 +349,7 @@ impl ModelDescriptor {
                 None if documents > 0 => return Err(invalid(id, &format!("mode `{}` takes PDFs, so it says how it reads them in `document`", mode.id))),
                 None => {}
             }
+            self.validate_reads(mode)?;
         }
         let styled = self.modes.iter().any(|mode| mode.output == Modality::Style || mode.inputs.iter().any(|role| role.modality == Modality::Style));
         match &self.style_family {
@@ -200,6 +361,8 @@ impl ModelDescriptor {
             _ => {}
         }
         self.params.validate().map_err(|error| invalid(id, &error.message))?;
+        self.validate_retired_values()?;
+        self.validate_hashed_params()?;
         if let Some(contract) = &self.parameter_contract {
             contract.validate()?;
             if contract.owner != nodecraft_types::ParamOwner::Model || contract.namespace != self.id || contract.schema != self.params {
@@ -227,6 +390,53 @@ impl ModelDescriptor {
                 return Err(invalid(id, "pricing per source second needs every mode to edit the same source"));
             }
             self.validate_choice_prices(param, prices)?;
+        }
+        match (&self.price_source, self.price_checked) {
+            (None, None) => {}
+            (Some(source), Some(_)) => {
+                if source.len() > MAX_TEXT || !source.starts_with("https://") || source.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err(invalid(id, "`price_source` is the https address of the page the price was read on"));
+                }
+                if !self.priced() {
+                    return Err(invalid(id, "`price_source` and `price_checked` belong to a price, and this model has none"));
+                }
+            }
+            _ => return Err(invalid(id, "`price_source` and `price_checked` go together")),
+        }
+        if self.up_to && matches!(self.pricing, Pricing::Free | Pricing::ByUsage { .. }) {
+            return Err(invalid(id, "`up_to` marks a price as the most a run can cost, so it needs one"));
+        }
+        if let Pricing::ByTextLength { short_bytes, short, long } = &self.pricing {
+            if !self.up_to {
+                return Err(invalid(id, "pricing by text length is the most a run can cost, so it needs `up_to = true`"));
+            }
+            if *short_bytes == 0 || short.0.micros == 0 || short.0.currency != long.0.currency || short.0.micros > long.0.micros {
+                return Err(invalid(id, "a short text costs more than nothing and no more than a long one, in one currency"));
+            }
+        }
+        if let Pricing::PerOutputMegapixel { width, height, first, additional, images, .. } = &self.pricing {
+            // Two distinct, always-shown unsigned settings with defaults, which every mode sends:
+            // otherwise a quote would be refused, or count the wrong area.
+            let usable = |name: &str| {
+                self.params.params.iter().any(|spec| {
+                    spec.name == name && matches!(spec.control, ParamControl::Unsigned { .. }) && spec.default.is_some() && spec.visible_if.is_none()
+                }) && self.modes.iter().all(|mode| mode.params.as_ref().is_none_or(|names| names.iter().any(|sent| sent == name)))
+            };
+            if width == height || !usable(width) || !usable(height) {
+                return Err(invalid(
+                    id,
+                    "pricing by output megapixels reads its width and height from two unsigned settings with defaults, always shown and sent by every mode",
+                ));
+            }
+            if let Some(images) = images {
+                self.validate_count(Unit::Image, Some(images), None)?;
+                if !usable(images) || images == width || images == height {
+                    return Err(invalid(id, "pricing by output megapixels counts its images from an unsigned setting of their own"));
+                }
+            }
+            if first.0.micros == 0 || first.0.currency != additional.0.currency {
+                return Err(invalid(id, "the first megapixel's price is above zero, and both prices are in one currency"));
+            }
         }
         if let Pricing::PerUnit { unit, count, default_count, .. } = &self.pricing {
             self.validate_count(*unit, count.as_deref(), *default_count)?;
@@ -299,11 +509,19 @@ impl ModelDescriptor {
                 let positive = match &spec.control {
                     ParamControl::Unsigned { min, .. } => unit.usage_based() || min.is_some_and(|min| min.0 >= 1),
                     ParamControl::Integer { min, .. } => min.is_some_and(|min| min.0 >= if unit.usage_based() { 0 } else { 1 }),
+                    // A choice of whole numbers of at least 1: a clip's "5" or "10" seconds.
+                    ParamControl::Choice { options } => {
+                        !unit.usage_based() && !options.is_empty() && options.iter().all(|option| crate::pricing::choice_count(&option.value).is_some())
+                    }
+                    ParamControl::Slider { .. } if unit == Unit::SecondOf16Frames => false,
                     ParamControl::Slider { min, .. } => min.is_some_and(|min| if unit.usage_based() { min.get() >= 0.0 } else { min.get() > 0.0 }),
                     _ => false,
                 };
                 if !positive {
-                    return Err(invalid(id, &format!("pricing parameter `{count}` must be a number with a minimum of at least 1")));
+                    return Err(invalid(
+                        id,
+                        &format!("pricing parameter `{count}` must be a number with a minimum of at least 1, or a choice of such numbers"),
+                    ));
                 }
                 if spec.default.is_none() && default_count.is_none() && !unit.usage_based() {
                     return Err(invalid(id, &format!("pricing parameter `{count}` needs a default (or set `default_count`)")));
@@ -315,7 +533,7 @@ impl ModelDescriptor {
                 // A clip as long as its audio isn't as long as a seconds setting says, so a
                 // quote counted from one would be wrong; such a model is priced per call or by
                 // usage until a track's length can be counted (#608).
-                if unit == Unit::Second
+                if matches!(unit, Unit::Second | Unit::SecondOf16Frames)
                     && let Some(mode) = self.modes.iter().find(|mode| mode.audio.as_ref().is_some_and(|audio| audio.duration == AudioDuration::FollowsAudio))
                 {
                     return Err(invalid(id, &format!("mode `{}` follows its audio's length, so pricing can't count seconds from `{count}`", mode.id)));

@@ -2,6 +2,7 @@
 //! This is an audited adapter contract, not a sandbox for arbitrary Rust side effects.
 use crate::http::{ChunkSink, Http, HttpRequest, HttpResponse};
 use crate::{BoxFuture, ProviderError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Default)]
@@ -34,6 +35,10 @@ pub struct SubmitContext {
     /// The latest preview of a result still arriving and not yet reported, when the runner asked
     /// for them (#671). A newer one replaces it.
     preview: Option<Mutex<Option<crate::Output>>>,
+    /// The person was told, and agreed, that this job costs money.
+    charged: bool,
+    /// See [`Self::may_bill_again`].
+    bills_again: AtomicBool,
 }
 
 /// Most bytes of streamed text one submit reports; the rest of a longer answer arrives only with
@@ -97,11 +102,19 @@ pub(crate) struct SubmitNotAccepted;
 
 impl SubmitContext {
     pub(crate) fn new() -> Self {
-        Self { state: Arc::default(), poll_deadline_ms: None, text: None, stager: None, preview: None }
+        Self { state: Arc::default(), poll_deadline_ms: None, text: None, stager: None, preview: None, charged: false, bills_again: AtomicBool::new(false) }
     }
     /// A context that collects a text answer as it streams, for [`Self::take_text`].
     pub(crate) fn streaming_text() -> Self {
-        Self { state: Arc::default(), poll_deadline_ms: None, text: Some(Mutex::default()), stager: None, preview: None }
+        Self {
+            state: Arc::default(),
+            poll_deadline_ms: None,
+            text: Some(Mutex::default()),
+            stager: None,
+            preview: None,
+            charged: false,
+            bills_again: AtomicBool::new(false),
+        }
     }
     /// The host's local polling duration, for adapters that also support server lifetime limits.
     /// Server creation and local polling start at different instants.
@@ -126,6 +139,25 @@ impl SubmitContext {
             return Err(ProviderError::new(crate::ErrorKind::UnsupportedInput, "the request is too large to save before sending it, so it wasn't sent"));
         }
         stager(staged).map_err(|reason| ProviderError::new(crate::ErrorKind::UnsupportedInput, reason))
+    }
+    /// Says whether the person agreed to a run that costs money, at a known price or not.
+    pub(crate) fn with_charge(mut self, accepted: bool) -> Self {
+        self.charged = accepted;
+        self
+    }
+    /// Whether the person was told that this job costs money. An adapter that finds out only now
+    /// that a job would spend some must refuse it when this is false.
+    pub(crate) fn charge_accepted(&self) -> bool {
+        self.charged
+    }
+    /// Notes that the request about to be sent could be billed once more if it were sent again under
+    /// its key ([`crate::Provider::may_bill_again`]).
+    pub(crate) fn may_bill_again(&self) {
+        self.bills_again.store(true, Ordering::Relaxed);
+    }
+    /// Whether [`Self::may_bill_again`] was noted.
+    pub(crate) fn bills_again(&self) -> bool {
+        self.bills_again.load(Ordering::Relaxed)
     }
     /// Collects previews of a result while it arrives, for [`Self::take_preview`], when `on`.
     pub(crate) fn with_previews(mut self, on: bool) -> Self {
@@ -220,34 +252,66 @@ impl SubmitContext {
         proven.then_some(SubmitNotAccepted)
     }
     // Register before even constructing the transport future. Unpolled/dropped children count.
+    // The audited send for an adapter that sends itself; the chat client sends through its link.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn send<'a>(&'a self, http: &'a dyn Http, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
-        let child = Child::new(Arc::clone(&self.state));
-        let Some(child) = child else {
-            return Box::pin(async { Err(crate::ProviderError::new(crate::ErrorKind::Network, "submission evidence scope is closed")) });
-        };
-        Box::pin(async move {
-            let result = http.send_with_delivery(request, &child.context).await;
-            child.finish(result)
-        })
+        send_child(&self.state, http, request)
+    }
+    /// An owned handle that sends this submit's requests with the same evidence as
+    /// [`Self::send`], for a transport whose futures must own what they use (the chat client's
+    /// HTTP seam, #1122). It adds no way to assert anything: each request it sends is a child of
+    /// this scope, registered when its send is constructed.
+    #[cfg(feature = "llm")]
+    pub(crate) fn link(&self) -> DeliveryLink {
+        DeliveryLink { state: Arc::clone(&self.state) }
     }
 }
-impl SubmitContext {
-    /// [`Self::send`] for a streamed reply: the body goes to `on_chunk` as it arrives.
+/// See [`SubmitContext::link`]. Not `Clone`: one transport owns it.
+#[cfg(feature = "llm")]
+pub(crate) struct DeliveryLink {
+    state: Arc<Mutex<Operation>>,
+}
+#[cfg(feature = "llm")]
+impl DeliveryLink {
+    /// [`SubmitContext::send`].
+    pub(crate) fn send<'a>(&'a self, http: &'a dyn Http, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
+        send_child(&self.state, http, request)
+    }
+    /// [`SubmitContext::send`] for a streamed reply: the body goes to `on_chunk` as it arrives.
     pub(crate) fn send_streaming<'a>(
         &'a self,
         http: &'a dyn Http,
         request: HttpRequest,
         on_chunk: &'a mut ChunkSink<'a>,
     ) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
-        let child = Child::new(Arc::clone(&self.state));
-        let Some(child) = child else {
-            return Box::pin(async { Err(crate::ProviderError::new(crate::ErrorKind::Network, "submission evidence scope is closed")) });
-        };
-        Box::pin(async move {
-            let result = http.send_streaming_with_delivery(request, on_chunk, &child.context).await;
-            child.finish(result)
-        })
+        send_streaming_child(&self.state, http, request, on_chunk)
     }
+}
+fn send_child<'a>(state: &Arc<Mutex<Operation>>, http: &'a dyn Http, request: HttpRequest) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
+    let child = Child::new(Arc::clone(state));
+    let Some(child) = child else {
+        return Box::pin(async { Err(crate::ProviderError::new(crate::ErrorKind::Network, "submission evidence scope is closed")) });
+    };
+    Box::pin(async move {
+        let result = http.send_with_delivery(request, &child.context).await;
+        child.finish(result)
+    })
+}
+/// [`SubmitContext::send`] for a streamed reply: the body goes to `on_chunk` as it arrives.
+fn send_streaming_child<'a>(
+    state: &Arc<Mutex<Operation>>,
+    http: &'a dyn Http,
+    request: HttpRequest,
+    on_chunk: &'a mut ChunkSink<'a>,
+) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
+    let child = Child::new(Arc::clone(state));
+    let Some(child) = child else {
+        return Box::pin(async { Err(crate::ProviderError::new(crate::ErrorKind::Network, "submission evidence scope is closed")) });
+    };
+    Box::pin(async move {
+        let result = http.send_streaming_with_delivery(request, on_chunk, &child.context).await;
+        child.finish(result)
+    })
 }
 
 /// The largest char boundary in `text` at or below `at`.

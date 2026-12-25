@@ -21,7 +21,8 @@ struct Store(Arc<Mutex<State>>);
 impl ProjectStorage for Store {
     fn prepare_open(&mut self, location: &StorageLocation) -> Result<LoadedProject, Error> {
         let bytes = self.load(location)?;
-        let access = if self.0.lock().unwrap().read_only { ProjectAccess::ReadOnly } else { ProjectAccess::ReadWrite };
+        let access =
+            if self.0.lock().unwrap().read_only { ProjectAccess::ReadOnly(nodecraft_format::ReadOnlyReason::Unsaid) } else { ProjectAccess::ReadWrite };
         Ok(LoadedProject { bytes, access })
     }
     fn load(&mut self, location: &StorageLocation) -> Result<Vec<u8>, Error> {
@@ -97,6 +98,8 @@ fn legacy_files_open_with_separate_project_totals_and_one_replayable_undo_step()
             cost: Money { currency: Currency::USD, micros },
             idempotency_key: key.into(),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
     }
@@ -227,6 +230,8 @@ fn legacy_reopen_discard_and_read_only_keep_the_project_cap() {
             cost: Money::new(Currency::USD, 100),
             idempotency_key: "spent".into(),
             status: Charge::Actual,
+            basis: None,
+            quoted: None,
         })
         .unwrap();
         let budgets = Budgets { this_project: Some(Money::new(Currency::USD, 100)), ..Default::default() };

@@ -289,6 +289,7 @@ fn borrowed_text_bytes_bom_routes_and_graph_text_parity() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     assert!(generation(MAX_TEXT_VALUE_BYTES).validate().is_ok());

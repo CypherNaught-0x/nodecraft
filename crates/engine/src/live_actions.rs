@@ -15,14 +15,15 @@
 //! the full-size round follows when the slider is released and the value is recorded.
 use crate::Session;
 use crate::action_exec::LocalActions;
+use crate::action_exec::control::LIVE_WORK_UNITS;
 use crate::plugin_runtime::{PluginAction, PluginSnapshot, Routed};
 use crate::session::DocumentLineage;
 use nodecraft_exec::planner::{Planned, RunMode, RunPlan, Step, plan_expanded, ready_alone_expanded};
-use nodecraft_exec::run::{Run, RunOptions};
+use nodecraft_exec::run::{LOCAL_MEDIA_LANE, Run, RunOptions, local_lane};
 use nodecraft_exec::scheduler::RetryPolicy;
 use nodecraft_format::AssetStore;
 use nodecraft_graph::{Canvas, Change, Changeset, Generation, Project};
-use nodecraft_nodes::{Category, JobSpec, Registry, technique};
+use nodecraft_nodes::{Category, JobSpec, Registry, bypass, technique};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -59,6 +60,8 @@ pub struct LiveJob {
     assets: AssetStore,
     /// For a drag preview: the edge input images are scaled down to. Never recorded.
     preview: Option<u32>,
+    /// The work the round may do; see `action_exec::control`.
+    units: usize,
     /// The kinds it was planned with, and the granted plugins' actions (#173).
     kinds: Arc<Registry>,
     plugins: Option<Arc<PluginSnapshot>>,
@@ -69,6 +72,12 @@ impl LiveJob {
     /// Take this before starting a worker, so closing also cancels a round not started yet.
     pub fn cancel_handle(&self) -> LiveCancel {
         self.cancel.clone()
+    }
+
+    /// Lowers the work the round may do, so a test can reach the limit without doing it all.
+    pub fn with_work_limit(mut self, units: usize) -> Self {
+        self.units = self.units.min(units);
+        self
     }
 
     /// Whether this is a drag preview, shown but never recorded.
@@ -106,6 +115,11 @@ impl LiveOutcome {
     /// Whether this owner was abandoned, including after computation finished.
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// The cards it has a result for, worked out or found in the cache.
+    pub fn made(&self) -> Vec<NodeId> {
+        self.results.iter().map(|(node, _)| *node).chain(self.hits.iter().map(|hit| hit.node())).collect()
     }
 
     /// Whether this is a drag preview's outcome: [`LiveOutcome::into_preview`], not [`apply`].
@@ -216,7 +230,9 @@ fn plan(
     }
     let skip: BTreeSet<NodeId> =
         failed.iter().filter(|(id, hash)| nodecraft_exec::staleness::input_hash(live, kinds, **id).is_ok_and(|now| now == **hash)).map(|(id, _)| *id).collect();
-    let stale = nodecraft_exec::staleness::stale(live, kinds)?;
+    // Only what a round can bring up to date: anything else would still be pending after it, and
+    // recomputed without end.
+    let stale = nodecraft_exec::staleness::refreshable(live, kinds)?;
     // A technique node runs its version's nodes, inlined. One whose version can't be inlined, or
     // holds a model call, never refreshes live: not even from the cache, where its result would
     // be a model's.
@@ -231,13 +247,11 @@ fn plan(
         expanded.as_ref().is_some_and(|expanded| {
             !expanded.blockers.iter().any(|b| b.node == *id)
                 && expanded.inner.iter().filter(|(_, owner)| *owner == id).all(|(inner, _)| {
-                    expanded.canvas.nodes().get(inner).is_some_and(|n| !renders_video(&n.kind))
-                        && expanded
-                            .canvas
-                            .nodes()
-                            .get(inner)
-                            .and_then(|n| kinds.get(&n.kind).ok())
-                            .is_some_and(|k| k.descriptor().category != Category::Generation)
+                    expanded.canvas.nodes().get(inner).is_some_and(|n| {
+                        // What is bypassed in the version never runs.
+                        bypass::is_on(&expanded.canvas, kinds, n)
+                            || !renders_video(&n.kind) && kinds.get(&n.kind).is_ok_and(|k| k.descriptor().category != Category::Generation)
+                    })
                 })
         })
     };
@@ -246,7 +260,7 @@ fn plan(
     let wanted: BTreeSet<NodeId> = live
         .nodes()
         .iter()
-        .filter(|(_, node)| !renders_video(&node.kind))
+        .filter(|(_, node)| !renders_video(&node.kind) && !bypass::is_on(live, kinds, node))
         .filter(|(id, node)| refreshes(&node.kind, kinds) && !skip.contains(id) && (node.active.is_none() || stale.contains(id)))
         .filter(|(id, _)| only.is_none_or(|only| only.contains(id)))
         .filter(|(id, node)| node.kind != technique::ID || local_technique(id))
@@ -270,6 +284,7 @@ fn plan(
             live: live.clone(),
             assets: AssetStore::default(),
             preview: None,
+            units: LIVE_WORK_UNITS,
             kinds: session.kinds_shared(),
             plugins: None,
             cancel: LiveCancel::default(),
@@ -307,6 +322,7 @@ fn plan(
         live,
         assets: session.assets().clone(),
         preview: None,
+        units: LIVE_WORK_UNITS,
         kinds: session.kinds_shared(),
         plugins,
         cancel: LiveCancel::default(),
@@ -341,13 +357,14 @@ impl Settled {
 }
 
 /// Whether nodes of `kind` work on the video service (rendering or decoding a video), which never runs live.
-fn renders_video(kind: &str) -> bool {
+pub(crate) fn renders_video(kind: &str) -> bool {
     kind == nodecraft_nodes::timeline::ID
         || kind == nodecraft_nodes::mesh::TURNTABLE
         || nodecraft_nodes::video_edit::IDS.contains(&kind)
         || nodecraft_nodes::video_frames::IDS.contains(&kind)
         || nodecraft_nodes::video_look::IDS.contains(&kind)
         || nodecraft_nodes::video_split::IDS.contains(&kind)
+        || kind == nodecraft_nodes::video_convert::ID
 }
 
 /// Whether nodes of `kind` refresh live: actions, and technique nodes made only of local work.
@@ -374,79 +391,195 @@ fn local_step(step: &Step, live: &Canvas, kinds: &Registry) -> bool {
 
 /// Runs `job` (any thread): sources emit their values, actions run on [`LocalActions`].
 pub fn compute(job: LiveJob) -> Result<LiveOutcome, Error> {
-    let check_cancel = || {
-        if job.cancel.is_cancelled() { Err(Error::new(ErrorKind::Conflict, "live recompute was cancelled")) } else { Ok(()) }
-    };
-    check_cancel()?;
-    let kinds = &*job.kinds;
-    let Some(plan) = &job.plan else {
-        return Ok(LiveOutcome {
+    let mut round = LiveRound::new(job);
+    loop {
+        if let Some(outcome) = round.step() {
+            return outcome;
+        }
+    }
+}
+
+/// A live round taken one job at a time (#1072). [`compute`] runs it to the end on a worker
+/// thread; the browser, which has no worker threads, takes a few jobs in each frame so a long
+/// round never holds one frame for all its work. Cancelling (its [`LiveRound::cancel_handle`],
+/// as for [`compute`]) ends it at the next step with the same error. One job is never split: an
+/// action on a large image still runs whole in the step that takes it, under the action's own
+/// work limits.
+pub struct LiveRound {
+    job: LiveJob,
+    state: Stage,
+}
+
+enum Stage {
+    Start,
+    Running(Box<Stepping>),
+    Done,
+}
+
+/// What a started round carries from job to job.
+struct Stepping {
+    run: Run,
+    local: Arc<LocalActions>,
+    actions: Routed,
+    ran: Vec<Arc<PluginAction>>,
+    queue: VecDeque<nodecraft_exec::scheduler::JobSpec>,
+    /// Those given media, which may meet busy storage: taken once nothing else is left (#1256).
+    media: VecDeque<nodecraft_exec::scheduler::JobSpec>,
+    finished: BTreeMap<NodeId, Generation>,
+    failed: Vec<(NodeId, String)>,
+}
+
+impl Stepping {
+    /// Takes in what the run made of a step: its results, its failures and the jobs that may start.
+    fn take(&mut self, progress: nodecraft_exec::run::Progress) {
+        for job in progress.jobs {
+            let media = self.run.work(job.id).is_some_and(|work| local_lane(work) == LOCAL_MEDIA_LANE);
+            if media { self.media.push_back(job) } else { self.queue.push_back(job) }
+        }
+        self.finished.extend(progress.finished.into_iter().map(|r| (r.node, r.generation)));
+        self.failed.extend(progress.failed.into_iter().map(|f| (f.node, f.reason)));
+    }
+}
+
+impl LiveRound {
+    pub fn new(job: LiveJob) -> Self {
+        Self { job, state: Stage::Start }
+    }
+
+    /// Cancels this round at its next step, as [`LiveJob::cancel_handle`] does.
+    pub fn cancel_handle(&self) -> LiveCancel {
+        self.job.cancel.clone()
+    }
+
+    /// Whether this is a drag preview.
+    pub fn is_preview(&self) -> bool {
+        self.job.is_preview()
+    }
+
+    /// Takes the next job: `None` while work remains, the outcome once the round has ended. A
+    /// round that has ended gives an error if stepped again.
+    pub fn step(&mut self) -> Option<Result<LiveOutcome, Error>> {
+        let result = self.advance();
+        if result.is_some() {
+            self.state = Stage::Done;
+        }
+        result
+    }
+
+    fn cancelled(&self) -> Result<(), Error> {
+        if self.job.cancel.is_cancelled() { Err(Error::new(ErrorKind::Conflict, "live recompute was cancelled")) } else { Ok(()) }
+    }
+
+    fn advance(&mut self) -> Option<Result<LiveOutcome, Error>> {
+        if let Err(error) = self.cancelled() {
+            return Some(Err(error));
+        }
+        match std::mem::replace(&mut self.state, Stage::Done) {
+            Stage::Done => Some(Err(Error::new(ErrorKind::Conflict, "this live round has already ended"))),
+            Stage::Start => match self.start() {
+                Ok(Some(stepping)) => {
+                    self.state = Stage::Running(stepping);
+                    None
+                }
+                Ok(None) => Some(Ok(self.nothing_to_run())),
+                Err(error) => Some(Err(error)),
+            },
+            Stage::Running(mut stepping) => {
+                let Some(scheduled) = stepping.queue.pop_front().or_else(|| stepping.media.pop_front()) else { return Some(self.finish(*stepping)) };
+                if let Err(error) = self.one(&mut stepping, scheduled) {
+                    return Some(Err(error));
+                }
+                self.state = Stage::Running(stepping);
+                None
+            }
+        }
+    }
+
+    /// The outcome of a round with nothing to compute: only its cached results.
+    fn nothing_to_run(&mut self) -> LiveOutcome {
+        let job = &mut self.job;
+        LiveOutcome {
             canvas: job.canvas,
             base: job.base,
             results: Vec::new(),
             failed: Vec::new(),
-            hits: job.hits,
+            hits: std::mem::take(&mut job.hits),
             staged: AssetStore::default(),
             preview: job.preview.is_some(),
             cancel: job.cancel.clone(),
             lineage: job.lineage.clone(),
             ran: Vec::new(),
-        });
-    };
-    let options = RunOptions { id: job.id, first_job: 1, limits: Default::default(), retry: RetryPolicy::NEVER };
-    let (mut run, first) = Run::start(plan, job.canvas, &job.live, kinds, options)?;
-    let local = Arc::new(
-        (match job.preview {
-            Some(edge) => LocalActions::new(job.assets).with_preview_edge(edge),
-            None => LocalActions::new(job.assets),
-        })
-        .with_live_control(Arc::clone(&job.cancel.0), crate::action_exec::control::LIVE_WORK_UNITS),
-    );
-    let actions = Routed { local: local.clone(), plugins: job.plugins.clone() };
-    let mut ran = Vec::new();
-    let mut queue: VecDeque<_> = first.jobs.into_iter().collect();
-    let mut finished: BTreeMap<NodeId, Generation> = first.finished.into_iter().map(|r| (r.node, r.generation)).collect();
-    let mut failed: Vec<(NodeId, String)> = first.failed.into_iter().map(|f| (f.node, f.reason)).collect();
-    let hash = |id: &NodeId| nodecraft_exec::staleness::input_hash(&job.live, kinds, *id).ok();
-    while let Some(scheduled) = queue.pop_front() {
-        check_cancel()?;
-        let progress = match run.work(scheduled.id).cloned() {
-            Some(JobSpec::Source { output, value, .. }) => run.job_done(kinds, scheduled.id, vec![(output, value)]),
+        }
+    }
+
+    fn start(&mut self) -> Result<Option<Box<Stepping>>, Error> {
+        let job = &mut self.job;
+        let Some(plan) = &job.plan else { return Ok(None) };
+        let kinds = &*job.kinds;
+        let options = RunOptions { id: job.id, first_job: 1, limits: Default::default(), retry: RetryPolicy::NEVER };
+        let (run, first) = Run::start(plan, job.canvas, &job.live, kinds, options)?;
+        let assets = std::mem::take(&mut job.assets);
+        let local = Arc::new(
+            (match job.preview {
+                Some(edge) => LocalActions::new(assets).with_preview_edge(edge),
+                None => LocalActions::new(assets),
+            })
+            .with_live_control(Arc::clone(&job.cancel.0), job.units),
+        );
+        let actions = Routed { local: local.clone(), plugins: job.plugins.clone() };
+        let mut stepping =
+            Stepping { run, local, actions, ran: Vec::new(), queue: VecDeque::new(), media: VecDeque::new(), finished: BTreeMap::new(), failed: Vec::new() };
+        stepping.take(first);
+        Ok(Some(Box::new(stepping)))
+    }
+
+    /// Runs one scheduled job and queues what it lets start.
+    fn one(&self, s: &mut Stepping, scheduled: nodecraft_exec::scheduler::JobSpec) -> Result<(), Error> {
+        let job = &self.job;
+        let kinds = &*job.kinds;
+        let progress = match s.run.work(scheduled.id).cloned() {
+            Some(JobSpec::Source { output, value, .. }) => s.run.job_done(kinds, scheduled.id, vec![(output, value)]),
             Some(JobSpec::Action { action, params, inputs, output, .. }) => {
-                ran.extend(job.plugins.as_ref().and_then(|p| p.get(&action)).cloned());
-                let result = local
-                    .admit_live_action(&params, &inputs)
-                    .and_then(|()| nodecraft_exec::run::ActionExecutor::execute_cancellable(&actions, &action, &params, &inputs, &|| local.live_interrupted()));
-                check_cancel()?;
+                s.ran.extend(job.plugins.as_ref().and_then(|p| p.get(&action)).cloned());
+                let local = &s.local;
+                let result = local.admit_live_action(&params, &inputs).and_then(|()| {
+                    nodecraft_exec::run::ActionExecutor::execute_cancellable(&s.actions, &action, &params, &inputs, &|| local.live_interrupted())
+                });
+                self.cancelled()?;
                 match result {
-                    Ok(value) => run.job_done(kinds, scheduled.id, vec![(output, value)]),
-                    Err(reason) => run.job_failed(kinds, scheduled.id, &local.control_error(reason)),
+                    Ok(value) => s.run.job_done(kinds, scheduled.id, vec![(output, value)]),
+                    Err(reason) => s.run.job_failed(kinds, scheduled.id, &local.control_error(reason)),
                 }
             }
-            _ => run.job_failed(kinds, scheduled.id, "live recompute runs only local work"),
+            _ => s.run.job_failed(kinds, scheduled.id, "live recompute runs only local work"),
         };
-        queue.extend(progress.jobs);
-        finished.extend(progress.finished.into_iter().map(|r| (r.node, r.generation)));
-        failed.extend(progress.failed.into_iter().map(|f| (f.node, f.reason)));
+        s.take(progress);
+        Ok(())
     }
-    check_cancel()?;
-    // Sources re-emit their values: record only the action and technique nodes' results (the run
-    // keeps inlined nodes' results to itself).
-    let refreshed = |id: &NodeId| job.live.nodes().get(id).is_some_and(|n| refreshes(&n.kind, kinds));
-    let results = finished.into_iter().filter(|(id, _)| refreshed(id)).collect();
-    let failed = failed.into_iter().map(|(id, reason)| (id, reason, hash(&id))).collect();
-    Ok(LiveOutcome {
-        canvas: job.canvas,
-        base: job.base,
-        results,
-        failed,
-        hits: Vec::new(),
-        staged: local.take_staged(),
-        preview: job.preview.is_some(),
-        cancel: job.cancel.clone(),
-        lineage: job.lineage.clone(),
-        ran,
-    })
+
+    fn finish(&self, s: Stepping) -> Result<LiveOutcome, Error> {
+        self.cancelled()?;
+        let job = &self.job;
+        let kinds = &*job.kinds;
+        let hash = |id: &NodeId| nodecraft_exec::staleness::input_hash(&job.live, kinds, *id).ok();
+        // Sources re-emit their values: record only the action and technique nodes' results (the
+        // run keeps inlined nodes' results to itself).
+        let refreshed = |id: &NodeId| job.live.nodes().get(id).is_some_and(|n| refreshes(&n.kind, kinds));
+        let results = s.finished.into_iter().filter(|(id, _)| refreshed(id)).collect();
+        let failed = s.failed.into_iter().map(|(id, reason)| (id, reason, hash(&id))).collect();
+        Ok(LiveOutcome {
+            canvas: job.canvas,
+            base: job.base,
+            results,
+            failed,
+            hits: Vec::new(),
+            staged: s.local.take_staged(),
+            preview: job.preview.is_some(),
+            cancel: job.cancel.clone(),
+            lineage: job.lineage.clone(),
+            ran: s.ran,
+        })
+    }
 }
 
 /// Records `outcome` if the document is still the one it was computed from. `Ok(false)` when

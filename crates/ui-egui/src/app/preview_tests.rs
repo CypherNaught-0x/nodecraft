@@ -30,6 +30,26 @@ fn an_image_card_shows_its_picture_once_decoded() {
     assert_eq!(h.query_all_by_label("Image 8×6").count(), 1);
 }
 
+/// A tall image opens in the viewer smaller, inside the window, at both checked sizes (#959).
+#[test]
+fn a_tall_image_fits_the_viewer_inside_the_window() {
+    for size in [Vec2::new(1000.0, 700.0), Vec2::new(1600.0, 900.0)] {
+        let mut h = Harness::builder().with_size(size).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), harness().into_state());
+        let png = nodecraft_media::encode_png(100, 400, &[90; 100 * 400 * 4], &Default::default()).unwrap();
+        let canvas = h.state().canvas;
+        let at = nodecraft_graph::Position { x: 200.0, y: -110.0 };
+        let id = NodeId::from_bytes([41; 16]);
+        import_files(&mut h.state_mut().session, canvas, at, 300.0, &[Incoming { name: "tall.png", bytes: &png }], &[id]).unwrap();
+        assert!(wait_for(&mut h, "Image 100×400").is_some(), "the thumbnail appears");
+        h.state_mut().viewer = Some(id);
+        for _ in 0..4 {
+            h.run();
+        }
+        assert!(crate::floating::shown(&h.ctx).iter().any(|(shown, _)| *shown == egui::Id::new("image_viewer")), "the viewer is open");
+        crate::app::panel_check::check_open_panels(&h, &format!("Image viewer, tall image, at {size:?}"));
+    }
+}
+
 #[test]
 fn a_corrupt_image_says_so_without_panicking() {
     let mut h = harness();
@@ -199,7 +219,7 @@ fn native_preview_busy_recovers_on_an_external_frame_without_a_busy_wake() {
     assert_eq!(h.state().previews.test_pending_and_failed(), (0, 0));
     let mut acquisitions = 0;
     let ctx = h.ctx.clone();
-    let _ = h.state_mut().previews.request_asset(&ctx, asset.hash, 320.0, || {
+    let _ = h.state_mut().previews.request_asset(&ctx, &asset, 320.0, || {
         acquisitions += 1;
         preview_store.preview_read(&asset)
     });
@@ -239,11 +259,13 @@ fn a_downscaled_image_card_announces_source_dimensions() {
         .output()
         .shapes
         .iter()
-        .find_map(|clipped| match &clipped.shape {
-            egui::epaint::Shape::Mesh(mesh) if mesh.vertices.len() == 4 && mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
             _ => None,
         })
-        .expect("the real card paints the preview image mesh");
+        // Not an icon.
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the real card paints the preview image");
     assert!(fitted.width() > 0.0 && fitted.height() > 0.0);
     assert!((fitted.width() * 3.0 - fitted.height() * 4.0).abs() < 0.01, "the painted preview remains 4:3: {fitted:?}");
 }
@@ -319,10 +341,12 @@ fn a_split_grid_without_asset_dimensions_uses_the_decoded_source_cut_positions()
         .output()
         .shapes
         .iter()
-        .find_map(|clipped| match &clipped.shape {
-            egui::epaint::Shape::Mesh(mesh) if mesh.vertices.len() == 4 && mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+        .filter_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Rect(rect) if rect.brush.is_some() => Some(rect.rect),
             _ => None,
         })
+        // Not an icon.
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
         .unwrap();
     let t = h.state().theme.tokens();
     let mut vertical = Vec::new();

@@ -1,4 +1,5 @@
 //! Host endpoint authority. Bindings never retain their registry or another binding.
+use crate::provider_keys::Keyed;
 use nodecraft_providers::Provider;
 use nodecraft_types::{Error, ErrorKind, NodeId, ProviderInstanceId, ProviderTarget, TargetSelection};
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
@@ -10,14 +11,28 @@ fn invalid() -> Error {
 fn cap() -> Error {
     Error::new(ErrorKind::Budget, "provider routing ownership exceeds its limit")
 }
+#[derive(Clone)]
 struct Binding {
     target: ProviderTarget,
     provider: Arc<dyn Provider>,
+    /// `provider`, and those that took its place when its key changed (#1264).
+    keys: Arc<Keyed>,
     serial: [u8; 32],
-    /// Most of a run's jobs sent to this target at once; `None` keeps the scheduler's default.
+    /// Most jobs sent to this target at once; `None` keeps the scheduler's default.
     limit: Option<usize>,
     /// Hosted execution is paid even when the logical ComfyUI catalog model is local/free.
     metered_comfy: bool,
+    /// A digest of the base URL the person set for this adapter (#960), captured once: quotes
+    /// bind it, and a free step routed here counts as unknown-price.
+    custom_endpoint: Option<[u8; 32]>,
+}
+
+fn custom_endpoint(provider: &dyn Provider) -> Option<[u8; 32]> {
+    provider.custom_base_url().map(|url| *blake3::Hasher::new().update(b"nodecraft.custom-endpoint.v1\0").update(url.as_bytes()).finalize().as_bytes())
+}
+/// The adapter's own cap on jobs at once, such as a plugin template's (#174).
+fn own_limit(provider: &dyn Provider) -> Option<usize> {
+    provider.max_jobs_at_once().map(|n| n.max(1))
 }
 /// Captured immutable physical adapter and its typed logical identity.
 #[derive(Clone)]
@@ -33,26 +48,46 @@ impl RegisteredProvider {
         let target = ProviderTarget::new(provider.id(), instance)?;
         let serial = crate::execution_identity::nonce()?;
         let metered_comfy = provider.metered_comfy_workflows();
-        Ok(Self(Arc::new(Binding { target, provider, serial, limit: None, metered_comfy })))
+        let custom_endpoint = custom_endpoint(provider.as_ref());
+        let limit = own_limit(provider.as_ref());
+        Ok(Self(Arc::new(Binding { target, keys: Keyed::new(Arc::clone(&provider)), provider, serial, limit, metered_comfy, custom_endpoint })))
     }
-    /// A named instance that runs at most `limit` of a run's jobs at once (#864), such as a
-    /// ComfyUI server with one GPU.
+    /// A named instance that runs at most `limit` jobs at once (#864), such as a
+    /// ComfyUI server with one GPU. An adapter that sets its own cap keeps the lower of the two.
     pub fn named_with_limit(provider: Arc<dyn Provider>, instance: ProviderInstanceId, limit: Option<usize>) -> Result<Self, Error> {
         let target = ProviderTarget::new(provider.id(), Some(instance))?;
         let serial = crate::execution_identity::nonce()?;
         let metered_comfy = provider.metered_comfy_workflows();
-        Ok(Self(Arc::new(Binding { target, provider, serial, limit: limit.map(|n| n.max(1)), metered_comfy })))
+        let custom_endpoint = custom_endpoint(provider.as_ref());
+        let limit = match (limit.map(|n| n.max(1)), own_limit(provider.as_ref())) {
+            (Some(set), Some(own)) => Some(set.min(own)),
+            (set, own) => set.or(own),
+        };
+        Ok(Self(Arc::new(Binding { target, keys: Keyed::new(Arc::clone(&provider)), provider, serial, limit, metered_comfy, custom_endpoint })))
+    }
+    /// The same registration, sharing `keys` with whoever changes them. `keys` began with this adapter.
+    pub fn with_keys(self, keys: Arc<Keyed>) -> Self {
+        Self(Arc::new(Binding { keys, ..self.0.as_ref().clone() }))
+    }
+    /// The adapter over the changes of its key: jobs are sent and followed through it.
+    pub(crate) fn keys(&self) -> &Keyed {
+        &self.0.keys
     }
     pub(crate) fn metered_comfy(&self) -> bool {
         self.0.metered_comfy
     }
-    /// Most of a run's jobs sent to this target at once, when it sets its own.
+    /// The digest of the custom base URL this adapter was built with, if any (#960).
+    pub(crate) fn custom_endpoint(&self) -> Option<&[u8; 32]> {
+        self.0.custom_endpoint.as_ref()
+    }
+    /// Most jobs sent to this target at once, when it sets its own.
     pub fn limit(&self) -> Option<usize> {
         self.0.limit
     }
     pub fn target(&self) -> &ProviderTarget {
         &self.0.target
     }
+    /// The adapter it was registered with, whichever key holds by now: for what doesn't depend on one.
     pub fn provider(&self) -> &Arc<dyn Provider> {
         &self.0.provider
     }
@@ -81,7 +116,8 @@ impl ProviderRouting {
     pub const fn new() -> Self {
         Self { bindings: BTreeMap::new(), targets: TargetSelection::empty(), bytes: size_of::<RoutingAuthority>(), count: 0 }
     }
-    fn bind(&mut self, binding: RegisteredProvider) -> Result<RegisteredProvider, Error> {
+    /// Adds `binding`, which must be the only one of its target.
+    pub fn bind(&mut self, binding: RegisteredProvider) -> Result<RegisteredProvider, Error> {
         let adapter = binding.target().adapter();
         let instance = binding.target().instance();
         if self.bindings.get(adapter).is_some_and(|instances| instances.contains_key(&instance)) {
@@ -119,7 +155,7 @@ impl ProviderRouting {
     pub fn bind_named(&mut self, provider: Arc<dyn Provider>, instance: ProviderInstanceId) -> Result<RegisteredProvider, Error> {
         self.bind(RegisteredProvider::named(provider, instance)?)
     }
-    /// [`Self::bind_named`] with a cap on the jobs a run sends it at once.
+    /// [`Self::bind_named`] with a cap on the jobs it is sent at once.
     pub fn bind_named_with_limit(
         &mut self,
         provider: Arc<dyn Provider>,
@@ -147,12 +183,18 @@ impl ProviderRouting {
         self.bindings.get(adapter).and_then(|instances| instances.get(&instance)).ok_or_else(invalid)
     }
 }
+/// Tells one installed routing from another: a price worked out under one may not hold under the next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RoutingStamp(Option<[u8; 32]>);
 #[derive(Default)]
 pub(crate) struct RoutingAuthority {
     pub(crate) routing: ProviderRouting,
     pub(crate) nonce: Option<[u8; 32]>,
 }
 impl RoutingAuthority {
+    pub(crate) fn stamp(&self) -> RoutingStamp {
+        RoutingStamp(self.nonce)
+    }
     pub(crate) fn bind(&self, hash: &mut blake3::Hasher) {
         hash.update(&self.nonce.unwrap_or([0; 32]));
     }

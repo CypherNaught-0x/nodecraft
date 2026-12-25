@@ -140,7 +140,7 @@ fn params() -> ParamSchema {
             ParamSpec {
                 name: "pairing".into(),
                 label: "Pairing".into(),
-                description: Some("How the looping outputs pair with a batch or another folder reaching the same node".into()),
+                description: Some("How the looping outputs pair with a batch or another folder reaching the same card".into()),
                 control: ParamControl::Choice { options: vec![choice("cross", "Cross: every combination"), choice("zip", "Zip: item by item")] },
                 required: true,
                 default: Some(Value::Text("cross".into())),
@@ -519,7 +519,7 @@ impl NodeKind for FolderKind {
     /// into other nodes, the planner reads [`items`] and [`values`] instead.
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, Error> {
         if !ctx.inputs.is_empty() {
-            return Err(invalid("source nodes do not accept connected inputs"));
+            return Err(invalid("source cards do not accept connected inputs"));
         }
         self.validate_instance(ctx.node, true)?;
         let node = ctx.node;

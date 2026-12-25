@@ -68,6 +68,7 @@ fn a_person_can_release_even_an_unresolved_charge() {
     assert!(log.charge("t", "old").is_none());
     assert_eq!(log.reported_spent("a").session.get(&Currency::USD), Some(&usd(5)));
     let log = reload(&log);
+    assert!(log.is_decided(&nodecraft_types::ProviderTarget::new("t", None).unwrap(), "old"));
     // The freed key can be charged again by a new job without making the log unreadable.
     let mut log = log;
     log.record(estimate("a", "old", 1)).unwrap();

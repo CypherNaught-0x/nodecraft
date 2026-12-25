@@ -95,6 +95,7 @@ fn stamp(project: &mut Project, kinds: &Registry, n: u8) {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     Changeset::new(vec![
@@ -234,6 +235,51 @@ fn upstream_source_content_and_result_changes_propagate() {
     .apply(&mut p)
     .unwrap();
     assert_eq!(stale_of(&p), [id(3)].into_iter().collect());
+}
+
+/// A run that includes a source records a result on it, out of date once the source is edited.
+/// What it feeds is made from what the source holds, so making it again is enough: marking it
+/// stale for the source's old result would offer (and charge for) the same run for ever.
+#[test]
+fn a_sources_own_out_of_date_result_makes_nothing_after_it_stale() {
+    let mut p = project();
+    stamp(&mut p, &kinds(), 1);
+    set_param(&mut p, 1, "text", "a red fox");
+    assert_eq!(stale_of(&p), [id(1), id(2), id(3)].into_iter().collect(), "2 was made from the old text, and 3 from 2");
+    stamp(&mut p, &kinds(), 2);
+    assert_eq!(stale_of(&p), [id(1), id(3)].into_iter().collect());
+    stamp(&mut p, &kinds(), 3);
+    assert_eq!(stale_of(&p), [id(1)].into_iter().collect(), "only the source's own result is old");
+}
+
+#[test]
+fn a_node_behind_a_batch_is_refreshable_only_once_its_own_inputs_changed() {
+    let kinds = kinds();
+    let mut p = project();
+    let batch = kinds.get(nodecraft_nodes::batch::ID).unwrap().descriptor().instantiate(id(5), &Default::default()).unwrap();
+    let mut into = edge(11, 2, 5, 0);
+    let mut out = edge(12, 5, 3, 0);
+    into.to.port = "in".into();
+    out.from.port = "item".into();
+    Changeset::new(vec![
+        Change::Disconnect { canvas: C, id: EdgeId::from_bytes([11; 16]) },
+        Change::AddNode { canvas: C, node: batch },
+        Change::Connect { canvas: C, edge: into },
+        Change::Connect { canvas: C, edge: out },
+    ])
+    .apply(&mut p)
+    .unwrap();
+    stamp(&mut p, &kinds, 3);
+    let refreshable_of = |p: &Project| refreshable(p.canvases().get(&C).unwrap(), &kinds).unwrap();
+    assert!(stale_of(&p).is_empty() && refreshable_of(&p).is_empty());
+    // 2 waits for a run: 3 is out of date with it, but running 3 now would change nothing.
+    set_param(&mut p, 2, "style", "bold");
+    assert_eq!(stale_of(&p), [id(2), id(3)].into_iter().collect());
+    assert_eq!(refreshable_of(&p), [id(2)].into_iter().collect());
+    stamp(&mut p, &kinds, 2);
+    assert_eq!(refreshable_of(&p), [id(3)].into_iter().collect(), "2's new result is a new input");
+    stamp(&mut p, &kinds, 3);
+    assert!(stale_of(&p).is_empty());
 }
 
 #[test]
@@ -441,6 +487,7 @@ fn a_large_source_fanned_out_is_hashed_once_and_oversized_queries_are_refused() 
                 items: Vec::new(),
                 settings: Vec::new(),
                 source_versions: Vec::new(),
+                job_keys: None,
                 incomplete: None,
             },
         });
@@ -549,6 +596,7 @@ fn effective_default_and_stored_payloads_have_identical_hashes_and_admission_bou
                     has_alpha: Some(true),
                     bits_per_channel: Some(u8::MAX),
                     color_space: Some(nodecraft_types::ColorSpace::IccProfile),
+                    color_profile: Some(nodecraft_types::ColorProfile::ProPhotoRgb),
                 },
             }),
         ),
@@ -630,6 +678,7 @@ fn scalar_and_media_reservations_cover_json_before_serialization_and_keep_v2_byt
                 has_alpha: Some(true),
                 bits_per_channel: Some(u8::MAX),
                 color_space: Some(nodecraft_types::ColorSpace::IccProfile),
+                color_profile: Some(nodecraft_types::ColorProfile::ProPhotoRgb),
             },
         }),
     ];
@@ -910,6 +959,7 @@ fn diagnostic_results(project: &mut Project) {
             items: Vec::new(),
             settings: Vec::new(),
             source_versions: Vec::new(),
+            job_keys: None,
             incomplete: None,
         });
         node.active = Some(generation);
@@ -1032,6 +1082,7 @@ fn report_shared_rejected_source_reuses_cache_and_target_rejection_names_target(
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     source.active = Some(generation);

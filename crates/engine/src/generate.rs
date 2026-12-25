@@ -32,7 +32,9 @@ pub trait MediaSource {
 }
 impl MediaSource for AssetStore {
     fn size(&self, asset: &AssetRef) -> Result<u64, Error> {
-        self.descriptor(&asset.hash).map(|d| d.bytes).ok_or_else(|| invalid("a media input names an asset this project doesn't have"))
+        self.descriptor(&asset.hash)
+            .map(|d| d.bytes)
+            .ok_or_else(|| invalid("a media input names an asset this project doesn't have; run or re-import its source, or connect another"))
     }
     fn read(&self, asset: &AssetRef, limit: u64) -> Result<Arc<[u8]>, Error> {
         if self.size(asset)? > limit {
@@ -451,7 +453,7 @@ impl<'a> Routes<'a> {
             Modality::Document => "document",
             Modality::Style => "style",
         };
-        self.0.get(index(kind)).copied().flatten().ok_or_else(|| invalid(&format!("the model returned {label} output but this node has no output port for it")))
+        self.0.get(index(kind)).copied().flatten().ok_or_else(|| invalid(&format!("the model returned {label} output but this card has no output port for it")))
     }
 }
 enum BorrowedOutput<'a> {
@@ -650,6 +652,9 @@ fn outputs_with_work(
                 let meta = if mime == nodecraft_media::svg::MIME {
                     let info = nodecraft_media::svg::probe(bytes, &Default::default()).map_err(|_| invalid("the provider returned an unsafe SVG"))?;
                     nodecraft_types::MediaMeta { width: Some(info.width), height: Some(info.height), ..Default::default() }
+                } else if mime.starts_with("image/") {
+                    // A picture made in a wide-gamut colour space is converted like an added one.
+                    nodecraft_types::MediaMeta { color_profile: nodecraft_format::image_color_profile(bytes), ..Default::default() }
                 } else {
                     crate::import::timed_meta(&mime, bytes)
                 };

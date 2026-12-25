@@ -6,30 +6,38 @@
 //! platform folder (`~/.config/nodecraft`, `~/Library/Application Support/nodecraft`,
 //! `%APPDATA%\nodecraft`). Opening never fails: a damaged file is moved aside and defaults are
 //! used, a bad section falls back to its defaults, and the [`LoadReport`] says what happened.
-//! Hand edits, comments and unknown keys survive saves.
+//! Hand edits, comments and unknown keys survive saves, and so does what another open window
+//! changed ([`SettingsStore`]). What the Settings panel and the `settings.*` commands offer of
+//! them is in [`schema`].
 //!
 //! Values read from the file are hostile like any other input: use the accessor methods (such as
 //! [`CanvasSettings::zoom_speed`]), which clamp them, rather than the raw fields.
 //!
 //! This store is native only. Browser provider addresses and their salt use per-origin storage
-//! through `browser_providers`; other browser app settings still use in-memory defaults.
+//! through `browser_providers`, and the interface keeps the settings that work there the same way.
 
 use serde::{Deserialize, Serialize};
 
 mod agent;
 mod budgets;
+mod interface;
 mod projects;
+mod runs;
+pub mod schema;
+#[cfg(not(target_arch = "wasm32"))]
+mod store;
 pub use agent::{AgentEndpoint, AgentMode, AgentSettings};
 pub use budgets::BudgetSettings;
+pub use interface::InterfaceSize;
 pub use projects::ProjectSettings;
+pub use runs::RunSettings;
 
 pub use craft_settings::{DocumentMut, LoadReport, MigrateError, SaveStatus, SettingsError, TickResult};
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_settings::{Location, OpenOptions};
 
-/// The settings store for NodeCraft (native only).
 #[cfg(not(target_arch = "wasm32"))]
-pub type SettingsStore = craft_settings::SettingsStore<NodeCraftSettings>;
+pub use store::{KEYS, SettingsStore};
 
 /// Everything in `config.toml`. Every struct has `#[serde(default)]`, so missing keys fall back to
 /// their defaults and a newer file still loads in an older build.
@@ -46,6 +54,64 @@ pub struct NodeCraftSettings {
     pub agent: AgentSettings,
     pub share: ShareSettings,
     pub budgets: BudgetSettings,
+    pub automation: AutomationSettings,
+    pub export: ExportSettings,
+    pub notices: NoticeSettings,
+    pub runs: RunSettings,
+}
+
+/// When NodeCraft speaks up by itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoticeSettings {
+    /// Ask for the person at the dock or taskbar when a run ends, fails or needs a decision while
+    /// the window isn't in front.
+    pub runs: bool,
+}
+
+impl Default for NoticeSettings {
+    fn default() -> Self {
+        Self { runs: true }
+    }
+}
+
+/// What exported images hold besides the picture.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+    /// Store how an image was made with it ([`crate::recipe`]). Off unless the person turns it on;
+    /// agents can't.
+    pub include_recipe: bool,
+}
+
+/// Settings › Automation (#116): the desktop app's built-in MCP server. Its bearer token lives in
+/// the keychain ([`MCP_TOKEN_ACCOUNT`]), never here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutomationSettings {
+    /// Start the server with the app. Off unless the person turns it on.
+    pub mcp_server: bool,
+    /// The loopback port it listens on. Read through [`Self::mcp_port`].
+    pub mcp_port: u16,
+}
+
+/// The port the built-in MCP server listens on unless settings name another.
+pub const DEFAULT_MCP_PORT: u16 = 41116;
+/// The keychain account holding the built-in MCP server's bearer token.
+pub const MCP_TOKEN_ACCOUNT: &str = "nodecraft-mcp-server";
+
+impl Default for AutomationSettings {
+    fn default() -> Self {
+        Self { mcp_server: false, mcp_port: DEFAULT_MCP_PORT }
+    }
+}
+
+impl AutomationSettings {
+    /// The port, or [`DEFAULT_MCP_PORT`] for one that needs special rights or picks at random
+    /// (below 1024, or 0).
+    pub fn mcp_port(&self) -> u16 {
+        if self.mcp_port >= 1024 { self.mcp_port } else { DEFAULT_MCP_PORT }
+    }
 }
 
 /// External tools for video (#105). NodeCraft never downloads or bundles them, and never takes
@@ -99,6 +165,23 @@ pub struct ProviderSettings {
     pub litellm_url: Option<String>,
     /// Azure OpenAI resource root or `/openai/v1` base; the key uses account `azure-openai`.
     pub azure_openai_url: Option<String>,
+    /// Amazon Bedrock AWS Region code (such as `us-east-1`) for its `bedrock-runtime` OpenAI
+    /// route; the Bedrock API key uses account `bedrock`, or else AWS access keys the
+    /// `bedrock:aws-*` accounts, signed with SigV4 (#1163). No AWS credentials are read from the
+    /// environment or profiles.
+    pub bedrock_region: Option<String>,
+    /// Google Cloud location for Gemini chat on Vertex AI (#1151): `global` (the default when
+    /// unset, and recommended) or a region that serves the model, such as `northamerica-northeast1`. The project is the stored service account's
+    /// (keychain account `google-cloud`).
+    pub google_cloud_location: Option<String>,
+    /// Base URLs set in place of a provider's own API (`[providers.base_urls]`, #960), by catalog
+    /// provider id, such as `openai = "http://127.0.0.1:4000/v1"` for a LiteLLM proxy. Only the
+    /// providers [`crate::custom_endpoints::PROVIDERS`] lists take one; the URL is checked when the
+    /// adapter is built. An entry that isn't text, or a key spelled like a provider's with other
+    /// case or separators, is kept as written and refuses that provider. Other keys are kept and
+    /// ignored. The key stays in the provider's keychain account.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub base_urls: std::collections::BTreeMap<String, crate::custom_endpoints::BaseUrlEntry>,
     /// A random value made once per install; it keeps prompt ids of different installs apart on
     /// a shared ComfyUI server. Empty until the host first creates it.
     pub install_salt: String,
@@ -116,14 +199,30 @@ struct ReadProviderSettings {
     comfyui_url: Option<String>,
     litellm_url: Option<String>,
     azure_openai_url: Option<String>,
+    bedrock_region: Option<String>,
+    google_cloud_location: Option<String>,
+    #[serde(deserialize_with = "crate::custom_endpoints::lenient_base_urls")]
+    base_urls: std::collections::BTreeMap<String, crate::custom_endpoints::BaseUrlEntry>,
 }
 
 impl From<ReadProviderSettings> for ProviderSettings {
     fn from(read: ReadProviderSettings) -> Self {
-        let ReadProviderSettings { comfyui, comfyui_default, install_salt, comfyui_url, litellm_url, azure_openai_url } = read;
+        let ReadProviderSettings {
+            comfyui,
+            comfyui_default,
+            install_salt,
+            comfyui_url,
+            litellm_url,
+            azure_openai_url,
+            bedrock_region,
+            google_cloud_location,
+            base_urls,
+        } = read;
         match comfyui_url.as_deref().map(str::trim).filter(|url| !url.is_empty()) {
-            Some(url) if comfyui.is_empty() => Self { litellm_url, azure_openai_url, ..Self::with_comfyui(url, &install_salt) },
-            _ => Self { comfyui, comfyui_default, litellm_url, azure_openai_url, install_salt },
+            Some(url) if comfyui.is_empty() => {
+                Self { litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, ..Self::with_comfyui(url, &install_salt) }
+            }
+            _ => Self { comfyui, comfyui_default, litellm_url, azure_openai_url, bedrock_region, google_cloud_location, base_urls, install_salt },
         }
     }
 }
@@ -149,10 +248,23 @@ pub struct ComfyServer {
     pub url: String,
     /// Local ComfyUI or the fixed, account-authenticated Comfy Cloud API.
     pub backend: ComfyBackend,
-    /// How many jobs one run sends it at once; unset, the scheduler's usual 4. Read through
-    /// [`Self::max_jobs`].
+    /// How many jobs it takes at once, over every run; unset, the scheduler's usual 4 for each
+    /// run. Read through [`Self::max_jobs`].
     #[serde(deserialize_with = "lenient_jobs")]
     pub max_jobs: Option<u32>,
+    /// Send this server's token although its address is plain HTTP on a host that isn't local,
+    /// where others on the network could read it. Off, such a server with a token isn't used.
+    #[serde(deserialize_with = "lenient_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub allow_insecure_token: bool,
+    /// Send the Comfy account key (`comfy-cloud` in API keys) along with workflows that hold
+    /// partner nodes, which spend that account's credits. Whoever runs the server can read it.
+    #[serde(deserialize_with = "lenient_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub send_comfy_key: bool,
+}
+
+/// Anything but `true` is `false`, rather than resetting the whole `[providers]` section.
+fn lenient_bool<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(<serde_json::Value as Deserialize>::deserialize(deserializer)? == serde_json::Value::Bool(true))
 }
 
 /// A hand-edited `max_jobs` that isn't a whole number in range drops the cap (or is clamped),
@@ -170,12 +282,12 @@ fn lenient_jobs<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opt
 pub const MAX_COMFY_SERVERS: usize = 32;
 /// The longest server name, in characters.
 pub const MAX_SERVER_NAME: usize = 64;
-/// The most jobs one run sends a server at once: the scheduler runs at most 16 jobs at once in all.
+/// The most jobs at once a server can be set to: a run has at most 16 going in all.
 pub const MAX_SERVER_JOBS: u32 = 16;
 
 impl ComfyServer {
     pub fn new(name: &str, url: &str) -> Self {
-        Self { name: name.to_owned(), url: url.to_owned(), backend: ComfyBackend::Local, max_jobs: None }
+        Self { name: name.to_owned(), url: url.to_owned(), backend: ComfyBackend::Local, max_jobs: None, allow_insecure_token: false, send_comfy_key: false }
     }
 
     pub fn cloud(name: &str) -> Self {
@@ -276,8 +388,10 @@ impl ProviderSettings {
 #[serde(default)]
 pub struct ShareSettings {
     /// The relay `share.start` shares through when it isn't given one, such as
-    /// `ws://relay.example:7070`; `nodecraft-cli relay` runs one.
+    /// `wss://relay.example`; `nodecraft-cli relay` runs one.
     pub relay: Option<String>,
+    /// What this person is called to the others in a room they own ([`crate::live_cmds`]).
+    pub name: Option<String>,
 }
 
 impl craft_settings::Settings for NodeCraftSettings {
@@ -335,6 +449,12 @@ fn migrate_comfy_servers(doc: &mut DocumentMut) -> Result<(), String> {
 #[serde(default)]
 pub struct AppearanceSettings {
     pub theme: Theme,
+    /// How much moves; a value that is neither reads as full motion.
+    #[serde(deserialize_with = "lenient_motion")]
+    pub motion: Motion,
+    /// How large panels, menus and dialogs are drawn (#1107), in percent; a damaged value reads
+    /// as 100 % and says so.
+    pub interface_size: InterfaceSize,
 }
 
 /// Colour theme of the whole app.
@@ -344,6 +464,23 @@ pub enum Theme {
     #[default]
     Dark,
     Light,
+}
+
+/// How much the interface moves: fades, things opening and settling, the light along a wire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    #[default]
+    Full,
+    /// Everything appears at once, and nothing moves by itself.
+    Less,
+}
+
+/// Anything but a known motion is full motion, rather than resetting the whole `[appearance]`
+/// section.
+fn lenient_motion<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Motion, D::Error> {
+    let value = <serde_json::Value as Deserialize>::deserialize(deserializer)?;
+    Ok(Motion::deserialize(value).unwrap_or_default())
 }
 
 /// What a plain scroll (mouse wheel, two-finger trackpad swipe) does on the canvas.
@@ -365,11 +502,13 @@ pub struct CanvasSettings {
     /// Multiplier on pinch, ⌘-scroll and scroll-to-zoom speed. Read it through
     /// [`CanvasSettings::zoom_speed`], which clamps it.
     pub zoom_speed: f32,
+    /// The map of the canvas is open.
+    pub minimap: bool,
 }
 
 impl Default for CanvasSettings {
     fn default() -> Self {
-        Self { scroll: ScrollAction::default(), zoom_speed: 1.0 }
+        Self { scroll: ScrollAction::default(), zoom_speed: 1.0, minimap: false }
     }
 }
 
@@ -391,6 +530,10 @@ impl CanvasSettings {
 pub struct KeySettings {
     /// Read through [`KeySettings::accounts`], which drops invalid and duplicate names.
     pub accounts: Vec<String>,
+    /// When an app window last saved or removed the key of an account, in milliseconds since 1970, so that
+    /// the other windows read it again. It says nothing about the key.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub changed: std::collections::BTreeMap<String, u64>,
 }
 
 impl KeySettings {
@@ -414,14 +557,54 @@ impl KeySettings {
         out
     }
 
-    /// Adds `account` to the list (no-op if listed or the list is full). Like [`Self::forget`],
-    /// it rewrites the list from [`Self::accounts`], so invalid, duplicate and surplus names from a
-    /// hand-edited file are dropped.
-    pub fn remember(&mut self, account: &crate::secrets::Account) {
+    /// Adds `account` to the list and says whether it is listed now: `false` when the list was
+    /// already full, so the caller can say so (check [`Self::admits`] before writing a key). Like
+    /// [`Self::forget`], adding rewrites the list from [`Self::accounts`], so invalid, duplicate
+    /// and surplus names from a hand-edited file are dropped.
+    pub fn remember(&mut self, account: &crate::secrets::Account) -> bool {
         let known = self.accounts();
-        if !known.contains(account) && known.len() < Self::MAX_ACCOUNTS {
-            self.accounts = known.iter().map(|a| a.as_str().to_owned()).chain([account.as_str().to_owned()]).collect();
+        if known.contains(account) {
+            return true;
         }
+        if known.len() >= Self::MAX_ACCOUNTS {
+            return false;
+        }
+        self.accounts = known.iter().map(|a| a.as_str().to_owned()).chain([account.as_str().to_owned()]).collect();
+        true
+    }
+
+    /// Whether `account` would fit in the list, counting `reserved` (new accounts whose key is
+    /// still being written) as listed already, so every write admitted this way can be remembered
+    /// when it succeeds. A listed or reserved account always fits: replacing its key adds nothing.
+    pub fn admits(&self, account: &crate::secrets::Account, reserved: &[crate::secrets::Account]) -> bool {
+        let mut taken = self.accounts();
+        if taken.contains(account) || reserved.contains(account) {
+            return true;
+        }
+        for other in reserved {
+            if !taken.contains(other) {
+                taken.push(other.clone());
+            }
+        }
+        taken.len() < Self::MAX_ACCOUNTS
+    }
+
+    /// Notes that the key of `account` was saved or removed at `now_ms`.
+    pub fn note_changed(&mut self, account: &str, now_ms: u64) {
+        let known: Vec<String> = self.accounts().iter().map(|a| a.as_str().to_owned()).collect();
+        self.changed.retain(|name, _| name == account || known.contains(name));
+        let at = self.changed.entry(account.to_owned()).or_default();
+        // Told apart from the last one, whatever the clock says.
+        *at = now_ms.max(at.saturating_add(1));
+    }
+
+    /// The accounts whose key is another one than it was with `before`, or may be.
+    pub fn changed_since(&self, before: &Self) -> Vec<String> {
+        let (old, new) = (before.accounts(), self.accounts());
+        let listed = old.iter().filter(|account| !new.contains(account)).chain(new.iter().filter(|account| !old.contains(account)));
+        let noted = self.changed.iter().filter(|(name, at)| before.changed.get(*name) != Some(*at)).map(|(name, _)| name.clone());
+        let changed: std::collections::BTreeSet<String> = listed.map(|account| account.as_str().to_owned()).chain(noted).collect();
+        changed.into_iter().collect()
     }
 
     /// Removes `account` from the list.
@@ -456,22 +639,106 @@ pub fn peek() -> NodeCraftSettings {
 /// [`peek`] in `dir`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn peek_at(dir: &std::path::Path) -> NodeCraftSettings {
+    read_at(dir).map(|(settings, _)| settings).unwrap_or_default()
+}
+
+/// The settings saved in `dir`, and whether all of the file could be used: not when a section was
+/// invalid (its defaults are given), a newer build wrote it, or nothing is in it, as when an editor or
+/// a full disk cut it off. `None` without a readable file.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_at(dir: &std::path::Path) -> Option<(NodeCraftSettings, bool)> {
+    use craft_settings::migrate::Upgrade;
+    let mut doc = craft_settings::document::parse(&read_text(dir)?).ok()?;
+    let empty = doc.is_empty();
+    // Upgraded in memory only; a failed step leaves a half-upgraded document, so use defaults.
+    let upgrade = craft_settings::migrate::upgrade::<NodeCraftSettings>(&mut doc).ok()?;
+    let (settings, errors) = craft_settings::document::deserialize_sections::<NodeCraftSettings>(&doc);
+    Some((settings, !empty && errors.is_empty() && !matches!(upgrade, Upgrade::Newer { .. })))
+}
+
+/// The text of the settings file in `dir`, unless there is none or it is far too long to be one.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_text(dir: &std::path::Path) -> Option<String> {
     use std::io::Read;
-    let Ok(file) = std::fs::File::open(dir.join(craft_settings::store::CONFIG_FILE)) else {
-        return NodeCraftSettings::default();
+    let file = std::fs::File::open(dir.join(craft_settings::store::CONFIG_FILE)).ok()?;
+    let mut text = String::new();
+    file.take(PEEK_LIMIT.saturating_add(1)).read_to_string(&mut text).ok()?;
+    u64::try_from(text.len()).is_ok_and(|n| n <= PEEK_LIMIT).then_some(text)
+}
+
+/// The caps on spending saved in `dir`, for a program that spends without the app (#1239). Unlike
+/// [`peek_at`] it never takes what it can't read for "no cap": only a file that isn't there has none, and
+/// not when a damaged one was moved out of its place and none was saved since. The error says what is wrong with which file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn budgets_at(dir: &std::path::Path) -> Result<BudgetSettings, nodecraft_types::Error> {
+    // The app replaces the file in one step, but on Windows a reader can meet that step.
+    const TRIES: u32 = 5;
+    let mut tries = 1;
+    loop {
+        match read_budgets(dir) {
+            Ok(caps) => return Ok(caps),
+            Err(why) if tries >= TRIES => {
+                let file = craft_settings::store::CONFIG_FILE;
+                let message = format!("the saved spending caps can't be read: {file} in NodeCraft's settings folder {why}");
+                return Err(nodecraft_types::Error::new(nodecraft_types::ErrorKind::Budget, message));
+            }
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Whether a damaged settings file was moved aside in `dir`, or that can't be told.
+#[cfg(not(target_arch = "wasm32"))]
+fn moved_aside(dir: &std::path::Path) -> bool {
+    let (stem, extension) = craft_settings::store::CONFIG_FILE.split_once('.').unwrap_or((craft_settings::store::CONFIG_FILE, ""));
+    let start = format!("{stem}.broken-");
+    match std::fs::read_dir(dir) {
+        // An entry that can't be read may be one.
+        Ok(mut entries) => entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(&start) && name.ends_with(extension)
+            })
+        }),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_budgets(dir: &std::path::Path) -> Result<BudgetSettings, String> {
+    use craft_settings::migrate::Upgrade;
+    use std::io::Read;
+    let file = match std::fs::File::open(dir.join(craft_settings::store::CONFIG_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return if moved_aside(dir) { Err("was damaged and moved aside, and no other was saved yet".into()) } else { Ok(BudgetSettings::default()) };
+        }
+        Err(error) => return Err(format!("couldn't be opened ({error})")),
     };
     let mut text = String::new();
-    if file.take(PEEK_LIMIT.saturating_add(1)).read_to_string(&mut text).is_err() || u64::try_from(text.len()).map_or(true, |n| n > PEEK_LIMIT) {
-        return NodeCraftSettings::default();
+    file.take(PEEK_LIMIT.saturating_add(1)).read_to_string(&mut text).map_err(|error| format!("couldn't be read ({error})"))?;
+    if u64::try_from(text.len()).map_or(true, |n| n > PEEK_LIMIT) {
+        return Err("is too large to be a settings file".into());
     }
-    let Ok(mut doc) = craft_settings::document::parse(&text) else {
-        return NodeCraftSettings::default();
-    };
-    // Upgraded in memory only; a failed step leaves a half-upgraded document, so use defaults.
-    if craft_settings::migrate::upgrade::<NodeCraftSettings>(&mut doc).is_err() {
-        return NodeCraftSettings::default();
+    // One an editor or a full disk cut off, which may have held caps.
+    if text.trim().is_empty() {
+        return Err("is empty".into());
     }
-    craft_settings::document::deserialize_sections::<NodeCraftSettings>(&doc).0
+    let mut doc = craft_settings::document::parse(&text).map_err(|_| "is damaged".to_owned())?;
+    match craft_settings::migrate::upgrade::<NodeCraftSettings>(&mut doc) {
+        Ok(Upgrade::Newer { .. }) => return Err("was written by a newer NodeCraft".into()),
+        Ok(_) => {}
+        Err(_) => return Err("couldn't be brought up to date".into()),
+    }
+    let (settings, errors) = craft_settings::document::deserialize_sections::<NodeCraftSettings>(&doc);
+    if errors.iter().any(|error| error.section == "budgets" || error.section.starts_with("budgets.")) {
+        return Err("has a [budgets] section that isn't valid".into());
+    }
+    Ok(settings.budgets)
 }
 
 /// Makes the install salt if `store` has none, saving it at once: ComfyUI prompt ids must stay
@@ -500,6 +767,47 @@ pub fn ensure_install_salt(store: &mut SettingsStore) -> Result<(), nodecraft_ty
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(location: Location) -> (SettingsStore, LoadReport) {
     SettingsStore::open(location)
+}
+
+/// The folder of project locks all of this person's windows share, or `None` when
+/// `NODECRAFT_CONFIG_DIR` names the settings folder: such a profile is on its own and writes
+/// nothing elsewhere, so its locks stay in it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn shared_project_locks() -> Option<std::path::PathBuf> {
+    shared_project_locks_for(&craft_settings::Probe::default())
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_project_locks_for(probe: &craft_settings::Probe) -> Option<std::path::PathBuf> {
+    use craft_settings::{Settings, paths};
+    let own = (probe.env)(&paths::env_var_name(NodeCraftSettings::APP_ID)).is_some();
+    if own { None } else { nodecraft_format::project_locks::shared_folder() }
+}
+
+/// What the person is told after [`block_lost_caps`].
+pub const CAPS_LOST: &str =
+    "NodeCraft couldn't read its settings, so your spending caps are unknown. Nothing that costs money runs until you save them again in Budgets.";
+
+/// Keeps a cap that can't be read from counting as no cap (#1239): when `report` says that the file or
+/// its caps were lost, now or by a launch that couldn't save them again, the total cap becomes 0, which
+/// blocks paid runs until a person sets the caps again. It is saved at once, for the next launch and for
+/// other programs; where it can't be, they still find the damaged file moved aside. Returns whether it
+/// did.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn block_lost_caps(store: &mut SettingsStore, report: &LoadReport) -> bool {
+    let unread = report.read_only.is_some() && store.get().budgets == BudgetSettings::default();
+    // Cut off by a full disk or an editor, as `budgets_at` sees it too.
+    let empty = store.path().and_then(|path| std::fs::metadata(path).ok()).is_some_and(|file| file.len() == 0);
+    let left = store.path().is_some_and(|path| !path.exists()) && store.dir().is_some_and(moved_aside);
+    let lost = unread || empty || left || report.broken_moved_to.is_some() || report.section_errors.iter().any(|error| error.section == "budgets");
+    if lost {
+        store.update(|settings| settings.budgets.total_usd_cents = Some(0));
+        if !store.is_read_only()
+            && let Err(error) = store.flush()
+        {
+            log::warn!("the blocked spending caps couldn't be saved yet: {error}");
+        }
+    }
+    lost
 }
 
 /// One line per problem in `report`, for the log and a notice to the user. Empty when all is well.
@@ -543,6 +851,25 @@ mod tests {
     }
 
     #[test]
+    fn the_mcp_server_is_off_unless_turned_on_and_its_port_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = open_in(dir.path());
+        assert!(!store.get().automation.mcp_server, "off by default");
+        assert_eq!(store.get().automation.mcp_port(), DEFAULT_MCP_PORT);
+        drop(store);
+        write_config(dir.path(), "[automation]\nmcp_server = true\nmcp_port = 5000\n");
+        let (store, _) = open_in(dir.path());
+        assert!(store.get().automation.mcp_server);
+        assert_eq!(store.get().automation.mcp_port(), 5000);
+        drop(store);
+        for bad in ["mcp_port = 80", "mcp_port = 0", "mcp_port = 70000", "mcp_port = \"x\""] {
+            write_config(dir.path(), &format!("[automation]\nmcp_server = true\n{bad}\n"));
+            let (store, _) = open_in(dir.path());
+            assert_eq!(store.get().automation.mcp_port(), DEFAULT_MCP_PORT, "{bad}");
+        }
+    }
+
+    #[test]
     fn peek_reads_without_touching_the_folder() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("absent");
@@ -558,6 +885,31 @@ mod tests {
         write_config(dir.path(), "this is [not toml");
         assert_eq!(peek_at(dir.path()), NodeCraftSettings::default());
         assert!(dir.path().join("config.toml").exists(), "a damaged file stays where it is");
+    }
+
+    #[test]
+    fn caps_that_cant_be_read_are_never_no_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(budgets_at(&dir.path().join("absent")).unwrap(), BudgetSettings::default());
+        assert_eq!(budgets_at(dir.path()).unwrap(), BudgetSettings::default(), "nothing was ever saved");
+        write_config(dir.path(), "schema_version = 2\n[canvas]\nscroll = 3\n[budgets]\ntotal_usd_cents = 500\n");
+        assert_eq!(budgets_at(dir.path()).unwrap().total_usd_cents, Some(500), "another section's fault doesn't matter");
+        for (text, why) in [
+            ("", "is empty"),
+            (" \n", "is empty"),
+            ("[budgets\ntotal", "is damaged"),
+            ("schema_version = 2\nbudgets = 3\n", "[budgets] section"),
+            ("schema_version = 999\n[budgets]\ntotal_usd_cents = 500\n", "newer NodeCraft"),
+        ] {
+            write_config(dir.path(), text);
+            let error = budgets_at(dir.path()).unwrap_err();
+            assert!(error.message.contains(why) && error.message.contains("config.toml"), "{text:?}: {}", error.message);
+        }
+        write_config(dir.path(), "schema_version = 2\n[budgets]\ntotal_usd_cents = \"5\"\n");
+        assert_eq!(budgets_at(dir.path()).unwrap().total_usd_cents, Some(0), "a cap that isn't a number blocks");
+        std::fs::remove_file(dir.path().join("config.toml")).unwrap();
+        std::fs::create_dir(dir.path().join("config.toml")).unwrap();
+        assert!(budgets_at(dir.path()).is_err());
     }
 
     #[test]
@@ -634,6 +986,63 @@ mod tests {
     }
 
     #[test]
+    fn caps_lost_with_a_damaged_or_newer_file_block_paid_runs_until_they_are_set_again() {
+        let capped = "[budgets]\ntotal_usd_cents = 500\n";
+        for (text, blocks) in [
+            ("".to_owned(), true),
+            (format!("schema_version = 2\n{capped}"), false),
+            (format!("schema_version = 2\n[canvas]\nscroll = 3\n{capped}"), false),
+            (format!("this is [[[ not toml\n{capped}"), true),
+            ("schema_version = 2\nbudgets = 3\n".to_owned(), true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            write_config(dir.path(), &text);
+            let (mut store, report) = open_in(dir.path());
+            assert_eq!(block_lost_caps(&mut store, &report), blocks, "{text:?}: {report:?}");
+            let total = store.get().budgets.total_usd_cents;
+            assert_eq!(total == Some(0), blocks, "{text:?}: {total:?}");
+            store.flush().unwrap();
+            assert_eq!(budgets_at(dir.path()).unwrap().total_usd_cents, total, "the other programs are held to it too: {text:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, report) = open_in(dir.path());
+        assert!(!block_lost_caps(&mut store, &report), "a first start has no caps to lose");
+        write_config(dir.path(), &format!("schema_version = 999\n{capped}"));
+        let (mut store, report) = open_in(dir.path());
+        block_lost_caps(&mut store, &report);
+        assert!(store.get().budgets.total_usd_cents.is_some(), "{report:?}");
+    }
+
+    /// The app may be stopped, or the disk full, before the blocked caps are saved: the damaged file is
+    /// out of its place then, and no file is in it.
+    #[test]
+    fn caps_moved_aside_with_a_damaged_file_stay_lost_until_a_file_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "schema_version = 2\n[budgets\ntotal_usd_cents = 500\n");
+        let (store, report) = open_in(dir.path());
+        assert!(report.broken_moved_to.is_some());
+        drop(store);
+        assert!(!dir.path().join("config.toml").exists(), "nothing took its place");
+        let error = budgets_at(dir.path()).unwrap_err();
+        assert!(error.message.contains("moved aside"), "{}", error.message);
+        // The next launch finds no file at all, and blocks as the first one did; that is saved at once.
+        let (mut store, report) = open_in(dir.path());
+        assert!(report.broken_moved_to.is_none());
+        assert!(block_lost_caps(&mut store, &report));
+        drop(store);
+        assert_eq!(budgets_at(dir.path()).unwrap().total_usd_cents, Some(0));
+        // The person saves caps: the copy that lies there still says nothing about them.
+        let (mut store, report) = open_in(dir.path());
+        assert!(!block_lost_caps(&mut store, &report));
+        store.update(|settings| settings.budgets.total_usd_cents = Some(700));
+        store.flush().unwrap();
+        assert_eq!(budgets_at(dir.path()).unwrap().total_usd_cents, Some(700));
+        let (mut store, report) = open_in(dir.path());
+        assert!(!block_lost_caps(&mut store, &report));
+        assert_eq!(store.get().budgets.total_usd_cents, Some(700));
+    }
+
+    #[test]
     fn a_bad_section_falls_back_without_losing_the_others() {
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), "schema_version = 1\n[appearance]\ntheme = \"purple\"\n[canvas]\nscroll = \"zoom\"\n");
@@ -644,6 +1053,25 @@ mod tests {
         let problems = describe_problems(&report);
         assert!(problems[0].contains("[appearance]"));
         assert!(!problems[0].contains('\n'), "one line per problem: {problems:?}");
+    }
+
+    #[test]
+    fn motion_is_kept_and_a_bad_value_costs_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "schema_version = 1\n[appearance]\ntheme = \"light\"\nmotion = \"less\"\n");
+        let (mut store, report) = open_in(dir.path());
+        assert_eq!(store.get().appearance.motion, Motion::Less);
+        assert!(report.section_errors.is_empty());
+        store.update(|settings| settings.appearance.motion = Motion::Full);
+        store.flush().unwrap();
+        assert_eq!(open_in(dir.path()).0.get().appearance.motion, Motion::Full);
+        for bad in ["\"none\"", "3", "true", "[]"] {
+            write_config(dir.path(), &format!("schema_version = 1\n[appearance]\ntheme = \"light\"\nmotion = {bad}\ninterface_size = 150\n"));
+            let (store, report) = open_in(dir.path());
+            let appearance = &store.get().appearance;
+            assert_eq!((appearance.motion, appearance.theme, appearance.interface_size.percent()), (Motion::Full, Theme::Light, 150), "{bad}");
+            assert!(report.section_errors.is_empty(), "{bad}");
+        }
     }
 
     #[test]
@@ -680,6 +1108,8 @@ mod tests {
         std::fs::write(exe.path().join("portable.txt"), "").unwrap();
         let probe =
             craft_settings::Probe { env: Box::new(|_| None), exe_dir: Some(exe.path().to_path_buf()), platform_config_dir: Some(exe.path().join("platform")) };
+        let shared = nodecraft_format::project_locks::shared_folder();
+        assert_eq!(shared_project_locks_for(&probe), shared, "a portable copy may open the same projects");
         let (store, report) = SettingsStore::open_with(OpenOptions::new(Location::Auto).probe(probe));
         assert_eq!(store.dir(), Some(exe.path().join("config").as_path()), "{report:?}");
     }
@@ -693,6 +1123,7 @@ mod tests {
             exe_dir: None,
             platform_config_dir: None,
         };
+        assert_eq!(shared_project_locks_for(&probe), None, "a profile of its own writes nothing elsewhere");
         let (store, _) = SettingsStore::open_with(OpenOptions::new(Location::Auto).probe(probe));
         assert_eq!(store.dir(), Some(target.path()));
 
@@ -704,7 +1135,10 @@ mod tests {
 
     #[test]
     fn key_accounts_are_names_only_and_bounded() {
-        let mut keys = KeySettings { accounts: vec!["openai".into(), "OpenAI".into(), "openai".into(), "comfyui:gpu:8188".into(), "has space".into()] };
+        let mut keys = KeySettings {
+            accounts: vec!["openai".into(), "OpenAI".into(), "openai".into(), "comfyui:gpu:8188".into(), "has space".into()],
+            ..Default::default()
+        };
         let names: Vec<String> = keys.accounts().iter().map(|a| a.as_str().to_owned()).collect();
         assert_eq!(names, ["openai", "comfyui:gpu:8188"], "invalid and duplicate names are dropped");
         let anthropic = crate::secrets::Account::new("anthropic").unwrap();
@@ -713,14 +1147,40 @@ mod tests {
         assert_eq!(keys.accounts().len(), 3);
         keys.forget(&anthropic);
         assert_eq!(keys.accounts().len(), 2);
-        let mut many = KeySettings { accounts: (0..100).map(|i| format!("p{i}")).collect() };
+        let mut many = KeySettings { accounts: (0..100).map(|i| format!("p{i}")).collect(), ..Default::default() };
         assert_eq!(many.accounts().len(), KeySettings::MAX_ACCOUNTS);
-        many.remember(&anthropic);
+        assert!(!many.remember(&anthropic));
         assert!(!many.accounts().contains(&anthropic), "the list is full");
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), "schema_version = 1\n[keys]\naccounts = [\"openai\"]\n");
         let (store, _) = open_in(dir.path());
         assert_eq!(store.get().keys.accounts().len(), 1);
+    }
+
+    #[test]
+    fn key_capacity_counts_writes_in_flight_and_allows_replacements() {
+        let account = |name: &str| crate::secrets::Account::new(name).unwrap();
+        let names = |n: usize| KeySettings { accounts: (0..n).map(|i| format!("p{i}")).collect(), ..Default::default() };
+        let max = KeySettings::MAX_ACCOUNTS;
+        // One short of full: exactly one new account fits, and is then remembered.
+        let mut keys = names(max - 1);
+        assert!(keys.admits(&account("openai"), &[]));
+        assert!(!keys.admits(&account("openai"), &[account("fal")]), "a save in flight holds the last place");
+        assert!(keys.admits(&account("fal"), &[account("fal")]), "the reserved account itself still fits");
+        assert!(keys.admits(&account("p0"), &[account("fal")]), "replacing a listed key adds nothing");
+        assert!(keys.admits(&account("openai"), &[account("p3")]), "a listed account reserves nothing extra");
+        assert!(keys.remember(&account("openai")));
+        assert_eq!(keys.accounts().len(), max);
+        // Full: only replacements.
+        assert!(!keys.admits(&account("fal"), &[]));
+        assert!(keys.admits(&account("p1"), &[]));
+        assert!(keys.remember(&account("openai")), "already listed");
+        assert!(!keys.remember(&account("fal")));
+        // One over (a hand-edited file): the surplus is not listed and nothing new fits.
+        let over = names(max + 1);
+        assert!(!over.admits(&account("fal"), &[]));
+        assert!(!over.admits(&account(&format!("p{max}")), &[]), "the surplus name isn't listed");
+        assert!(over.admits(&account("p0"), &[]));
     }
 
     #[test]
@@ -779,6 +1239,70 @@ mod tests {
         }
     }
 
+    /// Custom base URLs (#960) are read by provider. A hand-edited entry that isn't text, a key
+    /// spelled like a provider's, or a value that isn't a table is kept as written and refuses
+    /// its provider rather than leaving it at its default host; `[providers]` isn't reset, and
+    /// saving writes them back unchanged.
+    #[test]
+    fn custom_base_urls_are_read_leniently_refuse_when_unreadable_and_are_saved() {
+        use crate::custom_endpoints::{BaseUrlEntry, base_url};
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            "schema_version = 2\n[providers]\ninstall_salt = \"s\"\nlitellm_url = \"http://127.0.0.1:4000\"\n[providers.base_urls]\nopenai = \"http://127.0.0.1:4000/v1\"\nanthropic = 3\nOpenAI_Images = \"https://x.example/v1\"\nreplicate = \"https://x.example\"\n",
+        );
+        let (mut store, report) = open_in(dir.path());
+        assert!(report.section_errors.is_empty(), "{report:?}");
+        let providers = store.get().providers.clone();
+        assert_eq!(providers.base_urls.get("openai").and_then(BaseUrlEntry::text), Some("http://127.0.0.1:4000/v1"));
+        assert_eq!(providers.base_urls.get("anthropic"), Some(&BaseUrlEntry::Unreadable(serde_json::json!(3))));
+        assert_eq!(providers.litellm_url.as_deref(), Some("http://127.0.0.1:4000"), "the rest of the section is kept");
+        assert!(base_url(&providers, "openai").unwrap().is_some());
+        assert!(base_url(&providers, "anthropic").is_err(), "a number refuses Anthropic, never its default host");
+        assert!(base_url(&providers, "openai-images").is_err(), "a misspelled key refuses the provider it reads as");
+        store.update(|settings| {
+            settings.providers.base_urls.insert("openai".into(), "https://proxy.example/v1".into());
+        });
+        store.flush().unwrap();
+        let (store, _) = open_in(dir.path());
+        let saved = &store.get().providers;
+        assert_eq!(saved.base_urls.get("openai").and_then(BaseUrlEntry::text), Some("https://proxy.example/v1"));
+        assert_eq!(saved.base_urls.get("anthropic"), Some(&BaseUrlEntry::Unreadable(serde_json::json!(3))), "kept as written");
+        assert_eq!(saved.base_urls.get("replicate").and_then(BaseUrlEntry::text), Some("https://x.example"), "unknown keys are kept");
+        // TOML `nan` and `inf` read as unreadable, never as unset, and are saved back readable.
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "schema_version = 2\n[providers]\ninstall_salt = \"s\"\n[providers.base_urls]\nopenai = nan\nanthropic = inf\n");
+        let (mut store, report) = open_in(dir.path());
+        assert!(report.section_errors.is_empty(), "{report:?}");
+        for provider in ["openai", "anthropic"] {
+            assert!(base_url(&store.get().providers, provider).is_err(), "{provider}");
+        }
+        store.update(|settings| settings.providers.install_salt = "t".into());
+        store.flush().unwrap();
+        let (store, report) = open_in(dir.path());
+        assert!(report.section_errors.is_empty(), "{report:?}");
+        assert_eq!(store.get().providers.install_salt, "t");
+        assert!(base_url(&store.get().providers, "openai").is_err(), "still refused after a save");
+        // More entries than are read refuse every provider, whichever were cut.
+        let dir = tempfile::tempdir().unwrap();
+        let many: String = (0..70).map(|n| format!("zz{n:02} = \"https://x.example\"\n")).collect();
+        write_config(dir.path(), &format!("schema_version = 2\n[providers]\ninstall_salt = \"s\"\n[providers.base_urls]\n{many}"));
+        let (store, report) = open_in(dir.path());
+        assert!(report.section_errors.is_empty(), "{report:?}");
+        for entry in crate::custom_endpoints::PROVIDERS {
+            assert!(base_url(&store.get().providers, entry.provider).is_err(), "{}", entry.provider);
+        }
+        // A value that isn't a table refuses every provider.
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "schema_version = 2\n[providers]\ninstall_salt = \"s\"\nbase_urls = \"https://x.example\"\n");
+        let (store, report) = open_in(dir.path());
+        assert!(report.section_errors.is_empty(), "{report:?}");
+        assert_eq!(store.get().providers.install_salt, "s");
+        for entry in crate::custom_endpoints::PROVIDERS {
+            assert!(base_url(&store.get().providers, entry.provider).is_err(), "{}", entry.provider);
+        }
+    }
+
     /// A hand-edited job cap that's out of range or not a number never resets `[providers]`.
     #[test]
     fn a_bad_job_cap_is_clamped_or_dropped() {
@@ -829,6 +1353,21 @@ mod tests {
             assert!(report.section_errors.is_empty(), "{report:?}");
             let settings = store.get().providers.clone();
             assert_eq!(settings.azure_openai_url.as_deref(), Some("https://demo.openai.azure.com/openai/v1"));
+            let restored: ProviderSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(restored, settings);
+        }
+    }
+
+    #[test]
+    fn bedrock_region_and_google_cloud_location_survive_settings_roundtrip_and_legacy_comfy_migration() {
+        for legacy in ["", "comfyui_url = 'http://localhost:8188'\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            write_config(dir.path(), &format!("[providers]\n{legacy}bedrock_region = 'us-west-2'\ngoogle_cloud_location = 'europe-west4'\n"));
+            let (store, report) = open_in(dir.path());
+            assert!(report.section_errors.is_empty(), "{report:?}");
+            let settings = store.get().providers.clone();
+            assert_eq!(settings.bedrock_region.as_deref(), Some("us-west-2"));
+            assert_eq!(settings.google_cloud_location.as_deref(), Some("europe-west4"));
             let restored: ProviderSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
             assert_eq!(restored, settings);
         }

@@ -15,7 +15,9 @@
 //!
 //! Reading keys can show a keychain prompt: hosts call [`ProviderSetup::ensure`] (and [`build`])
 //! off the UI thread, and only for the adapters a run needs.
-use crate::provider_routing::ProviderRouting;
+use crate::key_marks::Made;
+use crate::provider_keys::Keyed;
+use crate::provider_routing::{ProviderRouting, RegisteredProvider};
 use crate::secrets::{Account, Secret, SecretError, SecretStore};
 use crate::settings::ProviderSettings;
 use nodecraft_catalog::Catalog;
@@ -26,6 +28,7 @@ use nodecraft_types::{Error, ErrorKind, NodeId};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod bedrock;
 pub(crate) mod comfy_profile;
 
 /// Why an adapter can't run, in words a person can act on.
@@ -44,8 +47,10 @@ pub enum Readiness {
 }
 
 impl Readiness {
-    /// What to tell the person about `adapter`, or `None` when it is ready.
+    /// What to tell the person about `adapter`, by the name people know it by, or `None` when it
+    /// is ready.
     pub fn message(&self, adapter: &str) -> Option<String> {
+        let adapter = crate::provider_names::provider_name(adapter);
         match self {
             Readiness::Ready => None,
             Readiness::NeedsKey { account } => Some(format!("{adapter} needs an API key: add one for “{account}” in API keys.")),
@@ -60,9 +65,22 @@ pub fn key_account(adapter: &str) -> Option<&'static str> {
     match adapter {
         "openai" | "openai-images" | "openai-audio" => Some("openai"),
         "anthropic" => Some("anthropic"),
+        "deepseek" => Some("deepseek"),
+        "mistral" => Some("mistral"),
+        "groq" => Some("groq"),
+        "xai" => Some("xai"),
+        "together" => Some("together"),
+        "moonshot" => Some("moonshot"),
+        "zai" => Some("zai"),
+        "minimax" => Some("minimax"),
+        "perplexity" => Some("perplexity"),
+        "hyperbolic" => Some("hyperbolic"),
+        "mira" => Some("mira"),
+        "cohere" => Some("cohere"),
         "deepgram" => Some("deepgram"),
         "stability" => Some("stability"),
         "azure-openai" => Some("azure-openai"),
+        "bedrock" => Some("bedrock"),
         "huggingface" => Some("huggingface"),
         "litellm" => Some("litellm"),
         "replicate" => Some("replicate"),
@@ -73,7 +91,7 @@ pub fn key_account(adapter: &str) -> Option<&'static str> {
         "seedance" => Some("seedream"),
         "gemini-images" | "gemini-llm" => Some("gemini"),
         "gemini-video" => Some("gemini"),
-        "google-veo" | "google-tts" | "google-gemini-images" => Some(nodecraft_providers::google_cloud::ACCOUNT),
+        "google-veo" | "google-tts" | "google-gemini-images" | "google-gemini-llm" => Some(nodecraft_providers::google_cloud::ACCOUNT),
         "fal" => Some("fal"),
         "magnific" => Some("magnific"),
         "tripo" => Some("tripo"),
@@ -185,6 +203,10 @@ pub fn comfyui_named(env: &HostEnv<'_>, name: &str) -> Result<nodecraft_provider
     comfyui_server(env, server)
 }
 
+/// Why a ComfyUI server with a token isn't used over plain HTTP outside the local network.
+pub const INSECURE_TOKEN: &str = "its address starts with http://, so its token would cross the network unencrypted. Use an https:// address, \
+     remove the token in API keys, or allow it for this server (ComfyUI servers panel, or allow_insecure_token = true in config.toml)";
+
 fn comfyui_server(env: &HostEnv<'_>, server: &crate::settings::ComfyServer) -> Result<nodecraft_providers::comfyui::ComfyProvider, Readiness> {
     if server.is_cloud() {
         return Err(Readiness::NotSetUp("this profile uses the Comfy Cloud API; use its hosted workflow route".into()));
@@ -203,19 +225,53 @@ fn comfyui_server(env: &HostEnv<'_>, server: &crate::settings::ComfyServer) -> R
     // A key stored for the server is its bearer token. It's optional (a local server needs
     // none), so a keychain that can't be opened or was refused means no token, not no
     // ComfyUI.
+    let parsed =
+        nodecraft_providers::base_url::ServerUrl::parse(url).map_err(|error| Readiness::NotSetUp(format!("its address can't be used: {}", error.message)))?;
     let account = Account::server("comfyui", url).map_err(|_| Readiness::NotSetUp("the ComfyUI address isn't a server URL".into()))?;
     let stored = match env.keys.get(&account) {
         Ok(key) => key,
         Err(SecretError::Unavailable(_) | SecretError::Denied(_)) => None,
         Err(error) => return Err(read_key_error(error)),
     };
+    if stored.is_some() && !server.allow_insecure_token && !parsed.may_send_key() {
+        return Err(Readiness::NotSetUp(INSECURE_TOKEN.into()));
+    }
     let auth = stored.map(|key| ("Authorization".to_owned(), format!("Bearer {}", key.expose())));
     let provider =
         nodecraft_providers::comfyui::ComfyProvider::new(url, auth, &env.settings.install_salt, env.http.clone(), env.now_ms.clone()).map_err(adapter_error)?;
+    let provider = provider.with_partner_nodes(partner_nodes(env, server, &parsed));
     Ok(match &env.progress {
         Some(feeds) => provider.with_progress(feeds.clone()),
         None => provider,
     })
+}
+
+/// Whether `server`'s partner nodes are paid for with the person's Comfy key. When that was turned
+/// on but can't be done, only workflows that hold such a node are refused; the rest of the server
+/// works.
+fn partner_nodes(
+    env: &HostEnv<'_>,
+    server: &crate::settings::ComfyServer,
+    address: &nodecraft_providers::base_url::ServerUrl,
+) -> nodecraft_providers::comfyui::partner::PartnerNodes {
+    use nodecraft_providers::comfyui::partner::PartnerNodes;
+    if !server.send_comfy_key {
+        return PartnerNodes::Off;
+    }
+    let unavailable = |why: &str| PartnerNodes::Unavailable(why.to_owned());
+    if cfg!(target_arch = "wasm32") {
+        return unavailable("the browser can't send your Comfy key to a ComfyUI server safely; run it in the desktop app");
+    }
+    // Never in the clear, whatever was allowed for the server's own token.
+    if !address.may_send_key() {
+        return unavailable("your Comfy key isn't sent over plain http:// outside your network. Use an https:// address for this server");
+    }
+    match needs_key(env.keys, "comfy-cloud") {
+        Ok(key) => PartnerNodes::Key(key),
+        Err(Readiness::NeedsKey { .. }) => unavailable("no Comfy key is stored. Add one for “comfy-cloud” in API keys"),
+        Err(Readiness::Failed(why) | Readiness::NotSetUp(why)) => PartnerNodes::Unavailable(format!("your Comfy key can't be read: {why}")),
+        Err(Readiness::Ready) => unavailable("your Comfy key can't be read"),
+    }
 }
 
 /// The Higgsfield adapter from its stored key. Runs and the restyle preset fetch (#179) both
@@ -247,8 +303,45 @@ fn google_gemini_images(env: &HostEnv<'_>) -> Result<nodecraft_providers::google
         .map_err(adapter_error)
 }
 
+/// Gemini chat on Vertex AI (#1151), signed in as the same Google Cloud service account, in the
+/// set location (`global` unless one is set), checked before the key is read.
+fn google_gemini_llm(env: &HostEnv<'_>) -> Result<LlmClient, Readiness> {
+    let location = env.settings.google_cloud_location.as_deref().map(str::trim).filter(|l| !l.is_empty());
+    let location = location.unwrap_or(nodecraft_providers::llm::VERTEX_DEFAULT_LOCATION);
+    nodecraft_providers::llm::validate_vertex_location(location).map_err(|error| Readiness::NotSetUp(error.message))?;
+    let secret = needs_key(env.keys, nodecraft_providers::google_cloud::ACCOUNT)?;
+    LlmClient::vertex(&secret, location, env.http.clone(), nodecraft_providers::google_cloud::system_clock()).map_err(adapter_error)
+}
+
 fn llm(endpoint: Endpoint, env: &HostEnv<'_>) -> LlmClient {
     LlmClient::new(endpoint, env.http.clone())
+}
+
+/// The base URL set for `adapter` in place of its own API (#960), checked before any key is read.
+/// A set but unusable one refuses the adapter: it never falls back to the default host.
+fn custom_base(adapter: &str, env: &HostEnv<'_>) -> Result<Option<nodecraft_providers::base_url::BaseUrl>, Readiness> {
+    crate::custom_endpoints::base_url(env.settings, adapter)
+        .map_err(|error| Readiness::NotSetUp(format!("{} can't be used: {}", where_base_urls(adapter), error.message)))
+}
+
+/// Where the person edits `adapter`'s custom base URL, in this host's words.
+fn where_base_urls(adapter: &str) -> String {
+    if cfg!(target_arch = "wasm32") {
+        let label = crate::custom_endpoints::endpoint(adapter).map_or(adapter, |entry| entry.label);
+        format!("its custom base URL (Providers, Custom endpoints: {label})")
+    } else {
+        format!("its custom base URL in settings ([providers.base_urls] {adapter} in config.toml)")
+    }
+}
+
+/// A catalog chat provider's client, at its custom base URL when one is set.
+fn chat(adapter: &str, endpoint: impl FnOnce(ApiKey) -> Endpoint, env: &HostEnv<'_>) -> Result<LlmClient, Readiness> {
+    let base = custom_base(adapter, env)?;
+    let endpoint = endpoint(ApiKey::from(&needs_key(env.keys, adapter)?));
+    Ok(match base {
+        Some(base) => LlmClient::with_base_url(endpoint, &base, env.http.clone()),
+        None => llm(endpoint, env),
+    })
 }
 
 /// The host's maker: the adapter for setup key `slot` (an adapter id, or a ComfyUI server's
@@ -264,10 +357,27 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
         return comfy_profile::make(server, env);
     }
     let adapter = slot;
+    // A key set up for a custom endpoint never goes to another adapter's own API (#960).
+    if let Some(error) = crate::custom_endpoints::shared_key_conflict(env.settings, adapter) {
+        return Err(Readiness::NotSetUp(error.message));
+    }
     let provider: Arc<dyn Provider> = match adapter {
         // Chat models (#503): the LLM client, keyed by its endpoint id.
-        "openai" => Arc::new(llm(Endpoint::openai(ApiKey::from(&needs_key(env.keys, "openai")?)), env)),
-        "anthropic" => Arc::new(llm(Endpoint::anthropic(ApiKey::from(&needs_key(env.keys, "anthropic")?)), env)),
+        "openai" => Arc::new(chat("openai", Endpoint::openai, env)?),
+        "anthropic" => Arc::new(chat("anthropic", Endpoint::anthropic, env)?),
+        "deepseek" => Arc::new(chat("deepseek", Endpoint::deepseek, env)?),
+        "mistral" => Arc::new(chat("mistral", Endpoint::mistral, env)?),
+        "groq" => Arc::new(chat("groq", Endpoint::groq, env)?),
+        "xai" => Arc::new(chat("xai", Endpoint::xai, env)?),
+        // More key-only chat providers (#1152).
+        "together" => Arc::new(chat("together", Endpoint::together, env)?),
+        "moonshot" => Arc::new(chat("moonshot", Endpoint::moonshot, env)?),
+        "zai" => Arc::new(chat("zai", Endpoint::zai, env)?),
+        "minimax" => Arc::new(chat("minimax", Endpoint::minimax, env)?),
+        "perplexity" => Arc::new(chat("perplexity", Endpoint::perplexity, env)?),
+        "hyperbolic" => Arc::new(chat("hyperbolic", Endpoint::hyperbolic, env)?),
+        "mira" => Arc::new(chat("mira", Endpoint::mira, env)?),
+        "cohere" => Arc::new(chat("cohere", Endpoint::cohere, env)?),
         "azure-openai" => {
             let url = env.settings.azure_openai_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| {
                 let why = if cfg!(target_arch = "wasm32") {
@@ -279,6 +389,22 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
             })?;
             let endpoint = Endpoint::azure_openai(url, ApiKey::from(&needs_key(env.keys, "azure-openai")?)).map_err(adapter_error)?;
             Arc::new(llm(endpoint, env))
+        }
+        // Bedrock's OpenAI-compatible route (#46): a Region code and, from the keychain, a
+        // Bedrock API key or else AWS access keys signed with SigV4 (#1163). No AWS credential
+        // discovery (environment, profiles, instance metadata).
+        "bedrock" => {
+            let region = env.settings.bedrock_region.as_deref().map(str::trim).filter(|region| !region.is_empty()).ok_or_else(|| {
+                let why = if cfg!(target_arch = "wasm32") {
+                    "Amazon Bedrock needs a custom browser host to supply its AWS Region; the built-in browser cannot configure it"
+                } else {
+                    "set bedrock_region in provider settings to an AWS Region code such as us-east-1"
+                };
+                Readiness::NotSetUp(why.into())
+            })?;
+            nodecraft_providers::llm::validate_bedrock_region(region).map_err(|error| Readiness::NotSetUp(error.message))?;
+            let auth = bedrock::auth(env.keys, nodecraft_providers::aws::system_seconds())?;
+            Arc::new(LlmClient::bedrock_chat(region, auth, env.http.clone()).map_err(adapter_error)?)
         }
         "huggingface" => Arc::new(nodecraft_providers::huggingface::HuggingFace::new(&needs_key(env.keys, "huggingface")?, env.http.clone())),
         "litellm" => {
@@ -298,9 +424,22 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
                 Err(SecretError::Unavailable(_) | SecretError::Denied(_)) => None,
                 Err(error) => return Err(read_key_error(error)),
             };
+            // The same rule as a custom base URL, which always gets a key.
+            if key.is_some() && nodecraft_providers::base_url::BaseUrl::parse(&url).is_err() {
+                let why =
+                    "its address starts with http://, so its virtual key would cross the network unencrypted; use an https:// address or a private IP address";
+                return Err(Readiness::NotSetUp(why.into()));
+            }
             Arc::new(llm(Endpoint::litellm(&url, key.as_ref().map(ApiKey::from)), env))
         }
-        "openai-images" => Arc::new(nodecraft_providers::openai_images::OpenAiImages::new(needs_key(env.keys, "openai")?, env.http.clone())),
+        "openai-images" => {
+            let base = custom_base("openai-images", env)?;
+            let images = nodecraft_providers::openai_images::OpenAiImages::new(needs_key(env.keys, "openai")?, env.http.clone());
+            Arc::new(match base {
+                Some(base) => images.with_base_url(base),
+                None => images,
+            })
+        }
         "deepgram" => Arc::new(nodecraft_providers::deepgram::Deepgram::new(needs_key(env.keys, "deepgram")?, env.http.clone())),
         "stability" => {
             if cfg!(target_arch = "wasm32") {
@@ -320,6 +459,7 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
         "google-veo" => Arc::new(google_veo(env)?),
         "google-tts" => Arc::new(google_tts(env)?),
         "google-gemini-images" => Arc::new(google_gemini_images(env)?),
+        "google-gemini-llm" => Arc::new(google_gemini_llm(env)?),
         "fal" => Arc::new(nodecraft_providers::fal::Fal::new(needs_key(env.keys, "fal")?, env.http.clone())),
         "magnific" => {
             if cfg!(target_arch = "wasm32") {
@@ -345,13 +485,13 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
 /// The adapters built so far, and why the others can't run.
 #[derive(Default)]
 pub struct ProviderSetup {
-    adapters: BTreeMap<String, Arc<dyn Provider>>,
+    adapters: BTreeMap<String, (Arc<dyn Provider>, Arc<Keyed>)>,
     readiness: BTreeMap<String, Readiness>,
 }
 
 /// A setup with every adapter `catalog` names built by `maker` (the host's is [`make`]). This
 /// reads every key; hosts prefer [`ProviderSetup::ensure`] for the adapters a run uses.
-pub fn build(catalog: &Catalog, mut maker: impl FnMut(&str) -> Result<Arc<dyn Provider>, Readiness>) -> ProviderSetup {
+pub fn build<M: Into<Made>>(catalog: &Catalog, mut maker: impl FnMut(&str) -> Result<M, Readiness>) -> ProviderSetup {
     let mut setup = ProviderSetup::default();
     let adapters: std::collections::BTreeSet<&str> = catalog.models().map(|m| m.provider.as_str()).collect();
     for adapter in adapters {
@@ -362,11 +502,12 @@ pub fn build(catalog: &Catalog, mut maker: impl FnMut(&str) -> Result<Arc<dyn Pr
 
 impl ProviderSetup {
     /// Builds `adapter` with `maker` unless it was tried before; how ready it is.
-    pub fn ensure(&mut self, adapter: &str, maker: impl FnOnce(&str) -> Result<Arc<dyn Provider>, Readiness>) -> &Readiness {
+    pub fn ensure<M: Into<Made>>(&mut self, adapter: &str, maker: impl FnOnce(&str) -> Result<M, Readiness>) -> &Readiness {
         if !self.readiness.contains_key(adapter) {
-            let ready = match maker(adapter) {
-                Ok(provider) if provider.id() == slot_adapter(adapter) => {
-                    self.adapters.insert(adapter.to_owned(), provider);
+            let ready = match maker(adapter).map(Into::into) {
+                Ok(made) if made.provider.id() == slot_adapter(adapter) => {
+                    let provider = Arc::clone(&made.provider);
+                    self.adapters.insert(adapter.to_owned(), (provider, Keyed::new(made)));
                     Readiness::Ready
                 }
                 Ok(_) => Readiness::Failed("the adapter reports a different id".into()),
@@ -386,7 +527,24 @@ impl ProviderSetup {
 
     /// The built `adapter`, when it is ready.
     pub fn provider(&self, adapter: &str) -> Option<&Arc<dyn Provider>> {
-        self.adapters.get(adapter)
+        self.adapters.get(adapter).map(|(provider, _)| provider)
+    }
+
+    /// What every run routed to the built `adapter` takes its key from: whoever changes the key tells
+    /// it, so what such a run sends later goes out with the new one (#1264).
+    pub fn keys(&self, adapter: &str) -> Option<&Arc<Keyed>> {
+        self.adapters.get(adapter).map(|(_, keys)| keys)
+    }
+
+    /// The built `adapter`, registered for the jobs of `instance`.
+    pub fn registered(&self, adapter: &str, instance: Option<nodecraft_types::ProviderInstanceId>) -> Option<Result<RegisteredProvider, Error>> {
+        let (provider, keys) = self.adapters.get(adapter)?;
+        let provider = Arc::clone(provider);
+        let registered = match instance {
+            Some(instance) => RegisteredProvider::named(provider, instance),
+            None => RegisteredProvider::default_instance(provider),
+        };
+        Some(registered.map(|registered| registered.with_keys(Arc::clone(keys))))
     }
 
     /// Whether `adapter` can run, and if not why; `None` before it was tried.
@@ -423,19 +581,25 @@ impl ProviderSetup {
         let mut bound = BTreeMap::new();
         for (node, slot) in chosen {
             if !bound.contains_key(slot) {
-                let provider = match self.readiness.get(slot) {
+                let (provider, keys) = match self.readiness.get(slot) {
                     Some(Readiness::Ready) => self.adapters.get(slot).ok_or_else(|| Error::new(ErrorKind::Internal, "a ready adapter is missing"))?,
                     Some(other) => return Err(Error::new(ErrorKind::Unsupported, other.message(slot_adapter(slot)).unwrap_or_default())),
-                    None => return Err(Error::new(ErrorKind::NotFound, format!("{slot} hasn't been set up in this session"))),
+                    None => {
+                        return Err(Error::new(
+                            ErrorKind::NotFound,
+                            format!("{} hasn't been set up in this session", crate::provider_names::provider_name(slot_adapter(slot))),
+                        ));
+                    }
                 };
                 let binding = match comfy_slot_server(slot) {
                     Some(name) => {
                         let instance = comfy_instance(name).ok_or_else(|| Error::new(ErrorKind::Internal, "a server's instance id can't be made"))?;
                         let limit = settings.comfy_server(name).and_then(crate::settings::ComfyServer::max_jobs);
-                        routing.bind_named_with_limit(provider.clone(), instance, limit)?
+                        RegisteredProvider::named_with_limit(provider.clone(), instance, limit)?
                     }
-                    None => routing.bind_default(provider.clone())?,
+                    None => RegisteredProvider::default_instance(provider.clone())?,
                 };
+                let binding = routing.bind(binding.with_keys(Arc::clone(keys)))?;
                 bound.insert(slot, binding);
             }
             if let Some(binding) = bound.get(slot) {

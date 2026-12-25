@@ -161,7 +161,7 @@ pub(super) fn mul(a: u64, b: u64) -> Result<u64, E> {
     a.checked_mul(b).ok_or(E::WorkLimit)
 }
 pub(super) fn plan(req: &ImageRequest, inputs: ImageInputs<'_>, limits: ImageLimits) -> Result<Plan, E> {
-    limits.validate()?;
+    limits.for_request(req)?;
     parameters(req)?;
     if matches!(req, ImageRequest::Overlay { .. }) != inputs.overlay.is_some() {
         return Err(E::InputRoles);
@@ -213,7 +213,7 @@ pub(super) fn cost(req: &ImageRequest, p: &Plan, bytes: u64) -> Result<(u64, u64
         }
         ImageRequest::Resize { options } => work = mul(pixels, p.resample_cost(options.resampling))?,
         ImageRequest::Rotate { options } => work = mul(pixels, if options.resampling == Resampling::Nearest { 2 } else { 5 })?,
-        ImageRequest::Overlay { options } => work = mul(pixels, 1 + p.resample_cost(options.resampling))?,
+        ImageRequest::Overlay { options } => work = add(pixels, mul(p.covered(), p.resample_cost(options.resampling))?)?,
         ImageRequest::Aspect { options: Aspect { mode: AspectMode::Pad { padding: Padding::Blurred { sigma } }, .. } } => {
             let (w, s) = super::blur::cost(p.width, p.height, &Blur::Gaussian { sigma: *sigma })?;
             work = add(w, mul(pixels, 6)?)?;

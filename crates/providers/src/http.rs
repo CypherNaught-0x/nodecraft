@@ -14,8 +14,56 @@ pub const USER_AGENT: &str = concat!("NodeCraft/", env!("CARGO_PKG_VERSION"));
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Default request timeout.
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+/// Default longest silence while a reply's body arrives, before the server counts as stalled.
+pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 120_000;
+/// Longest wait for a server to accept a connection. One that is switched off never answers.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Redirect hops followed before giving up.
 pub const MAX_REDIRECTS: usize = 5;
+
+/// How an exchange with a server failed, in words that name its host and nothing else of the
+/// request. [`crate::reason::lost`] passes on only these.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Lost {
+    Unreachable,
+    TooSlow,
+    Stalled,
+    Dropped,
+    /// The browser reports a refused cross-origin request (CORS) the same as any other failure,
+    /// and refusing it is what most providers do to a web page (#118).
+    Browser,
+    Failed,
+}
+// Which of these are used depends on the adapters and the client compiled in.
+#[allow(dead_code)]
+impl Lost {
+    pub(crate) const ALL: [Self; 6] = [Self::Unreachable, Self::TooSlow, Self::Stalled, Self::Dropped, Self::Browser, Self::Failed];
+    /// What is said before and after the host.
+    fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Unreachable => ("can't reach ", ""),
+            Self::TooSlow => ("", " took too long to answer"),
+            Self::Stalled => ("", " stopped responding"),
+            Self::Dropped => ("the connection to ", " dropped while reading the reply"),
+            Self::Browser => ("the browser couldn't reach ", "; it may not accept requests from web pages"),
+            Self::Failed => ("the request to ", " failed"),
+        }
+    }
+    pub(crate) fn at(self, host: &str) -> String {
+        let (before, after) = self.words();
+        format!("{before}{host}{after}")
+    }
+    /// Whether `message` is one of these about a plain host, with its port if it has one.
+    pub(crate) fn said(message: &str) -> bool {
+        let plain =
+            |host: &str| (1..=260).contains(&host.len()) && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'));
+        Self::ALL.into_iter().any(|way| {
+            let (before, after) = way.words();
+            message.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(plain)
+        })
+    }
+}
 
 /// Headers that always carry credentials and are dropped when a redirect leaves the origin.
 const ALWAYS_SECRET: &[&str] =
@@ -42,8 +90,13 @@ pub struct HttpRequest {
     /// sent only to the request's own origin, never across a redirect to another host.
     pub secret_headers: Vec<String>,
     pub body: Vec<u8>,
+    /// Longest time the whole exchange may take.
     pub timeout_ms: u64,
-    /// The reply is refused (`ErrorKind::Malformed`) once it grows past this.
+    /// Longest silence between two pieces of the reply's body, once the reply has started. The
+    /// wait for the reply to start counts only towards `timeout_ms`: some providers answer when
+    /// the result is ready. Desktop only; the browser applies its own limits.
+    pub idle_timeout_ms: u64,
+    /// The reply is refused (`ErrorKind::TooLarge`) once it grows past this.
     pub max_response_bytes: usize,
 }
 
@@ -68,6 +121,7 @@ impl HttpRequest {
             secret_headers: Vec::new(),
             body: Vec::new(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
         }
     }
@@ -128,6 +182,11 @@ impl HttpRequest {
 
     pub fn timeout_ms(mut self, ms: u64) -> Self {
         self.timeout_ms = ms;
+        self
+    }
+
+    pub fn idle_timeout_ms(mut self, ms: u64) -> Self {
+        self.idle_timeout_ms = ms;
         self
     }
 
@@ -214,7 +273,7 @@ pub type ChunkSink<'a> = dyn FnMut(&[u8]) -> Result<(), ProviderError> + Send + 
 pub type ChunkSink<'a> = dyn FnMut(&[u8]) -> Result<(), ProviderError> + 'a;
 
 /// Sends HTTP requests. Network failures are `ErrorKind::Network`, timeouts `Timeout`, and a
-/// reply over the size cap `Malformed`; any HTTP status is returned as a response.
+/// reply over the size cap `TooLarge`; any HTTP status is returned as a response.
 pub trait Http: MaybeSendSync {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>>;
 
@@ -236,6 +295,23 @@ pub trait Http: MaybeSendSync {
                 on_chunk(&response.body)?;
                 response.body.clear();
             }
+            Ok(response)
+        })
+    }
+
+    /// [`Http::send_streaming_no_redirect`] for a caller that needs only the status and headers
+    /// of a reply that isn't 2xx (a redirect, a refusal): that reply's body is never read, so a
+    /// large or slow one costs nothing, and the response comes back with an empty body. A 2xx
+    /// body streams to `on_chunk` as usual. The default keeps the inherited behaviour and just
+    /// drops the body it read, so other transports stay correct.
+    fn send_streaming_no_redirect_bodiless_errors<'a>(
+        &'a self,
+        request: HttpRequest,
+        on_chunk: &'a mut ChunkSink<'a>,
+    ) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
+        Box::pin(async move {
+            let mut response = self.send_streaming_no_redirect(request, on_chunk).await?;
+            response.body.clear();
             Ok(response)
         })
     }
@@ -312,8 +388,22 @@ mod reqwest_impl {
         pub fn new() -> Result<Self, ProviderError> {
             let builder = reqwest::Client::builder().user_agent(USER_AGENT);
             #[cfg(not(target_arch = "wasm32"))]
-            let builder = builder.redirect(reqwest::redirect::Policy::none());
+            let builder = builder.redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_TIMEOUT);
             let client = builder.build().map_err(|e| ProviderError::new(ErrorKind::Network, format!("HTTP client: {e}")))?;
+            Ok(Self { client, public_only: false })
+        }
+
+        /// [`Self::new`] without system proxies: loopback fixture servers in tests, which a proxy
+        /// named by `HTTP_PROXY` would otherwise intercept. Native only.
+        #[cfg(not(target_arch = "wasm32"))]
+        pub fn without_proxy() -> Result<Self, ProviderError> {
+            let client = reqwest::Client::builder()
+                .user_agent(USER_AGENT)
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(CONNECT_TIMEOUT)
+                .no_proxy()
+                .build()
+                .map_err(|e| ProviderError::new(ErrorKind::Network, format!("HTTP client: {e}")))?;
             Ok(Self { client, public_only: false })
         }
 
@@ -325,6 +415,7 @@ mod reqwest_impl {
             let client = reqwest::Client::builder()
                 .user_agent(USER_AGENT)
                 .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(CONNECT_TIMEOUT)
                 .no_proxy()
                 .dns_resolver(super::public_only::PublicOnly)
                 .build()
@@ -394,53 +485,70 @@ mod reqwest_impl {
     }
 
     fn network(e: &reqwest::Error) -> ProviderError {
-        // reqwest's own Display can include the URL; build our own message with a redacted one.
-        let kind = if e.is_timeout() { ErrorKind::Timeout } else { ErrorKind::Network };
+        // reqwest's own Display can include the URL; build our own message with only its host.
+        let host = e.url().map_or_else(|| "the server".to_owned(), host);
         #[cfg(not(target_arch = "wasm32"))]
         let connect = e.is_connect();
         #[cfg(target_arch = "wasm32")]
         let connect = false;
-        let what = if connect {
-            "could not connect"
+        // A connection that timed out means the same as one refused: the server isn't there.
+        let kind = if e.is_timeout() && !connect { ErrorKind::Timeout } else { ErrorKind::Network };
+        let way = if connect {
+            Lost::Unreachable
         } else if e.is_timeout() {
-            "the request timed out"
+            Lost::TooSlow
         } else if e.is_body() || e.is_decode() {
-            "the connection dropped while reading the reply"
+            Lost::Dropped
         } else if cfg!(target_arch = "wasm32") {
-            // The browser reports a refused cross-origin request (CORS) the same as any other
-            // failure, and refusing it is what most providers do to a web page (#118).
-            "the browser couldn't reach the provider; it may not accept requests from web pages"
+            Lost::Browser
         } else {
-            "the request failed"
+            Lost::Failed
         };
-        let url = e.url().map(|u| redact_url(u.as_str())).unwrap_or_default();
-        ProviderError::new(kind, format!("{what} ({url})"))
+        ProviderError::new(kind, way.at(&host))
+    }
+
+    /// A server as a person names it: its host, with the port when it isn't the usual one.
+    fn host(url: &url::Url) -> String {
+        let host = url.host_str().unwrap_or("the server");
+        url.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+    }
+
+    /// The body's next piece, unless the server falls silent for `idle_ms` first.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn next_chunk(response: &mut reqwest::Response, idle_ms: u64) -> Result<Option<impl AsRef<[u8]> + use<>>, ProviderError> {
+        let host = host(response.url());
+        match tokio::time::timeout(std::time::Duration::from_millis(idle_ms), response.chunk()).await {
+            Ok(chunk) => chunk.map_err(|e| network(&e)),
+            Err(_) => Err(ProviderError::new(ErrorKind::Timeout, Lost::Stalled.at(&host))),
+        }
     }
 
     fn too_large(cap: usize) -> ProviderError {
-        ProviderError::new(ErrorKind::Malformed, format!("the reply is larger than {cap} bytes"))
+        ProviderError::new(ErrorKind::TooLarge, format!("the reply is larger than {cap} bytes"))
     }
 
     /// Reads a body into memory, refusing it past `cap`. Native reads in chunks and stops at the
     /// cap; the browser's `fetch` buffers a body without a length before the cap can be checked.
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-    async fn read_body(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>, ProviderError> {
+    async fn read_body(mut response: reqwest::Response, cap: usize, idle_ms: u64) -> Result<Vec<u8>, ProviderError> {
         if response.content_length().is_some_and(|len| len > cap as u64) {
             return Err(too_large(cap));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|e| network(&e))? {
+            while let Some(chunk) = next_chunk(&mut response, idle_ms).await? {
+                let chunk = chunk.as_ref();
                 if body.len().saturating_add(chunk.len()) > cap {
                     return Err(too_large(cap));
                 }
-                body.extend_from_slice(&chunk);
+                body.extend_from_slice(chunk);
             }
             Ok(body)
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let _ = idle_ms;
             let bytes = response.bytes().await.map_err(|e| network(&e))?;
             if bytes.len() > cap {
                 return Err(too_large(cap));
@@ -451,9 +559,9 @@ mod reqwest_impl {
 
     impl ReqwestHttp {
         async fn send_inner(&self, request: HttpRequest, context: Option<&crate::RequestContext>) -> Result<HttpResponse, ProviderError> {
-            let cap = request.max_response_bytes;
+            let (cap, idle) = (request.max_response_bytes, request.idle_timeout_ms);
             let (response, status, headers) = self.open(request, context).await?;
-            let body = read_body(response, cap).await?;
+            let body = read_body(response, cap, idle).await?;
             Ok(HttpResponse { status, headers, body })
         }
         async fn streaming_inner<'a>(
@@ -462,9 +570,9 @@ mod reqwest_impl {
             on_chunk: &'a mut ChunkSink<'a>,
             context: Option<&'a crate::RequestContext>,
         ) -> Result<HttpResponse, ProviderError> {
-            let cap = request.max_response_bytes;
+            let (cap, idle) = (request.max_response_bytes, request.idle_timeout_ms);
             let (response, status, headers) = self.open(request, context).await?;
-            stream_body(response, status, headers, cap, on_chunk).await
+            stream_body(response, status, headers, (cap, idle), on_chunk).await
         }
     }
 
@@ -473,18 +581,35 @@ mod reqwest_impl {
         response: reqwest::Response,
         status: u16,
         headers: Vec<(String, String)>,
-        cap: usize,
+        (cap, idle): (usize, u64),
         on_chunk: &mut ChunkSink<'_>,
     ) -> Result<HttpResponse, ProviderError> {
         if !(200..300).contains(&status) {
-            let body = read_body(response, cap).await?;
+            let body = read_body(response, cap, idle).await?;
             return Ok(HttpResponse { status, headers, body });
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let mut response = response;
             let mut total = 0usize;
-            while let Some(chunk) = response.chunk().await.map_err(|e| network(&e))? {
+            while let Some(chunk) = next_chunk(&mut response, idle).await? {
+                let chunk = chunk.as_ref();
+                total = total.saturating_add(chunk.len());
+                if total > cap {
+                    return Err(too_large(cap));
+                }
+                on_chunk(chunk)?;
+            }
+        }
+        // The browser's `fetch` delivers the body as a stream too (#1070), under the same cap.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = idle;
+            use futures::StreamExt as _;
+            let mut chunks = std::pin::pin!(response.bytes_stream());
+            let mut total = 0usize;
+            while let Some(chunk) = chunks.next().await {
+                let chunk = chunk.map_err(|e| network(&e))?;
                 total = total.saturating_add(chunk.len());
                 if total > cap {
                     return Err(too_large(cap));
@@ -492,24 +617,19 @@ mod reqwest_impl {
                 on_chunk(&chunk)?;
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let body = read_body(response, cap).await?;
-            on_chunk(&body)?;
-        }
         Ok(HttpResponse { status, headers, body: Vec::new() })
     }
     impl Http for ReqwestHttp {
         fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
             #[cfg(not(target_arch = "wasm32"))]
             return Box::pin(async move {
-                let cap = request.max_response_bytes;
+                let (cap, idle) = (request.max_response_bytes, request.idle_timeout_ms);
                 let response = self.send_once(&request, None).await?;
                 let status = response.status().as_u16();
                 let headers = response.headers().iter().filter_map(|(n, v)| Some((n.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_owned()))).collect();
                 // The reqwest request has consumed its body clone; release our original before decoding.
                 drop(request);
-                let body = read_body(response, cap).await?;
+                let body = read_body(response, cap, idle).await?;
                 Ok(HttpResponse { status, headers, body })
             });
             #[cfg(target_arch = "wasm32")]
@@ -525,12 +645,40 @@ mod reqwest_impl {
         ) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
             #[cfg(not(target_arch = "wasm32"))]
             return Box::pin(async move {
-                let cap = request.max_response_bytes;
+                let (cap, idle) = (request.max_response_bytes, request.idle_timeout_ms);
                 let response = self.send_once(&request, None).await?;
                 let status = response.status().as_u16();
                 let headers = response.headers().iter().filter_map(|(n, v)| Some((n.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_owned()))).collect();
                 drop(request);
-                stream_body(response, status, headers, cap, on_chunk).await
+                stream_body(response, status, headers, (cap, idle), on_chunk).await
+            });
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (request, on_chunk);
+                Box::pin(async {
+                    Err(ProviderError::new(ErrorKind::UnsupportedInput, "no-redirect streamed requests need a native or audited host transport"))
+                })
+            }
+        }
+        fn send_streaming_no_redirect_bodiless_errors<'a>(
+            &'a self,
+            request: HttpRequest,
+            on_chunk: &'a mut ChunkSink<'a>,
+        ) -> BoxFuture<'a, Result<HttpResponse, ProviderError>> {
+            #[cfg(not(target_arch = "wasm32"))]
+            return Box::pin(async move {
+                let (cap, idle) = (request.max_response_bytes, request.idle_timeout_ms);
+                let response = self.send_once(&request, None).await?;
+                let status = response.status().as_u16();
+                let headers: Vec<(String, String)> =
+                    response.headers().iter().filter_map(|(n, v)| Some((n.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_owned()))).collect();
+                drop(request);
+                if !(200..300).contains(&status) {
+                    // Dropping the response closes the connection without reading its body.
+                    drop(response);
+                    return Ok(HttpResponse { status, headers, body: Vec::new() });
+                }
+                stream_body(response, status, headers, (cap, idle), on_chunk).await
             });
             #[cfg(target_arch = "wasm32")]
             {
@@ -619,6 +767,106 @@ mod tests {
         assert!(r.redirected(302, "http://api.example.com/x").is_none(), "no downgrade");
         assert!(r.redirected(302, "file:///etc/passwd").is_none());
         assert!(HttpRequest::get("not a url").redirected(302, "/x").is_none());
+    }
+
+    /// A redirect or refusal's body is never read: a reply that announces 20 MB and sends almost
+    /// none of it comes back at once, with its status and headers.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_bodiless_error_reply_is_returned_without_reading_its_body() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/start", listener.local_addr().unwrap());
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let mut stream = stream;
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 20000000\r\n\r\nabc").unwrap();
+            stream.flush().unwrap();
+            // Hold the connection open, the rest of the body never coming, until the client is done.
+            let _ = finished.recv_timeout(std::time::Duration::from_secs(10));
+        });
+        let http = ReqwestHttp::new().unwrap();
+        let mut sink = |_: &[u8]| -> Result<(), ProviderError> { panic!("a redirect's body never streams") };
+        let started = std::time::Instant::now();
+        let request = HttpRequest::get(url).timeout_ms(8_000).max_response_bytes(16 * 1024 * 1024);
+        let response = http.send_streaming_no_redirect_bodiless_errors(request, &mut sink).await.unwrap();
+        assert_eq!(response.status, 302);
+        assert_eq!(response.header("location"), Some("/next"));
+        assert!(response.body.is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(4), "returned without waiting for the body");
+        drop(done);
+        server.join().unwrap();
+    }
+
+    /// Answers one request with `reply`, then holds the connection open, silent, until the
+    /// returned sender is dropped.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    fn silent_after(reply: &'static [u8]) -> (String, std::sync::mpsc::Sender<()>) {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            stream.write_all(reply).unwrap();
+            let _ = finished.recv_timeout(std::time::Duration::from_secs(20));
+        });
+        (host, done)
+    }
+
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reply_that_stalls_part_way_fails_long_before_the_whole_time_is_up() {
+        const START: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100\r\n\r\ndata: hi\n\n";
+        let http = ReqwestHttp::without_proxy().unwrap();
+        let started = std::time::Instant::now();
+        let request = |host: &str| HttpRequest::get(format!("http://{host}/v1/chat?key=secret")).timeout_ms(60_000).idle_timeout_ms(200);
+
+        let (host, _open) = silent_after(START);
+        let mut got = Vec::new();
+        let mut sink = |piece: &[u8]| {
+            got.extend_from_slice(piece);
+            Ok(())
+        };
+        let error = http.send_streaming(request(&host), &mut sink).await.unwrap_err();
+        assert_eq!((error.kind, error.message), (ErrorKind::Timeout, format!("{host} stopped responding")));
+        assert_eq!(got, b"data: hi\n\n", "what arrived was handed over");
+
+        let (host, _open) = silent_after(START);
+        let error = http.send(request(&host)).await.unwrap_err();
+        assert_eq!((error.kind, error.message), (ErrorKind::Timeout, format!("{host} stopped responding")));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    /// A provider that answers only when the result is ready is slow, not stalled.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_wait_for_a_reply_to_start_is_not_a_stall() {
+        let (host, _open) = silent_after(b"");
+        let http = ReqwestHttp::without_proxy().unwrap();
+        let error = http.send(HttpRequest::get(format!("http://{host}/x?key=secret")).timeout_ms(600).idle_timeout_ms(50)).await.unwrap_err();
+        assert_eq!((error.kind, error.message), (ErrorKind::Timeout, format!("{host} took too long to answer")));
+    }
+
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_server_that_is_not_there_is_named() {
+        // A port that was just free: nothing listens on it.
+        let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let error = ReqwestHttp::without_proxy().unwrap().send(HttpRequest::get(format!("http://{host}/x?key=secret"))).await.unwrap_err();
+        assert_eq!((error.kind, error.message), (ErrorKind::Network, format!("can't reach {host}")));
     }
 
     #[test]

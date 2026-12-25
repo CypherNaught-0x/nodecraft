@@ -12,7 +12,7 @@ use crate::{ids, theme::Tokens};
 use nodecraft_engine::import::{FolderTarget, Incoming, MAX_MEDIA_BYTES};
 use nodecraft_graph::Position;
 use nodecraft_nodes::folder;
-use nodecraft_types::{CanvasId, NodeId, ProjectId};
+use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, ProjectId};
 use std::{
     collections::VecDeque,
     future::Future,
@@ -44,6 +44,8 @@ type PickFuture = Pin<Box<dyn Future<Output = Option<PathBuf>>>>;
 pub(super) enum Target {
     /// A new card with its top-left corner here.
     New(Position),
+    /// A new card at the free spot nearest the middle of the view, looked for once it is read.
+    Middle,
     /// This Folder card, refilled.
     Existing(NodeId),
 }
@@ -92,17 +94,23 @@ impl FolderImport {
 struct Repaint(egui::Context);
 impl Wake for Repaint {
     fn wake(self: Arc<Self>) {
-        self.0.request_repaint();
+        crate::wake::wake(&self.0);
     }
 }
 
 /// A name shown to people or kept for a file: control characters dropped, at most 200 chars.
-fn clean(name: &str) -> String {
+pub(super) fn clean(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
 /// Reads a file only when it is a regular file of at most `room` bytes; why not otherwise.
 fn read_file(path: &Path, room: u64) -> Result<Vec<u8>, &'static str> {
+    read_bounded(path, room, "a folder import reads at most 256 MiB")
+}
+
+/// As [`read_file`], saying `over_room` when the file is larger than `room`. Shared with the
+/// Library's file import (#96).
+pub(super) fn read_bounded(path: &Path, room: u64, over_room: &'static str) -> Result<Vec<u8>, &'static str> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     // As for dropped files: a FIFO opens at once and the regular-file check refuses it.
@@ -118,7 +126,7 @@ fn read_file(path: &Path, room: u64) -> Result<Vec<u8>, &'static str> {
         return Err("files over 16 MiB can't be added");
     }
     if length > room {
-        return Err("a folder import reads at most 256 MiB");
+        return Err(over_room);
     }
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(usize::try_from(length).map_err(|_| "the file is too large")?).map_err(|_| "there isn't enough memory to read the file")?;
@@ -211,7 +219,7 @@ impl NodeCraftApp {
     /// Opens the system's folder picker; the chosen folder goes to `target`.
     pub(super) fn pick_folder(&mut self, target: Target) {
         if self.folder_import.busy() {
-            self.notice = Some("A folder is already being imported; wait for it or cancel it.".into());
+            self.notice = self.notices.warning("A folder is already being imported; wait for it or cancel it.");
             return;
         }
         #[cfg(not(test))]
@@ -229,7 +237,7 @@ impl NodeCraftApp {
     /// Starts reading the folder at `path` for `target` on its own thread.
     pub(super) fn read_folder_for(&mut self, path: PathBuf, target: Target) {
         if self.folder_import.reading.is_some() {
-            self.notice = Some("A folder is already being imported; wait for it or cancel it.".into());
+            self.notice = self.notices.warning("A folder is already being imported; wait for it or cancel it.");
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -244,7 +252,7 @@ impl NodeCraftApp {
             let _ = send.send(outcome);
         });
         if spawned.is_err() {
-            self.notice = Some("Folder reading is unavailable; restart the app to try again.".into());
+            self.notice = self.notices.error("Folder reading is unavailable; restart the app to try again.");
             return;
         }
         self.notice = None;
@@ -261,7 +269,7 @@ impl NodeCraftApp {
                 Ok(Poll::Pending) => self.folder_import.picking = Some((future, target)),
                 Ok(Poll::Ready(Some(path))) => self.read_folder_for(path, target),
                 Ok(Poll::Ready(None)) => {}
-                Err(_) => self.notice = Some("The folder picker could not be opened; try again.".into()),
+                Err(_) => self.notice = self.notices.error("The folder picker could not be opened; try again."),
             }
         }
         let Some(reading) = self.folder_import.reading.take() else { return };
@@ -271,30 +279,18 @@ impl NodeCraftApp {
                 return;
             }
             Ok(Err(message)) => {
-                self.notice = Some(message);
+                self.notice = self.notices.error(message);
                 return;
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.notice = Some("Reading the folder failed unexpectedly; nothing was added.".into());
+                self.notice = self.notices.error("Reading the folder failed unexpectedly; nothing was added.");
                 return;
             }
             Err(mpsc::TryRecvError::Empty) => {}
         }
         let read = reading.read.load(Ordering::Relaxed);
-        let cancel = egui::Area::new(egui::Id::new("folder_import_reading"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::new(t.card_padding, -t.card_padding * 6.0))
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(t.panel_fill)
-                    .inner_margin(t.card_padding)
-                    .show(ui, |ui| {
-                        ui.label(format!("Reading folder {}… {read} files", reading.name));
-                        ui.button("Cancel folder import").clicked()
-                    })
-                    .inner
-            })
-            .inner;
+        let words = format!("Reading folder {}… {read} files", reading.name);
+        let cancel = super::notices::working(ctx, t, "folder_import_reading", words, None, "Cancel folder import");
         if cancel {
             self.notice = Some("Folder import cancelled; nothing was added.".into());
         } else {
@@ -303,16 +299,35 @@ impl NodeCraftApp {
         }
     }
 
+    /// Where a Folder card added from the menu goes: its top-left corner.
+    fn folder_middle(&mut self) -> Result<Position, Error> {
+        let id = ids::node_id(self.session.document(), ("folder-size", self.session.revision()))
+            .ok_or_else(|| Error::new(ErrorKind::Conflict, "Couldn't make an ID for the new card; try again."))?;
+        let size = self.creation_size(folder::ID, id, Position { x: 0.0, y: 0.0 }, None, self.theme.tokens())?;
+        let corner = self.free_corner(size)?;
+        Ok(crate::card::position(corner, self.theme.tokens()))
+    }
+
     fn import_read_folder(&mut self, reading: &Reading, read: ReadFolder) {
         if reading.project != self.session.document().id() || reading.canvas != self.canvas {
-            self.notice = Some("The project or canvas changed while the folder was read; nothing was added. Import it again.".into());
+            self.notice = self.notices.warning("The project or canvas changed while the folder was read; nothing was added. Import it again.");
             return;
         }
         let target = match reading.target {
-            Target::New(at) => {
+            Target::New(_) | Target::Middle => {
+                let at = match reading.target {
+                    Target::New(at) => at,
+                    _ => match self.folder_middle() {
+                        Ok(at) => at,
+                        Err(error) => {
+                            self.notice = self.notices.error(error.message);
+                            return;
+                        }
+                    },
+                };
                 let seed = ("folder", self.session.revision(), at.x.to_bits(), at.y.to_bits(), read.files.len());
                 let Some(id) = ids::node_id(self.session.document(), seed) else {
-                    self.notice = Some("Couldn't allocate a node id; try again.".into());
+                    self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
                     return;
                 };
                 FolderTarget::New { canvas: reading.canvas, at, id }
@@ -323,13 +338,19 @@ impl NodeCraftApp {
         match nodecraft_engine::import::import_folder(&mut self.session, target, &read.name, &incoming) {
             Ok(imported) => {
                 self.selection.replace([imported.node].into_iter().collect());
+                if reading.target == Target::Middle {
+                    self.bring_into_view(&[imported.node]);
+                }
                 let mut skipped = read.skipped;
                 skipped.extend(imported.skipped);
-                let left_out = nodecraft_engine::import::Imported { nodes: Vec::new(), skipped }.notice();
+                let left_out = nodecraft_engine::import::Imported { skipped, ..Default::default() }.notice();
                 let added = format!("Added {} files from {}.", imported.files, read.name);
-                self.notice = Some(left_out.map_or(added.clone(), |left_out| format!("{added} {left_out}")));
+                self.notice = match left_out {
+                    Some(left_out) => self.notices.warning(format!("{added} {left_out}")),
+                    None => self.notices.success(added),
+                };
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -350,7 +371,7 @@ impl NodeCraftApp {
         self.read_folder_for(first.clone(), target);
         if others > 0 && self.folder_import.reading.is_some() {
             let name = clean(&first.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
-            self.notice = Some(format!("Importing {name}; drop other folders and files separately ({others} left out)."));
+            self.notice = self.notices.warning(format!("Importing {name}; drop other folders and files separately ({others} left out)."));
         }
         true
     }

@@ -1,0 +1,94 @@
+# Mira's inference service (`providers::llm`, rig's Mira dialect), #1152: text only, no tools (rig's
+# dialect takes none, and flattens every message to a string, so images and PDFs are refused too).
+# Endpoint, key and model ids: https://mira-console.pages.dev/docs/console/api-reference/inference-service
+# (read 2026-12-18): `POST https://console.mira.network/inference/v1/chat/completions`, a Bearer key (rig's
+# default host, api.mira.network, isn't in Mira's own docs). The model ids are the examples that page
+# gives; Mira's console lists the current set.
+# No price: Mira bills "based on AI model token consumption" (https://mira-console.pages.dev/docs/console/guides/billing,
+# read 2026-12-18) but publishes no rates. Runs are admitted as of unknown price and need an explicit
+# unpriced-jobs allowance; streamed replies report no usage (rig's dialect asks for none, as Mira
+# rejects unknown parameters). No limits are stated; 32,768 is NodeCraft's own cap on the request.
+
+# openai/gpt-4o-mini, routed by Mira.
+[[model]]
+id = "mira.gpt-4o-mini"
+provider = "mira"
+provider_model = "openai/gpt-4o-mini"
+label = "GPT-4o mini (Mira)"
+description = "OpenAI's GPT-4o mini through Mira's gateway. Text only. Unknown price: needs an unpriced-jobs allowance."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 6
+quality = 3
+pricing = { type = "by_usage", currency = "USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "mira.gpt-4o-mini"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+# anthropic/claude-sonnet-4-5, routed by Mira.
+[[model]]
+id = "mira.claude-sonnet-4-5"
+provider = "mira"
+provider_model = "anthropic/claude-sonnet-4-5"
+label = "Claude Sonnet 4.5 (Mira)"
+description = "Anthropic's Claude Sonnet 4.5 through Mira's gateway. Text only. Unknown price: needs an unpriced-jobs allowance."
+# Rough latency hint for a short reply, not measured locally.
+latency_s = 12
+quality = 4
+pricing = { type = "by_usage", currency = "USD" }
+
+[[model.modes]]
+id = "text-to-text"
+output = "text"
+inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true }]
+
+[[model.params.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }
+
+[model.parameter_contract]
+version = { major = 1, minor = 0 }
+namespace = "mira.claude-sonnet-4-5"
+owner = "model"
+
+[[model.parameter_contract.rules]]
+param = "max_tokens"
+unit = "tokens"
+meaning = "max_output_tokens"
+affects = { cost = true }
+
+[[model.parameter_contract.schema.params]]
+name = "max_tokens"
+label = "Max output tokens"
+description = "Upper limit on the reply. The reply stops when it is reached."
+control = { type = "unsigned", min = "1", max = "32768" }
+default = { type = "unsigned", value = "8192" }

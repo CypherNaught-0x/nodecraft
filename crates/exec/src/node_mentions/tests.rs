@@ -65,6 +65,7 @@ fn with_result(mut node: Node, n: u8, value: Value) -> Node {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     });
     node.active = Some(generation);
@@ -255,4 +256,86 @@ fn components_group_exactly_the_nodes_on_a_cycle() {
     assert_eq!(c.get(&id(2)), c.get(&id(3)));
     assert_ne!(c.get(&id(3)), c.get(&id(4)));
     assert!(c.contains_key(&id(4)));
+}
+
+/// Records the inputs `n` has now with the result it holds.
+fn stamp(p: &mut Project, n: u8) {
+    let hash = crate::staleness::input_hash(canvas(p), &kinds(), id(n)).unwrap();
+    let mut node = canvas(p).nodes().get(&id(n)).unwrap().clone();
+    node.history.last_mut().unwrap().input_hash = Some(hash);
+    Change::SetNode { canvas: C, node }.apply(p).unwrap();
+}
+
+/// A mention goes stale like a wire: with the card it reads out of date, one run makes both again.
+#[test]
+fn a_card_that_mentions_an_out_of_date_card_is_out_of_date_with_it() {
+    let mut p = project(vec![text_source(1, "a tale"), writer(2, ""), writer(3, &token(2, "Story"))], &[(1, "out", 2, "prompt")]);
+    for n in [2, 3] {
+        stamp(&mut p, n);
+    }
+    let stale = |p: &Project| crate::staleness::stale(canvas(p), &kinds()).unwrap();
+    assert!(stale(&p).is_empty());
+    Change::SetParam { canvas: C, id: id(1), name: "text".into(), value: Some(Value::Text("a saga".into())) }.apply(&mut p).unwrap();
+    assert_eq!(stale(&p), [id(2), id(3)].into_iter().collect());
+    let Planned::Ready(run) = plan(canvas(&p), &kinds(), &RunMode::Pending, &BTreeSet::new(), &stale(&p)).unwrap() else { panic!("blocked") };
+    assert_eq!(run.steps.iter().map(|step| step.node).collect::<Vec<_>>(), vec![id(2), id(3)]);
+    // 2's new result is what 3 is made from, so with both made again nothing is left to run.
+    let node = with_result(canvas(&p).nodes().get(&id(2)).unwrap().clone(), 20, Value::Text("a new answer".into()));
+    Change::SetNode { canvas: C, node }.apply(&mut p).unwrap();
+    for n in [2, 3] {
+        stamp(&mut p, n);
+    }
+    assert!(stale(&p).is_empty());
+    // A mentioned source is read for what it holds, as a wired one is: its own old result says nothing.
+    let mut p = project(vec![with_result(text_source(1, "a tale"), 1, Value::Text("a tale".into())), writer(3, &token(1, "Story"))], &[]);
+    stamp(&mut p, 1);
+    Change::SetParam { canvas: C, id: id(1), name: "text".into(), value: Some(Value::Text("a saga".into())) }.apply(&mut p).unwrap();
+    stamp(&mut p, 3);
+    assert_eq!(stale(&p), [id(1)].into_iter().collect());
+}
+
+/// A mentioned card that is bypassed (#1258) gives the text wired into it, under the name the prompt
+/// uses; with none wired in, the mentioning card says so before anything is paid for.
+#[test]
+fn a_mention_of_a_bypassed_card_gives_what_it_passes_on() {
+    let off = |mut node: Node| {
+        node.config.insert(nodecraft_graph::BYPASS_CONFIG.into(), Value::Bool(true));
+        node
+    };
+    let prompt = token(2, "Style");
+    let nodes = || vec![text_source(1, "a tale"), off(writer(2, "")), writer(3, &prompt)];
+    let p = project(nodes(), &[(1, "out", 2, "prompt")]);
+    let Planned::Ready(plan) = planned(&p, 3, &[3]).unwrap() else { panic!() };
+    assert_eq!(plan.steps.iter().map(|step| step.node).collect::<Vec<_>>(), [id(3)]);
+    let input = plan.steps[0].inputs.iter().find(|input| input.port == mention::PORT).unwrap();
+    assert_eq!(input.from, [InputSource::Value(Value::Text("a tale".into()))]);
+    assert_eq!(input.origins, [id(2)], "the token names card 2");
+    assert!(blocked_because(&project(nodes(), &[]), 3, &[3]).contains("@Style, which is bypassed"));
+    // What it passes on is made from the mentioning card.
+    let p = project(nodes(), &[(3, "text", 2, "prompt")]);
+    assert!(blocked_because(&p, 3, &[3]).contains("that would be a loop"));
+    // Several texts don't fit where one is written.
+    let mut list = kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(id(1), BTreeMap::new(), &Default::default()).unwrap();
+    list.params.insert("text".into(), Value::Text("a\nb".into()));
+    list.params.insert("split".into(), Value::Text("line".into()));
+    let p = project(vec![list, off(writer(2, "")), writer(3, &prompt)], &[(1, "item", 2, "prompt")]);
+    assert!(blocked_because(&p, 3, &[3]).contains("@Style, which makes several texts"));
+}
+
+/// What lies between two cards of a run is found as a plan reads the canvas: through a prompt's
+/// mention, which is no wire, and past what has nothing to run.
+#[test]
+fn the_cards_between_two_others_are_found_through_mentions() {
+    let mentioning = writer(3, &format!("Shorten {}", token(2, "Second")));
+    let p = project(
+        vec![text_source(9, "a fox"), writer(1, ""), writer(2, ""), mentioning, writer(4, ""), writer(5, "")],
+        &[(9, "out", 1, "prompt"), (1, "text", 2, "prompt"), (3, "text", 4, "prompt"), (1, "text", 5, "prompt")],
+    );
+    let links = crate::planner::Links::of(&p.canvases()[&C], &kinds()).unwrap();
+    let ids = |of: &[u8]| of.iter().map(|n| id(*n)).collect::<BTreeSet<_>>();
+    assert_eq!(links.between(&ids(&[1, 4])), ids(&[2, 3]));
+    assert_eq!(links.between(&ids(&[1, 3, 5])), ids(&[2]));
+    assert_eq!(links.between(&ids(&[9, 2])), ids(&[1]));
+    assert_eq!(links.between(&ids(&[4])), ids(&[]));
+    assert_eq!((links.after(&ids(&[2])), links.before(&ids(&[2]))), (ids(&[3, 4]), ids(&[1, 9])));
 }

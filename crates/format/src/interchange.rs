@@ -4,17 +4,20 @@
 //! is compressed already), and every asset is checked against its hash as it is copied. The
 //! archive carries no absolute paths, no account details and nothing the timeline doesn't use.
 use crate::AssetStore;
-use crate::asset_source::{StreamMetrics, TransferCancel};
+use crate::asset_source::TransferCancel;
+pub use crate::media_zip::{MAX_ENTRY_NAME_BYTES, Progress, safe_entry_name};
+use crate::media_zip::{MediaZip, copy_media, open_media};
 use nodecraft_types::{AssetRef, Error, ErrorKind};
 use std::collections::BTreeSet;
 use std::io::{Seek, Write};
 
-/// Longest entry name, in bytes.
-pub const MAX_ENTRY_NAME_BYTES: usize = 255;
 /// Most media files one archive holds.
 pub const MAX_MEDIA: usize = 256;
 /// Largest document or report, in bytes.
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+/// Media admitted by one archive, including repeated entries. Verification needs at most
+/// one source's private scratch at a time, under the same native workspace quota.
+pub const MAX_MEDIA_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// The report's entry name.
 pub const REPORT: &str = "report.txt";
 
@@ -34,15 +37,6 @@ pub struct Bundle {
 
 fn invalid(message: &'static str) -> Error {
     Error::new(ErrorKind::InvalidInput, message)
-}
-
-/// Whether `name` is a safe relative entry name: `/`-separated segments, none empty, `.` or
-/// `..`, no backslash, colon or control character, and no longer than [`MAX_ENTRY_NAME_BYTES`].
-pub fn safe_entry_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_ENTRY_NAME_BYTES
-        && !name.chars().any(|c| c.is_control() || matches!(c, '\\' | ':'))
-        && name.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 impl Bundle {
@@ -71,33 +65,61 @@ impl Bundle {
         Ok(())
     }
 
+    /// Descriptor-only admission: no body is read or authenticated here.
+    pub fn check_assets(&self, assets: &AssetStore) -> Result<u64, Error> {
+        self.check()?;
+        let mut total = 0u64;
+        for (_, asset) in &self.media {
+            let descriptor = assets.descriptor(&asset.hash).ok_or_else(|| invalid("the timeline references missing media"))?;
+            total = total
+                .checked_add(descriptor.bytes)
+                .filter(|bytes| *bytes <= MAX_MEDIA_BYTES)
+                .ok_or_else(|| invalid("the timeline's media exceeds the 8 GiB export limit"))?;
+        }
+        Ok(total)
+    }
+
     /// Writes the archive to `out` and hands it back. A failure part way leaves `out` partly
     /// written: callers write into a staged file they publish only on success.
     pub fn write_to<W: Write + Seek>(&self, assets: &AssetStore, out: W, cancel: &TransferCancel) -> Result<W, Error> {
-        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-        self.check()?;
-        let failed = |_| Error::new(ErrorKind::Internal, "the archive couldn't be written");
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        let mut zip = ZipWriter::new(out);
+        self.write_controlled(assets, out, cancel, &mut |_| {})
+    }
+
+    /// Worker-side streaming, with one independently verified lease per media file. Indexed
+    /// sources are never all staged, and no live verified-cache entry is published.
+    pub fn write_controlled<W: Write + Seek>(
+        &self,
+        assets: &AssetStore,
+        out: W,
+        cancel: &TransferCancel,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<W, Error> {
+        cancel.check()?;
+        let total_bytes = self.check_assets(assets)?;
+        let mut status = Progress { total_media: self.media.len() as u64, total_bytes, ..Default::default() };
+        progress(status);
+        let mut zip = MediaZip::new(out);
         for (name, text) in [(self.document.as_str(), &self.xml), (REPORT, &self.report)] {
-            zip.start_file(name, options).map_err(failed)?;
-            zip.write_all(text.as_bytes()).map_err(|_| Error::new(ErrorKind::Internal, "the archive couldn't be written"))?;
+            zip.add_bytes(name, text.as_bytes(), cancel)?;
         }
         if let Some((name, text)) = &self.subtitles {
-            cancel.check()?;
-            zip.start_file(name, options).map_err(failed)?;
-            zip.write_all(text.as_bytes()).map_err(|_| Error::new(ErrorKind::Internal, "the archive couldn't be written"))?;
+            zip.add_bytes(name, text.as_bytes(), cancel)?;
         }
         for (name, asset) in &self.media {
             cancel.check()?;
-            let length = assets.open_verified(asset, cancel, &StreamMetrics::default())?.byte_len();
-            zip.start_file(name.as_str(), options.large_file(length >= u64::from(u32::MAX))).map_err(failed)?;
-            let copied = assets.copy_verified_to(asset, &mut zip, cancel, &StreamMetrics::default())?;
-            if copied != length {
-                return Err(Error::new(ErrorKind::Internal, "a media file changed while it was exported"));
-            }
+            status.verifying = true;
+            progress(status);
+            let media = open_media(assets, asset, cancel)?;
+            status.verifying = false;
+            progress(status);
+            zip.add(name, media.byte_len(), |out| copy_media(&media, out, cancel, &mut status, progress))?;
+            status.completed_media = status.completed_media.checked_add(1).ok_or_else(|| invalid("the media count overflowed"))?;
+            progress(status);
         }
-        zip.finish().map_err(failed)
+        cancel.check()?;
+        let out = zip.finish()?;
+        cancel.check()?;
+        Ok(out)
     }
 }
 

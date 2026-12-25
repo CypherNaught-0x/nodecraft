@@ -253,7 +253,9 @@ fn magnific38_bad_actual_image_or_expired_link_never_becomes_a_new_submit() {
     }
     let w =
         Arc::new(Wire { replies: Mutex::new(VecDeque::from([reply(200, task("COMPLETED")), reply(403, json!({"message":"expired"}))])), ..Default::default() });
-    assert_eq!(block_on(provider(&w).poll(&handle())).unwrap_err().kind, ErrorKind::Expired);
+    // Worth another poll, which reads the task and a link again: the task is paid for.
+    let error = block_on(provider(&w).poll(&handle())).unwrap_err();
+    assert!(error.kind == ErrorKind::Server && error.message.contains("30-minute"), "{error:?}");
     assert_eq!(w.requests.lock().unwrap().len(), 2);
 }
 #[test]
@@ -284,6 +286,12 @@ fn magnific38_secret_header_is_redacted_even_without_explicit_marking() {
 fn magnific38_documented_problem_details_and_malformed_refusals_are_bounded() {
     let body = json!({"problem":{"message":"Validation error","invalid_params":[{"name":"image","field":"image","reason":"Invalid image"}]}});
     assert!(response::refusal(&reply(400, body).unwrap(), Limits::default()));
+    // The same details on their own, as Magnific's reference shows them.
+    let flat = json!({"request_id":"public","message":"Validation error","invalid_params":[{"reason":"Invalid image","field":"image"}]});
+    assert!(response::refusal(&reply(400, flat.clone()).unwrap(), Limits::default()));
+    let error = response::check(&reply(400, flat.clone()).unwrap(), Limits::default(), &key(), true).unwrap_err();
+    assert!(error.message.ends_with("Validation error (image: Invalid image)"), "{}", error.message);
+    assert!(!response::refusal(&reply(401, flat).unwrap(), Limits::default()), "problem details are a 400's");
     for (headers, body) in [
         (vec![], b"{\"message\":\"bad\",\"message\":\"other\"}".to_vec()),
         (vec![("content-type".into(), "text/html".into())], serde_json::to_vec(&json!({"message":"Invalid API key"})).unwrap()),

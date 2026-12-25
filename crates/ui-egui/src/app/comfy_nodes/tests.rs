@@ -104,3 +104,13 @@ fn without_a_server_in_settings_the_notice_says_what_to_add() {
     assert!(notice.starts_with("ComfyUI's nodes weren't read:"), "{notice}");
     assert!(notice.contains("[[providers.comfyui]]"), "{notice}");
 }
+
+/// #1110: a check the person overtook by changing the server is a warning (its follow-up runs),
+/// not a sticky error; a real failure stays an error and a read list a success.
+#[test]
+fn an_overtaken_node_check_is_a_warning() {
+    let report = |nodes: Option<usize>, error: Option<&str>| Report { id: 1, nodes, error: error.map(str::to_owned), server: None };
+    assert_eq!(kind(&report(None, Some(ABANDONED))), NoticeKind::Warning);
+    assert_eq!(kind(&report(None, Some("the server didn't answer"))), NoticeKind::Error);
+    assert_eq!(kind(&report(Some(3), None)), NoticeKind::Success);
+}

@@ -56,5 +56,6 @@ says which project it is (`Session::adopt_joined`, refused once the window has i
 owner's access again; the project stays as it was. Opening another project in a window that
 shares ends the sharing, so that project never reaches the room.
 
-**Not done here:** `wss://`, the browser's transport, saving a joined project to a file, and
-presence.
+**Not done here:** `wss://` (since done: [desktop wss](2026-12-22-desktop-wss.md)), the browser's
+transport, saving a joined project to a file (since done: [keep a copy](2026-12-22-keep-a-copy.md)),
+and presence.

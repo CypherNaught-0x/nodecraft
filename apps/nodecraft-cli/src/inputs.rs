@@ -73,7 +73,7 @@ impl Target {
             let version = select_version(snapshot.project.canvases().values(), &selector)?.id();
             let canvas = CanvasId::from_bytes(ids());
             let node = NodeId::from_bytes(ids());
-            Change::AddCanvas { canvas: Canvas::new(canvas, "CLI runs") }.apply(&mut snapshot.project)?;
+            Change::AddCanvas { canvas: Canvas::roomy(canvas, "CLI runs") }.apply(&mut snapshot.project)?;
             (canvas, vec![node], Some((version, node)))
         } else {
             let session = Session::new(snapshot.project.clone())?;
@@ -135,7 +135,19 @@ impl Target {
         Ok(bindings)
     }
 }
+/// The session a quote or run is of, with the inputs set and the cards of `--bypass` bypassed. The file
+/// stays as it is.
 pub fn open_session(path: &Path, options: &crate::Options, services: Services) -> Result<(Session, CanvasId, Vec<NodeId>), Error> {
+    if options.from_here && options.nodes.is_empty() {
+        return Err(invalid("--from-here needs a --node to run from"));
+    }
+    let (mut session, canvas, nodes) = open(path, options, services)?;
+    if !options.bypass.is_empty() {
+        session.dispatch("node.bypass_set", &json!({"canvas": canvas, "nodes": options.bypass, "bypassed": true}))?;
+    }
+    Ok((session, canvas, nodes))
+}
+fn open(path: &Path, options: &crate::Options, services: Services) -> Result<(Session, CanvasId, Vec<NodeId>), Error> {
     let source = path.to_str().ok_or_else(|| invalid("the target must be UTF-8"))?;
     if !options.native_assets && !source.starts_with("technique:") && options.technique.is_none() && options.inputs.is_empty() {
         let session = crate::project::open_with_assets(path)?.with_services(services);

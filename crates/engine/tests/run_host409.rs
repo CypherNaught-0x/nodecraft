@@ -11,9 +11,11 @@ use nodecraft_engine::{
     run_cmds::RunCatalog,
     run_host::{MAX_RUNS, RunHost, RunNotice},
     run_jobs::{JobState, JobView},
+    run_journal::{Journal, JournalStore, MemoryJournal},
+    run_times::RunTimes,
 };
 use nodecraft_exec::{
-    cost::{Budgets, UsageLog},
+    cost::{Budgets, Charge, UsageLog},
     driver::{Runtime, TaskFuture},
     scheduler::RetryPolicy,
 };
@@ -21,7 +23,7 @@ use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Project};
 use nodecraft_nodes::generation::TEXT_KIND;
 use nodecraft_providers::ErrorKind;
 use nodecraft_providers::mock::{MockFailure, MockModel, MockOutput, MockProvider};
-use nodecraft_types::{AssetRef, CanvasId, Currency, EdgeId, MediaMeta, Money, NodeId, ProjectId, Value};
+use nodecraft_types::{AssetRef, CanvasId, Currency, EdgeId, Error, MediaMeta, Money, NodeId, ProjectId, Value};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -85,6 +87,10 @@ fn fixture(mock: MockProvider) -> Fixture {
 }
 
 fn fixture_with(mock: MockProvider, budgets: Budgets) -> Fixture {
+    fixture_retrying(mock, budgets, RetryPolicy { max_attempts: 1, ..Default::default() })
+}
+
+fn fixture_retrying(mock: MockProvider, budgets: Budgets, retry: RetryPolicy) -> Fixture {
     let snapshot = GenerationCatalog::new(RunCatalog::new(catalog()).unwrap()).unwrap();
     let kinds = snapshot.registry().unwrap();
     let mut project = Project::new(ProjectId::from_bytes([41; 16]), "Run host").unwrap();
@@ -113,7 +119,7 @@ fn fixture_with(mock: MockProvider, budgets: Budgets) -> Fixture {
         session: "run-host".into(),
         wall_clock_ms: Arc::new(|| 0),
     };
-    let host = RunHost::new(Arc::new(Threads(Instant::now())), budget.clone()).with_retry(RetryPolicy { max_attempts: 1, ..Default::default() });
+    let host = RunHost::new(Arc::new(Threads(Instant::now())), budget.clone()).with_retry(retry);
     let mut services = Services::default();
     host.register(&mut services).unwrap();
     let mut routing = ProviderRouting::new();
@@ -288,6 +294,62 @@ fn cancelling_a_run_mid_poll_ends_it_and_settles_the_job() {
     assert_eq!(q["allowed"], true, "{q}");
 }
 
+/// `run.cancel_all` stops every job, or one card's, and says first how many were already sent.
+#[test]
+fn the_cancel_all_command_stops_sent_jobs_only_once_their_loss_is_accepted() {
+    for scope in [json!({}), json!({"canvas": C, "node": WRITER})] {
+        let mut slow = MockModel::new(MockOutput::Text);
+        slow.polls = u32::MAX;
+        let mut f = fixture(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
+        start(&mut f);
+        pump_until(&mut f, "the job is at the provider", |f| {
+            f.host.running().into_iter().collect::<Vec<_>>() == [(C, WRITER)] && f.host.jobs().iter().any(|view| view.node == WRITER && view.sent)
+        });
+        f.host.pump(&mut f.session);
+        let ask = |accept: bool| {
+            let mut params = scope.clone();
+            params["accept_loss"] = json!(accept);
+            params
+        };
+        let refused = f.session.dispatch("run.cancel_all", &ask(false)).unwrap_err();
+        assert!(refused.message.contains("1 of these 1 jobs"), "{}", refused.message);
+        assert_eq!(f.session.dispatch("run.cancel_all", &ask(true)).unwrap(), json!({"cancelling": 1, "may_be_billed": 1, "waiting": 0, "not_started": 0}));
+        let notices = drive(&mut f);
+        assert!(notices.contains(&RunNotice::Cancelled { canvas: C, node: WRITER }), "{notices:?}");
+        assert_eq!(
+            f.session.dispatch("run.cancel_all", &ask(false)).unwrap(),
+            json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 0}),
+            "nothing is left to stop"
+        );
+    }
+}
+
+/// A run accepted since the last frame is dropped by a cancel of everything and counted; one card's
+/// cancel stops the card in it. A run accepted after the cancel is a new one.
+#[test]
+fn the_cancel_all_command_covers_a_run_accepted_in_the_same_frame() {
+    let mut f = fixture(MockProvider::standard());
+    let nothing_running = json!({"cancelling": 0, "may_be_billed": 0, "waiting": 0, "not_started": 1});
+    start(&mut f);
+    assert_eq!(f.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": C, "node": WRITER})).unwrap(), nothing_running);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Stopped { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(notices.last(), Some(&RunNotice::Finished { canvas: C }), "the run ends");
+    assert!(f.mock.requests().is_empty(), "nothing was sent");
+
+    start(&mut f);
+    assert_eq!(f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap(), nothing_running);
+    let notices = drive(&mut f);
+    assert!(matches!(notices.as_slice(), [RunNotice::Refused { reason }] if reason.contains("cancelled before it started")), "{notices:?}");
+    assert!(f.mock.requests().is_empty(), "nothing was sent");
+
+    f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+    start(&mut f);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(f.mock.requests().len(), 1);
+}
+
 fn png(width: u32, height: u32) -> Vec<u8> {
     let pixels: Vec<u8> = (0..width * height).flat_map(|i| [(i % 251) as u8, 80, 160, 255]).collect();
     nodecraft_media::encode_png(width, height, &pixels, &nodecraft_media::Limits::default()).unwrap()
@@ -416,6 +478,48 @@ fn the_queue_shows_each_job_with_its_provider_price_and_end() {
     assert_eq!(f.host.jobs().len(), 2, "one row per job, however many reports it had");
     f.host.clear_finished();
     assert!(f.host.jobs().is_empty());
+}
+
+/// #84: a prompt past the model's context window fails with what to do about it, is not
+/// retried, is billed nothing, leaves the card's history alone, and once shortened runs and is
+/// charged once.
+#[test]
+fn a_prompt_past_the_context_window_fails_with_advice_and_is_charged_once_after_shortening() {
+    use nodecraft_engine::run_jobs::{CONTEXT_LIMIT_HINT, failure_hint};
+    // The wired "Describe the sea" is sixteen bytes: four mock tokens, one past this window.
+    let window = MockModel { fail: Some(MockFailure::ContextLimit(3)), ..MockModel::new(MockOutput::Text) };
+    let mut f = fixture_retrying(MockProvider::new("mock", [("mock-text".to_owned(), window)]), Budgets::default(), RetryPolicy::default());
+    start(&mut f);
+    let notices = drive(&mut f);
+    let reason = notices
+        .iter()
+        .find_map(|n| match n {
+            RunNotice::Failed { node, reason, .. } if *node == WRITER => Some(reason.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the card's failure is reported: {notices:?}"));
+    assert!(nodecraft_providers::is_context_limit_text(&reason), "{reason}");
+    assert!(reason.contains(nodecraft_providers::CONTEXT_LIMIT_FIX) && reason.contains("context window is 3 tokens"), "says what to do: {reason}");
+    let writer = job(&f.host, WRITER);
+    assert_eq!(writer.status(), "Failed: too long for the model");
+    let JobState::Failed { cause: Some(cause), reason: failed } = &writer.state else { panic!("{writer:?}") };
+    assert_eq!((*cause, failure_hint(*cause, failed)), (ErrorKind::UnsupportedInput, CONTEXT_LIMIT_HINT));
+    assert_eq!(f.mock.requests().len(), 1, "a context refusal is not retried, even with retries allowed");
+    assert_eq!(f.mock.billed(), 0, "the provider billed nothing");
+    // The mock gives no audited proof that nothing was accepted, so the runner holds the quote
+    // once as unresolved, as for any refused submit; it is never held or charged again.
+    let held: Vec<Charge> = f.budget.log.lock().unwrap().entries().map(|e| e.status).collect();
+    assert_eq!(held, [Charge::Unresolved], "one hold, never a settled charge");
+    assert!(history(&f.session).is_empty(), "no answer, partial or otherwise, is recorded");
+    // Shortened, the next run fits and is the only charge.
+    f.session.dispatch("node.param_set", &json!({"canvas":C,"id":SOURCE,"name":"text","value":{"type":"text","value":"Sea"}})).unwrap();
+    start(&mut f);
+    let notices = drive(&mut f);
+    assert!(notices.contains(&RunNotice::Recorded { canvas: C, node: WRITER }), "{notices:?}");
+    assert_eq!(history(&f.session).len(), 1);
+    let charges: Vec<Charge> = f.budget.log.lock().unwrap().entries().map(|e| e.status).collect();
+    assert_eq!((f.mock.requests().len(), f.mock.billed()), (2, 1));
+    assert_eq!(charges, [Charge::Unresolved, Charge::Actual], "the answer is charged once, and the refusal's hold is not charged again");
 }
 
 #[test]
@@ -688,3 +792,92 @@ fn a_batch_item_that_ends_early_is_the_only_one_run_again() {
     assert_eq!(texts.len(), 2);
     assert_eq!(f.mock.requests().len(), 3, "the finished prompt is never sent again");
 }
+
+/// A provider's own cap counts jobs over every run, and a run waiting for a slot gets the next
+/// one, however long the batch before it is.
+#[test]
+fn a_providers_cap_on_jobs_at_once_holds_over_two_runs() {
+    let mut slow = MockModel::new(MockOutput::Text);
+    slow.polls = u32::MAX;
+    let mut f = fixture(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
+    let cards = more_writers(&mut f, 4);
+    let mut routing = ProviderRouting::new();
+    let instance = nodecraft_types::ProviderInstanceId::from_bytes([9; 16]);
+    let binding = routing.bind_named_with_limit(Arc::new(f.mock.clone()), instance, Some(2)).unwrap();
+    for id in &cards {
+        routing.select(*id, "mock", binding.target()).unwrap();
+    }
+    f.session.set_provider_routing(routing).unwrap();
+    let (batch, short) = (&cards[..3], cards[3]);
+    start_request(&mut f, json!({"canvas":C,"mode":"selected","nodes":[SOURCE, batch[0], batch[1], batch[2]]}));
+    pump_until(&mut f, "the batch filled the provider", |f| f.mock.requests().len() == 2);
+    start_request(&mut f, json!({"canvas":C,"mode":"selected","nodes":[SOURCE, short]}));
+    pump_until(&mut f, "the short run waits", |f| f.host.jobs().iter().any(|v| v.node == short && v.state == JobState::Queued));
+    // Long enough for a job that ignored the cap to be sent.
+    let until = Instant::now() + Duration::from_millis(100);
+    pump_until(&mut f, "a moment", |_| Instant::now() >= until);
+    assert_eq!(f.mock.requests().len(), 2, "{:?}", f.host.jobs());
+    let running = f.host.jobs().into_iter().find(|v| batch.contains(&v.node) && v.sent).unwrap();
+    f.host.cancel(running.key).unwrap();
+    pump_until(&mut f, "the short run got the free slot", |f| f.mock.requests().len() == 3 && job(&f.host, short).sent);
+    let waiting = f.host.jobs().into_iter().filter(|v| batch.contains(&v.node) && v.state == JobState::Queued).count();
+    assert_eq!(waiting, 1, "the batch's last card still waits: {:?}", f.host.jobs());
+    f.host.cancel_all();
+    drive(&mut f);
+    assert_eq!(f.mock.requests().len(), 3);
+}
+
+#[derive(Clone, Default)]
+struct Times(MemoryJournal, Arc<Mutex<RunTimes>>);
+impl JournalStore for Times {
+    fn load(&self) -> Result<Option<Journal>, Error> {
+        self.0.load()
+    }
+    fn save(&self, journal: &Journal) -> Result<(), Error> {
+        self.0.save(journal)
+    }
+    fn load_times(&self) -> RunTimes {
+        self.1.lock().unwrap().clone()
+    }
+    fn save_times(&self, times: &RunTimes) {
+        *self.1.lock().unwrap() = times.clone();
+    }
+}
+
+/// A running job says how long it has been at it and what is usual, from runs of earlier
+/// sessions too.
+#[test]
+fn a_running_job_knows_its_time_and_the_usual_one() {
+    let mut slow = MockModel::new(MockOutput::Text);
+    slow.polls = u32::MAX;
+    slow.silent = true;
+    let kept = Times::default();
+    for ms in [90_000, 100_000, 400_000] {
+        kept.1.lock().unwrap().note("mock", "mock-text", ms);
+    }
+    let mut f = fixture(MockProvider::new("mock", [("mock-text".to_owned(), slow)]));
+    f.host.open_journal(Box::new(kept.clone())).unwrap();
+    start(&mut f);
+    pump_until(&mut f, "the clock runs", |f| f.host.jobs().iter().any(|v| v.node == WRITER && v.timing.elapsed_ms.is_some_and(|ms| ms > 0)));
+    let writer = job(&f.host, WRITER);
+    assert_eq!(writer.timing.typical_ms, Some(100_000));
+    let listed = f.session.dispatch("run.jobs", &json!({})).unwrap();
+    let row = listed["jobs"].as_array().unwrap().iter().find(|row| row["node"] == json!(WRITER)).unwrap().clone();
+    assert!(row["elapsed_ms"].is_u64() && row["typical_ms"] == json!(100_000), "{row}");
+    f.host.cancel_all();
+    drive(&mut f);
+    assert_eq!(kept.load_times().typical_ms("mock", "mock-text", None), Some(100_000), "a cancelled run isn't a time");
+
+    // A finished one is remembered for the next session.
+    let kept = Times::default();
+    let mut brief = MockModel::new(MockOutput::Text);
+    brief.polls = 3;
+    let mut f = fixture(MockProvider::new("mock", [("mock-text".to_owned(), brief)]));
+    f.host.open_journal(Box::new(kept.clone())).unwrap();
+    start(&mut f);
+    drive(&mut f);
+    assert!(kept.load_times().typical_ms("mock", "mock-text", None).is_some());
+}
+
+#[path = "run_host409/news1233.rs"]
+mod news1233;

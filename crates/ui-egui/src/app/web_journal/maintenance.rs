@@ -153,6 +153,13 @@ fn project(inventory: &mut Inventory, writes: &[Write]) {
                 entry.hold_bytes = Some(1);
                 entry.dirty = true;
             }
+            Write::Release { slot } => {
+                if let Some(entry) = inventory.get_mut(slot) {
+                    entry.bytes = entry.bytes.saturating_sub(entry.hold_bytes.take().unwrap_or_default());
+                    // Whether frames follow isn't known here. Only the scan at load acts on it,
+                    // and that starts from the shelf's own inventory.
+                }
+            }
             Write::Remove { slot } => {
                 inventory.remove(slot);
             }

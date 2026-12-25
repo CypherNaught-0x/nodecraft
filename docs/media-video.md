@@ -1,15 +1,19 @@
 # Native video service
 
-With the optional `nodecraft-media/video` feature, `video::VideoService` imports bounded media,
-decodes preview frames, supports latest-request-wins scrubbing, and encodes a stream of RGBA
-frames to VP9 WebM, and stitches staged clips into one WebM (see "Compose" below). The desktop
-app uses it to play videos and sounds on cards (see "On cards" and "Sound on cards" below); the service itself is not an engine
-command. It does not call providers. The default media
-build is unchanged.
+The desktop app uses installed FFmpeg and ffprobe to play media on cards and render video
+actions and Timelines. See [installation](install.md#optional-ffmpeg-tools) to configure them.
+
+For library consumers, the optional `nodecraft-media/video` feature enables
+`video::VideoService`. The desktop and native CLI already enable it through their
+dependencies. The service imports bounded media, decodes preview frames, supports
+latest-request-wins scrubbing and writes verified video: VP9 WebM, or H.264 MP4 when asked. The engine exposes its render
+paths through Timeline and video-action commands. The service calls no providers.
 
 ## Tools and platforms
 
-The desktop host discovers installed **ffmpeg** and **ffprobe** once at startup: each absolute
+The desktop host discovers installed **ffmpeg** and **ffprobe** at startup, and again when a person presses
+**Check** or changes a program in Settings › Media tools, in this window or another (then on a thread of its own, asking each its version with
+`video::tool_version`: 10 seconds and 64 KiB of answer at most): each absolute
 `NODECRAFT_FFMPEG` / `NODECRAFT_FFPROBE` override takes precedence over its absolute `[media]`
 setting, followed by the first executable on `PATH` (`.exe` on Windows). Empty and relative
 `PATH` directories are skipped; at most 256 entries and 64 KiB of path data are searched.
@@ -27,7 +31,7 @@ The native backend uses bounded worker/pipe threads and ordinary processes. It d
 a malicious executable, codec vulnerability, descendants or external process memory. Standard
 Flatpak installations do not grant host executable access; an explicitly configured permitted
 sandbox executable is necessary. There is no host-spawn escape or broader Flatpak permission.
-The browser API rejects setup as Unsupported before native work; WebCodecs is separate.
+The browser API rejects native video setup as Unsupported.
 
 ## Nonblocking host integration
 
@@ -43,19 +47,30 @@ staged file and service budget; clones share the same pin. `frame` returns a pol
 normalizes format/stream start times, then uses output-side seeking. Returned metadata identifies
 the requested time, not an invented exact PTS or nearest VFR frame. End-of-stream yields NoFrame.
 
+`VideoService::frames` takes up to 64 times in order (`FramesRequest`) and gives a `FrameStream`:
+the same frame for each time as `frame`, decoded in one run and handed over as they come, at most
+two waiting. It reads everything from the first time to the last, so it is for times close together;
+a frame it couldn't give is asked for with `frame`. `keyframes` says where decoding can begin.
+
 Preview geometry respects SAR and exact supported quarter-turn display matrices. FFprobe display
 matrix rotation is counterclockwise; internal rotation is clockwise. Autorotation is disabled
-and the normalized transform applied once. Mirrored/nonorthogonal/conflicting matrices and legacy
-rotate tags without a verified interpretation are Unsupported. Output is square-pixel RGBA8.
+and the normalized transform applied once. A matrix may also move the picture, as phones write
+one to turn it about its corner; only its turn is used. Mirrored/nonorthogonal/conflicting matrices
+and legacy rotate tags without a verified interpretation are Unsupported. Output is square-pixel
+RGBA8.
 
 Default `AssumeBt709ForUnspecified` fills absent SDR tags with a documented effective profile;
 `assumed_fields` and original/effective color information make this visible. `RequireDeclared`
-refuses missing properties. Finite BT709/601 profiles are supported; explicit HDR/wide-gamut,
-unsupported bit depths, alpha-video and interlacing are rejected. No HDR/ICC fidelity claim.
+refuses missing properties. Finite BT709/601 profiles are supported, limited or full range
+(`yuvj420p` and its kin are full range), with the BT709 or SMPTE170M transfer in either profile,
+as phones mix them; explicit HDR/wide-gamut,
+unsupported bit depths, alpha-video and interlacing aren't edited. A video that isn't, but that
+FFmpeg decodes, ends its import with `NeedsConversion`, and the job's `detail` names what it is
+(see [Convert for editing](#convert-for-editing)). No HDR/ICC fidelity claim.
 Conversions use fixed colorspace filters to sRGB, not just metadata retagging.
 
 VP9 Profile 1 with 8-bit `yuv444p` is supported. RGB `gbrp` is outside this SDR
-YUV contract: a card reports “This video's format isn't supported” instead of staying pending.
+YUV contract: it has to be converted first, and its card says so.
 With ffmpeg 9, the `testsrc` → `libvpx-vp9` command in #573 defaults to `gbrp`;
 use an explicit `-pix_fmt yuv444p` or `-pix_fmt yuv420p` when generating a supported fixture.
 
@@ -78,6 +93,33 @@ cancellation or a terminal error keeps that reservation and render slot until dr
 and packet owners also retain it through acknowledgement. Alpha is composited against the specified
 background in linear sRGB before converting to opaque BT709 VP9; transparency is not discarded
 silently or falsely preserved by yuv420p.
+
+The encoder uses the machine's cores, from two to eight threads, with rows encoded side by side and
+four columns from 2560 pixels wide. The number of threads changes how long a render takes, not the
+picture.
+
+### File types
+
+`RenderSpec::with_format` and `ComposeSpec::with_format` take a `VideoFormat`, and the Timeline and
+every video action that makes a video have the same choice as **File type**.
+
+- **WebM** (VP9 and Opus) is the default everywhere, and what the CLI and the tests use: the same
+  input gives the same file on every computer.
+- **MP4** (H.264 and AAC, its index first so a website can start playing it) is for editors, phones
+  and websites that don't take WebM. It is written by the person's own FFmpeg: NodeCraft contains no
+  H.264 or AAC encoder. The file differs between computers, as each encodes with what it has.
+
+The encoders for MP4 are looked for when one is first asked for, like the filters are: `ffmpeg -h
+encoder=…` says whether the build has one, then a trial of three small black pictures at the
+render's own size says whether it works here, since a build can have an encoder this computer has no
+hardware for. The first that works is used and remembered for that size: VideoToolbox, NVENC, Quick
+Sync, VA-API (on `/dev/dri/renderD128`), Media Foundation, then x264 and OpenH264. Without any, or
+without an AAC encoder, the render fails with an error that says so and suggests WebM. The bit rate
+follows the picture's size and rate and the Quality (about 3.3 Mb/s for Standard at 1280×720 and 30
+a second), as hardware encoders have no quality setting that means the same on all of them.
+
+A card at WebM leaves the setting out of its result's identity and out of the job, so results made
+before there was a choice stay fresh. See [the decision](decisions/2026-12-24-mp4-output.md).
 
 There is one POST-free encode process, not one process per frame. Completion requires successful
 write/exit, strict final size and a probe verifying the actual decoded frame count and geometry.
@@ -103,16 +145,19 @@ returns the same verified `RenderedVideo` as a render. It shares the single rend
   `chromakey`, all before it is turned and fitted.
 - **Spec.** `ComposeSpec::new` uses the frame rules of `RenderSpec`. It takes 1 to 32 clips and at
   most an hour of output. Every clip must show for at least one frame outside the transitions it
-  takes part in, and the last clip has no transition.
+  takes part in, and the last clip has no transition. `with_format` chooses the file type.
 - **Picture.** Each clip is converted from its declared colour to BT.709, rotated, and fitted
   inside the frame at its display aspect, with letterbox bars in the background colour. It is then
   resampled to the output rate and padded or trimmed to exactly its span. Cuts concatenate;
   transitions use `xfade` at the running length.
 - **Sound.** Only the first AAC, Opus, Vorbis, MP3 or FLAC stream of a clip is used, resampled to
-  48 kHz stereo. A clip with no usable audio, or a muted one, contributes silence, so the output
-  always has an Opus track. Transitions use `acrossfade`.
+  48 kHz stereo. It keeps its place against the picture: a sound that starts late, or stops for a
+  while, is silent there however long that lasts. FFmpeg holds the silence it fills in in memory,
+  so a clip longer than two minutes is filled two minutes at a time, cut where its samples meet. A
+  clip with no usable audio, a muted one, or a cut with no sound in it contributes silence, so the
+  output always has a sound track. Transitions use `acrossfade`.
 - **Capabilities.** On top of what opening the service checks, compose needs the `xfade`,
-  `acrossfade`, `tpad` and `anullsrc` filters, the `libopus` encoder, and a decoder for each audio
+  `acrossfade`, `tpad` and `anullsrc` filters, the encoders of the file type, and a decoder for each audio
   codec in use. It fails as Unsupported without them.
 - **Verification.** The output is probed for its size, rate, audio, frame count and running time
   (each within two frames) before it is accepted.
@@ -153,7 +198,7 @@ validation limits.
 The video action nodes (#108) are ordinary action kinds (`crates/nodes/src/video_edit.rs`) whose
 executor (`crates/engine/src/action_exec/video.rs`) builds one `ComposeSpec` and renders it like
 the Timeline does, on the same shared service, render slot, limits and cancellation. Each makes a
-new WebM; the connected videos are never changed. The output keeps the first video's upright
+new video; the connected videos are never changed. The output keeps the first video's upright
 shape (sample aspect and rotation applied, fitted within 4096 a side, even sides) and its frame
 rate when the renderer takes it (a reduced rate with a denominator of at most 1001, which a
 variable-rate recording's average often isn't), else 30 a second. Like the Timeline, they never
@@ -167,9 +212,66 @@ run live: a render takes too long to redo on every edit, so they run when asked
 | `video.stitch` Stitch videos | 1 to 32 videos | Plays them in the order connected, cut or crossfaded. |
 | `video.replace_audio` Replace sound | a video and a sound | Replaces or mixes the video's sound with the new one, from an offset, at a volume. The output is the video's length: a longer sound is cut at its end, a shorter one leaves silence. |
 
-Every kind has a Quality choice (Draft, Standard, High). Settings are checked before any video is
+Every kind has a Quality choice (Draft, Standard, High) and a [File type](#file-types). Settings are checked before any video is
 imported, so a bad trim or too many stitched videos costs no import. Without `[media]` tools the
 actions say so; in a browser they say they need the desktop app.
+
+### Convert for editing
+
+A phone or camera video in HEVC, AV1 or ProRes, with 10 or 12 bits, in HDR or interlaced isn't
+edited as it is. Its card names it ("It is 10-bit HEVC in HDR (HLG), which can't be played or
+edited as it is") and offers **Convert for editing**. So does a card that failed because it was given
+such a video. One press (the command `video.convert`, one undo step for each video) puts a Convert for editing card
+beside the video, gives the converted video to the cards that edit the original (through the same connections,
+so a Timeline keeps its clips; also through a Batch, router or bypassed card when all the cards behind it, and the bypassed card itself, edit video), brings it into view and runs it. On
+a card that failed, the press converts every video the card was given that is known to need it, and then runs the card. It uses the person's own FFmpeg and costs nothing. A
+connection to a model or to Export to folder keeps the original. The original file is never changed;
+the wire from it, and the card's history, say what the converted video was made from. A video that
+already goes into such a card gets no second one: the command moves the connections to the card there is.
+
+A Batch takes only results that are there already, so behind one the press starts two runs: first the
+Convert for editing cards, then, once all of them have a video, the card that was waiting. That card says "Converting the video
+first" until then. If a conversion fails or is stopped, the waiting card doesn't run and offers **Convert for editing** again,
+which runs the same Convert for editing card once more and never picks another video. When everything is converted it offers **Run again**. When nobody
+can say which of several videos needs converting, because none has been looked at yet, it offers nothing: open
+the card of the video. When the Batch, router or bypassed card also goes to a card that takes the original, the original stays
+in it; the video is converted all the same, and once it is, the card says to connect the converted one to it yourself. Until then
+it says that the video is being converted or, if that failed or was stopped, offers **Convert for editing** again.
+The second run waits only while the app is open: after a restart, run the card yourself.
+
+The kind `video.convert` (`crates/nodes/src/video_convert.rs`, executor
+`crates/engine/src/action_exec/video_convert.rs`) has one setting, Quality, which starts at High because
+everything else is made from its result. `VideoService::import_foreign` stages the file and
+`VideoService::convert` renders it in the one render slot:
+
+- **Taken:** HEVC, AV1, ProRes, H.264, VP8, VP9, MPEG-4, MPEG-2, Motion JPEG, DNxHD, CineForm, QuickTime
+  Animation and FFV1, up to 8192 a side and an hour, in the containers that are read anyway (MP4,
+  MOV, WebM, Matroska) and within the same 256 MiB. Dolby Vision profile 5, whose colors only a Dolby
+  decoder can read, and log or other unnamed curves are refused.
+- **Made:** a WebM (VP9 and Opus), 8-bit BT.709, upright with square pixels and even sides, at most 4096
+  a side. Every frame keeps its time to the millisecond, so a variable rate stays one. The first
+  sound track FFmpeg can decode is kept, in stereo, up to where the picture ends. Transparency is dropped. Converting the same
+  file again with the same FFmpeg makes the same bytes.
+- **Color:** ordinary video in other primaries (BT.2020, Display P3, BT.601) is converted, not relabelled.
+  HDR (PQ and HLG) is tone-mapped with a table worked out in `crates/media/src/video/hdr.rs` and applied by
+  FFmpeg's `lut3d`, so it looks the same with every FFmpeg build: HDR's reference white (203 cd/m²)
+  becomes close to white, brighter light rolls off, and light of 1000 cd/m² and more is white.
+
+### Progress and failures
+
+A render says how far it is on its card and in the queue ("Rendering 40%, about 2 min left"), from
+what FFmpeg reports as it encodes, and says when it is waiting for another video. The words are the
+running job's `message` ([`run_jobs`](../crates/engine/src/run_jobs.rs)); nothing about them is
+saved. The time left is an estimate from the pace so far and is left out until there is one.
+
+A failure says which step failed: a connected video, sound or picture that couldn't be taken in
+is not reported as a failure of the output. **Details** on the card, and **Show details** in the queue, add the last
+lines the tool itself wrote (`run.jobs` gives them as `detail`): at most three, with file paths
+and addresses taken out. They are view state, gone when the queue drops the job.
+
+Pictures are staged no larger than the render shows them, so a slideshow of phone photos fits the
+service's memory: a 12-megapixel photo in a 1080p Timeline is scaled to the frame first. A picture
+that is zoomed in on keeps the pixels the zoom shows.
 
 ### Rendered output staging
 
@@ -188,9 +290,11 @@ Even a duplicate output needs provisional read-back capacity until its hash is k
 
 The frame-based kinds (`crates/nodes/src/video_frames.rs`, executor
 `crates/engine/src/action_exec/video_frames.rs`) work a frame at a time instead of through one
-composition. Pictures are decoded with `VideoService::frame` (at most 2048 a side) and staged as
-PNG. Videos are drawn here and pushed through `VideoService::render` with a `FrameSender`, so
-memory holds one frame, never the whole video; they have no sound. A frame is asked for by its
+composition. Pictures are decoded at most 2048 a side and staged as PNG: times within two seconds of
+each other share one FFmpeg run (`VideoService::frames`), others are looked up one by one. Videos
+are drawn here and pushed through `VideoService::render` with a `FrameSender`, so memory never holds
+the whole video. Reverse reads a stretch between two keyframes at a time, at most 128 MiB of frames,
+and shows it from its end. A frame is asked for by its
 start, rounded down to the video's frame rate, because the service returns the first frame at
 or after a time; a time past the last frame takes the last frame. Like the other video actions
 they never run live.
@@ -200,7 +304,7 @@ they never run live.
 | `video.frames` Extract frames | a video | One frame at a time, 2 to 64 evenly spaced, one every few seconds (at most 64), or one a scene (at most 64), as a list of pictures. |
 | `video.contact_sheet` Contact sheet | a video | Up to 64 evenly spaced frames in a grid of columns and rows, with a gap and a background, as one picture within the image limits. |
 | `video.long_exposure` Long exposure | a video | 2 to 64 frames from a stretch averaged (motion blur), or their lightest or darkest values kept (light trails). |
-| `video.reverse` Reverse video | a video | Plays it backwards, or forwards then backwards without showing either end twice. At most 600 source frames (20 s at 30 a second), and fewer above 720p (about 266 at 1080p); trim a longer video first. |
+| `video.reverse` Reverse video | a video | Plays it backwards, or forwards then backwards without showing either end twice, with its **Sound** played the same way or silenced (a video longer than 20 minutes has to be silenced). At most 600 source frames (20 s at 30 a second), and fewer above 720p (about 266 at 1080p); trim a longer video first. |
 | `video.ken_burns` Pan and zoom | a picture | 1 to 30 s at 24, 30 or 60 frames a second: zooms from one factor to another while panning across, steadily or easing in and out, at most 1920 a side. |
 
 Every run checks for a cancel between frames, and the settings are checked before any video is
@@ -219,7 +323,7 @@ and such a kind is offered in Turn into only when its required ports' media are 
 | `video.grade` Grade video | a video | Brightness (-1 to 1), contrast and saturation (0 to 3) and gamma (0.1 to 4). |
 | `video.filter` Video effect | a video | Black and white, sepia, negative, blur (up to 50 px), sharpen or vignette. |
 | `video.key` Key out a colour | a video, and a picture behind | Takes a colour out (similarity and edge softness) and shows the picture, fitted, behind it, or a plain colour when none is connected. |
-| `video.watermark` Watermark video | a video, and a picture | Text (drawn with the caption renderer, its size a share of the height) or the connected picture (its width a share of the video's) at a corner, an edge or the centre, a margin in, at an opacity, for the whole video. |
+| `video.watermark` Watermark video | a video, and a picture | Text (drawn with the caption renderer, its size a share of the height; characters no font here has are refused before anything renders) or the connected picture (its width a share of the video's) at a corner, an edge or the centre, a margin in, at an opacity, for the whole video. |
 | `video.duplicate` Duplicate video | a video | The same video 2 to 16 times as a list, for branching; nothing is rendered, so it runs anywhere. |
 
 ### Split and extract sound
@@ -230,7 +334,7 @@ extracted sound, is a new asset.
 
 | Kind | Inputs | Does |
 |---|---|---|
-| `video.split` Split video | a video | Cuts it into a list of videos in time order: 2 to 32 equal parts, parts of a set length (the last part takes what is left), or a part per scene change. Each part is rendered as WebM and keeps its sound. |
+| `video.split` Split video | a video | Cuts it into a list of videos in time order: 2 to 32 equal parts, parts of a set length (the last part takes what is left), or a part per scene change. Each part keeps its sound. |
 | `video.extract_audio` Extract sound | a video | Its sound as an Ogg file: Opus and Vorbis sound is copied as is, anything else is encoded as Opus at 128 kb/s, stereo, 48 kHz. A video with no sound fails with "the video has no sound". |
 
 Cuts fall on whole frames, and every part is at least two frames long: a remainder shorter than
@@ -255,9 +359,16 @@ filesystem I/O, child execution, joins or queue waits. Shutdown drains queued ca
 including after worker failure, so queued asset pins cannot strand cleanup. Poisoned metadata
 locks fail new operations closed while cleanup recovers ownership.
 
-The absolute operation deadlines include queue time and all staging/probe/hash/publication
-stages: startup 10 seconds, import 10 seconds, preview 15 seconds and render 600 seconds. Stages
-never renew a deadline. Uninterruptible filesystem/kernel calls are not a hard real-time guarantee.
+Each operation has one absolute deadline, counted from when a worker picks it up and covering all
+its staging/probe/hash/publication stages: startup 10 seconds, import 10 seconds and preview
+15 seconds. Waiting for a worker behind other videos doesn't use it up. Stages never renew a
+deadline. Uninterruptible filesystem/kernel calls are not a hard real-time guarantee.
+
+A render is stopped when it gets stuck: after 5 minutes without a new frame. Its whole budget only
+bounds one that keeps crawling, and grows with the pixels it makes: 120 seconds, plus 12 for each
+second of output up to 1280×720 at 30 a second, and in proportion above that, at least 10 minutes
+for `render` and at most 24 hours. See
+[the decision](decisions/2026-12-22-video-render-deadlines.md).
 
 Per service: 512 MiB logical retained memory, 1 GiB reserved scratch, 64 MiB cache sublimit,
 32 jobs and 1024 asset/artifact records. Lower-only limits may be injected. Queued input owners,
@@ -285,7 +396,7 @@ final cleanup before replacing services without bound.
 
 The desktop app compiles the service in and plays a video on its card: a `source.video` node's
 asset, or the first `video/*` result of a generation card. Install both tools on `PATH`, use the
-environment overrides above, or set their absolute paths in the settings file:
+environment overrides above, or choose them in Settings › Media tools, which keeps their absolute paths in the settings file:
 
 ```toml
 [media]
@@ -293,10 +404,20 @@ ffmpeg = "/opt/homebrew/bin/ffmpeg"
 ffprobe = "/opt/homebrew/bin/ffprobe"
 ```
 
-They come from the trusted native host, never from a project. Without them, or in the browser build, the
-card says what is missing instead of a frame. A card shows a poster frame from the start of the
+They come from the trusted native host, never from a project. Without them the card says what is
+missing instead of a frame. The browser build needs neither: there the page's own `<video>`
+element decodes the card's video and plays its sound, and the card draws its current frame
+(#1069); a video the browser can't decode says so. Rendering (the Timeline, video actions) still
+needs desktop FFmpeg, and in the browser those cards say so. A card shows a poster frame from the start of the
 clip, a play/pause button, a position slider and the time. Playing and scrubbing are view state:
 they change nothing in the document and are not commands.
+
+A video with a sound track is heard while its card plays (#1065): the card's sound is decoded
+from the same file, through the sound cards' player, started and stopped with the picture and
+moved back to it when they drift apart by more than 0.3 s. A track that starts after its picture is
+silent until then, and one that pauses is silent for as long, on the card and in its waveform.
+Nothing is read for it while the card is still, and a video with no sound track plays silent. As for
+sound cards, one card is heard at a time.
 
 Each frame is one ffmpeg run, so playback shows the newest frame the tools can deliver rather
 than every frame at the clip's rate: each card has at most one frame in flight and drops the
@@ -319,7 +440,12 @@ buffer that the device's callback resamples from; it plays silence, rather than 
 decoding falls behind. One card plays at a time: playing another pauses the first where it was.
 Playback stops when its card is deleted, when the sound device goes away (the card says so; play
 again to reopen it) and when the app quits. Without an output device the card says "No sound
-output device found". The browser build says playback needs the desktop app. A bounded worker
+output device found". In the browser (#1070) the page's own `<audio>` element plays each card's sound from an object
+URL, with no waveform (the card shows a plain line), at most 8 players and 64 MiB a sound; a
+speech card's previews continue into its result there too, keeping the place, and a preview that
+plays up to what has arrived waits for more, still playing. Playing one card pauses the others. If
+the browser refuses to play (the page hasn't been clicked yet), the card says so rather than
+playing muted. A bounded worker
 opens the output device and requests the next stretch independently of app frames, so playback
 continues when the window is minimized. Seek drags replace one pending target without decoding
 until release; committed seeks wait 75 ms before decoding. If frames stop before a drag release,
@@ -361,3 +487,19 @@ redistributed. No speed, full codec support or fully decoded security guarantee 
 The engine's ignored `several_timeline_renders_respect_the_shared_staging_quota` test uses the
 same explicit tool variables, deterministic mock-provider captions and tiny actual renders to
 check aggregate admission and cleanup with a small test-only budget.
+
+### M7 four-clip render check
+
+On 2026-11-03, the Timeline integration path in NodeCraft 0.6.0 rendered four original
+one-second MP4 clips with distinct picture colors and audio tones on macOS using FFmpeg
+and ffprobe 9.0.2. The project imported the four files, wired them into a Timeline, set
+100 ms clip fades and three 200 ms crossfades through `timeline.update`, then ran the
+Timeline through `run.quote` and `run.start`. The recorded output was a 3.4-second WebM.
+FFprobe counted 102 VP9 frames at 30 fps and a 48 kHz stereo Opus track. Decoded samples
+from all four clips confirmed their distinct pictures and audible signals. The demo used
+the same engine path as [the two-clip integration test](../crates/engine/tests/timeline109.rs).
+
+This check covers the rendered video. Importing exported cuts into Final Cut Pro and
+DaVinci Resolve can be checked by hand (see "Checking an import" in
+[timeline-interchange.md](timeline-interchange.md)); that hasn't been done yet. It is tracked in
+[#1066](https://github.com/CypherNaught-0x/nodecraft/issues/1066).

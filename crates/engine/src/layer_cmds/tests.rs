@@ -41,6 +41,26 @@ fn on(layer: &str) -> Json {
     json!({"canvas": CANVAS, "id": EDITOR, "layer": layer})
 }
 
+/// Bypassing a card on the way (#1258) keeps the edits made on its layer.
+#[test]
+fn a_layers_edits_stay_while_its_card_is_bypassed() {
+    let mut s = session();
+    let grade = NodeId::from_bytes([6; 16]);
+    s.dispatch("node.create", &json!({"canvas": CANVAS, "id": grade, "kind": "image.blur", "pos": {"x": 200, "y": 0}})).unwrap();
+    let wire = |n: u8, from: NodeId, to: NodeId, (port, order): (&str, u32)| json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": order});
+    s.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": wire(8, A, grade, ("image", 0))})).unwrap();
+    s.dispatch("edge.rewire", &json!({"canvas": CANVAS, "edge": wire(9, grade, EDITOR, (INPUT, 1)), "replace": [EdgeId::from_bytes([1; 16])]})).unwrap();
+    let layer = layers::auto_id(&grade.to_string(), 0);
+    let mut change = on(&layer);
+    change["set"] = json!({"x": 30, "opacity": 0.5});
+    s.dispatch("layers.update", &change).unwrap();
+    let before = (list(&mut s), node(&s));
+    for bypassed in [true, false] {
+        s.dispatch("node.bypass_set", &json!({"canvas": CANVAS, "nodes": [grade], "bypassed": bypassed})).unwrap();
+        assert_eq!((list(&mut s), node(&s)), before, "bypassed: {bypassed}");
+    }
+}
+
 #[test]
 fn each_wired_image_is_listed_as_a_fitted_layer_until_it_is_stored() {
     let mut s = session();
@@ -204,6 +224,7 @@ fn a_wire_carrying_several_images_lists_a_layer_for_each_like_a_run() {
         items: Vec::new(),
         settings: Vec::new(),
         source_versions: Vec::new(),
+        job_keys: None,
         incomplete: None,
     };
     let mut project = s.document().clone();
@@ -377,4 +398,28 @@ fn an_asset_larger_than_a_font_may_be_is_refused() {
     let params = json!({"canvas": CANVAS, "id": EDITOR, "font": {"hash": hash, "mime": "font/ttf"}});
     let refused = s.dispatch("layers.font_add", &params).unwrap_err();
     assert!(refused.message.contains("larger than 16 MiB"), "{refused:?}");
+}
+
+#[test]
+fn the_list_names_the_characters_a_run_would_leave_out() {
+    let mut s = session();
+    let asked = json!({"canvas": CANVAS, "id": EDITOR});
+    s.dispatch("layers.add", &json!({"canvas": CANVAS, "id": EDITOR, "layer": title()})).unwrap();
+    let plain = s.dispatch("layers.list", &asked).unwrap();
+    assert!(plain.get("missing_characters").is_none() && plain.get("borrowed_fonts").is_none(), "{plain}");
+    let mut update = |set: Json| {
+        s.dispatch("layers.update", &json!({"canvas": CANVAS, "id": EDITOR, "layer": "title", "set": set})).unwrap();
+        s.dispatch("layers.list", &asked).unwrap()
+    };
+    // Lato has Cyrillic and accents, and no kana.
+    let gaps = update(json!({"content": {"text": "\u{416}\u{e9} \u{3053}\u{3093}\u{3053}"}}));
+    assert_eq!(gaps["missing_characters"], json!([{"layer": "title", "characters": ["\u{3053}", "\u{3093}"]}]));
+    let hidden = update(json!({"visible": false}));
+    assert!(hidden.get("missing_characters").is_none(), "a hidden layer leaves nothing out");
+    // A font the card holds draws them.
+    update(json!({"visible": true, "content": {"font": "Lito"}}));
+    let kana = font(&mut s, &crate::action_exec::timeline::tests::with_kana(&lito()));
+    s.dispatch("layers.font_add", &kana).unwrap();
+    let drawn = s.dispatch("layers.list", &asked).unwrap();
+    assert!(drawn.get("missing_characters").is_none(), "{drawn}");
 }

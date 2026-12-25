@@ -1,7 +1,8 @@
-//! Mask badges (#546): a mask whose image changed since its strokes were painted shows a badge,
-//! and clicking it opens the mask editor, where the strokes are kept or fitted. The set comes
+//! Masks that drifted (#546): one whose image changed since its strokes were painted says so in its
+//! title row, and a click there opens the mask editor, where the strokes are kept or fitted. The set comes
 //! from `mask.status`, asked once per document revision and canvas, never per frame.
 use super::*;
+use crate::card::states::{Act, Kind, Mark};
 
 /// At most this many badges are kept; the engine lists no more.
 const MAX_BADGES: usize = 4096;
@@ -57,30 +58,21 @@ impl NodeCraftApp {
     }
 }
 
-/// Paints the badge under a drifted mask's bottom-right corner, where a stale badge would be.
-/// Returns whether it was clicked.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn badge(ui: &egui::Ui, painter: &egui::Painter, view: &CanvasView, viewport: Rect, card: Rect, id: NodeId, drift: Drift, t: &Tokens) -> bool {
-    let (text, fill, label, hover) = match drift {
-        Drift::Changed => (
-            "Image changed",
-            t.stale,
-            "Mask image changed: check the strokes",
-            "The image under this mask changed since it was painted. Click to check the strokes still cover the right area.",
-        ),
-        Drift::Reshaped => (
-            "Image reshaped",
-            t.danger,
-            "Mask image reshaped: keep or fit the strokes",
-            "The image under this mask changed shape, so its strokes would stretch. Click to keep them or fit them onto the new image.",
-        ),
-    };
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.label_size), t.card_fill);
-    let size = galley.size() + Vec2::new(t.control_gap * 2.0, t.control_gap);
-    let rect = Rect::from_min_size(card.right_bottom() + Vec2::new(-size.x, t.control_gap), size);
-    painter.rect_filled(rect, size.y / 2.0, fill);
-    painter.galley(rect.center() - galley.size() / 2.0, galley, t.card_fill);
-    let response = ui.interact(view.rect_to_screen(viewport.min, rect), ui.id().with(("mask_badge", id)), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    response.on_hover_text(hover).clicked()
+impl Drift {
+    /// What the mask's card says.
+    pub(super) fn mark(self) -> Mark {
+        let (word, said, about) = match self {
+            Self::Changed => (
+                "Image changed",
+                "Mask image changed: check the strokes",
+                "The image under this mask changed since it was painted. Click to check the strokes still cover the right area.",
+            ),
+            Self::Reshaped => (
+                "Image reshaped",
+                "Mask image reshaped: keep or fit the strokes",
+                "The image under this mask changed shape, so its strokes would stretch. Click to keep them or fit them onto the new image.",
+            ),
+        };
+        Mark { kind: Kind::Drifted(self == Self::Reshaped), word: word.into(), said: said.into(), about: about.into(), act: Some(Act::Mask) }
+    }
 }

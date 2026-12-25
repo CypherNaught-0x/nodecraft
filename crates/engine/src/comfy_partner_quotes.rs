@@ -97,6 +97,13 @@ pub(crate) fn bind(resources: &Resources, targets: &TargetSelection, hash: &mut 
     hash.update(evidence.finalize().as_bytes());
 }
 
+/// All of the evidence, for a price that isn't bound to a routing and is worked out again after it changed.
+pub(crate) fn stamp(resources: &Resources, hash: &mut blake3::Hasher) {
+    for classes in resources.get::<Known>().into_iter().flat_map(|known| known.servers.values()) {
+        hash.update(&classes.digest);
+    }
+}
+
 /// The same adjustment runs for the displayed quote and its admitted run. Hosted GPU time is
 /// unknown even when a custom catalog prices the logical model; local partner evidence changes
 /// only free steps, since stored partner evidence already takes the kind path.

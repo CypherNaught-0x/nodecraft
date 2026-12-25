@@ -297,6 +297,9 @@ pub(super) struct Prediction<'a> {
     // discard a valid paid output. Identity/status/output retain strict decoding.
     #[serde(skip)]
     pub(super) metrics: Option<&'a RawValue>,
+    /// Why a failed prediction failed; read apart for the same reason.
+    #[serde(skip)]
+    pub(super) error: Option<&'a RawValue>,
 }
 impl Prediction<'_> {
     pub(super) fn identity(&self, id: Option<&str>, record: Record) -> Result<(), ProviderError> {
@@ -329,36 +332,62 @@ pub(super) fn status(reply: &crate::HttpResponse, l: Limits) -> Result<(), Provi
         401 | 403 => (ErrorKind::Auth, "check Replicate access and the supplied API key"),
         402 => (ErrorKind::Budget, "Replicate credits or billing are unavailable"),
         404 | 410 => (ErrorKind::NotFound, "Replicate prediction or file is unavailable"),
-        408 | 504 => (ErrorKind::Timeout, "Replicate request timed out; processing or billing may still have occurred"),
+        408 | 504 => (ErrorKind::Timeout, "Replicate request timed out; it may still have been billed"),
         429 => (ErrorKind::RateLimited, "Replicate request rate limit reached"),
         503 => (ErrorKind::Busy, "Replicate is temporarily overloaded"),
         _ => (ErrorKind::Server, "Replicate could not complete the request"),
     };
     let mut e = ProviderError::new(kind, message);
-    e.retry_after_ms = reply
-        .header("retry-after")
-        .filter(|s| s.len() <= 16)
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .and_then(|s| s.checked_mul(1000))
-        .filter(|n| *n <= 3_600_000);
+    e.retry_after_ms = crate::common::retry_after(reply);
     Err(e)
 }
+/// Whether a create was refused before a prediction existed: a wrong key, no credit, input the
+/// model's schema refuses, or too many requests, with Replicate's `{"detail"}` body and no
+/// prediction id. A 5xx, a redirect or any other body stays possibly billed.
+pub(super) fn refused_create(reply: &crate::HttpResponse) -> bool {
+    matches!(reply.status, 401 | 402 | 422 | 429)
+        && crate::reason::json(&reply.body).is_some_and(|body| crate::reason::text(&body, &["detail"]).is_some() && body.get("id").is_none())
+}
+/// `error` with Replicate's own reason, when the reply gives one. `about` is the request the
+/// reply answers.
+pub(super) fn explained(mut error: ProviderError, reply: &crate::HttpResponse, key: &Secret, about: About) -> ProviderError {
+    let mut why = String::new();
+    if matches!(reply.status, 400 | 401 | 402 | 403 | 413 | 422 | 429) {
+        let detail = crate::reason::json(&reply.body).and_then(|body| crate::reason::detail(&body)).unwrap_or_default();
+        why = crate::reason::said(&detail, |text| crate::reason::repeats(text, key.expose()));
+    }
+    error.message = match about.refused("Replicate", reply.status, &why) {
+        // An oversized reply is an error of its own.
+        Some(said) if !reply.is_success() => said,
+        _ => crate::reason::because(&error.message, &why),
+    };
+    error
+}
+/// A failed prediction's own `error`, safe to show.
+pub(super) fn failed(error: Option<&RawValue>, key: &Secret) -> ProviderError {
+    let error = error.and_then(|raw| serde_json::from_str::<String>(raw.get()).ok()).unwrap_or_default();
+    let why = crate::reason::said(&error, |text| crate::reason::repeats(text, key.expose()));
+    // Models with a safety checker report it as a failure in these words.
+    let (kind, what) = if error.to_ascii_lowercase().contains("nsfw") {
+        (ErrorKind::BlockedContent, "the model's safety checker withheld the result")
+    } else {
+        (ErrorKind::JobFailed, "Replicate couldn't make the result")
+    };
+    ProviderError::new(kind, format!("{}; check the inputs and settings before paying for another run", crate::reason::because(what, &why)))
+}
+/// A failed file fetch is always worth another try: the prediction is billed, and polling it again
+/// hands out its links afresh or says that its files were removed.
 pub(super) fn download_status(reply: &crate::HttpResponse, l: Limits, cap: usize) -> Result<(), ProviderError> {
     if reply.body.len() > cap {
         return Err(malformed("Replicate output download exceeds remaining capacity"));
     }
     status(reply, l).map_err(|mut error| {
-        if matches!(reply.status, 401 | 403) {
-            error.kind = ErrorKind::NotFound;
-        }
+        error.kind = ErrorKind::Server;
         error.message = match reply.status {
-            300..=399 => "Replicate output redirect refused",
-            401 | 403 => "Replicate output link is inaccessible or expired",
-            404 | 410 => "Replicate output file is unavailable or expired",
-            408 | 504 => "Replicate output download timed out; the accepted prediction may have been billed",
-            _ => "Replicate output download failed",
-        }
-        .into();
+            300..=399 => "Replicate redirected the output download; the prediction may have been billed".into(),
+            status @ (401 | 403 | 404 | 410) => format!("the Replicate output link didn't work (HTTP {status}); the prediction may have been billed"),
+            status => format!("the Replicate output download failed (HTTP {status}); the prediction may have been billed"),
+        };
         error
     })
 }
@@ -375,6 +404,12 @@ pub(super) fn parse(reply: &crate::HttpResponse, record: Record, l: Limits) -> R
         #[serde(borrow)]
         metrics: Option<&'a RawValue>,
     }
+    #[derive(Deserialize)]
+    struct Reason<'a> {
+        #[serde(borrow)]
+        error: Option<&'a RawValue>,
+    }
+    prediction.error = serde_json::from_str::<Reason<'_>>(text).ok().and_then(|reason| reason.error);
     prediction.metrics = serde_json::from_str::<Telemetry<'_>>(text).ok().and_then(|telemetry| telemetry.metrics);
     Ok(prediction)
 }

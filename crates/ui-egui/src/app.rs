@@ -1,4 +1,5 @@
 //! The shell owns view state; the engine owns all document data and mutations.
+use crate::stock::StockUi as _;
 use crate::{
     canvas::{self, CanvasView},
     card::{self, EditTarget, EditorState, Intent},
@@ -37,6 +38,8 @@ struct CachedSchema {
     enabled: Option<BTreeSet<String>>,
     roles: card::Roles,
     listed: BTreeMap<String, card::Listed>,
+    /// How a model with several modes runs with what is wired in.
+    mode: Option<card::generate::Mode>,
     catalog: Option<nodecraft_engine::generation_catalog::GenerationCatalogStamp>,
     descriptor_bytes: usize,
     borrowed_identity: Option<usize>,
@@ -206,9 +209,12 @@ fn cached_schema<'a>(cache: &'a mut SchemaCache, session: &Session, node: &nodec
         }
         Cow::Owned(descriptor) => (Arc::new(descriptor), None, bytes),
     };
+    let scene = session.document().canvases().values().find(|canvas| canvas.nodes().contains_key(&node.id));
+    let mode = scene.filter(|_| catalog.is_some()).and_then(|canvas| generate::mode_of(session, canvas, node));
     cache.insert(
         node.id,
         CachedSchema {
+            mode,
             descriptor,
             visible,
             enabled,
@@ -256,24 +262,23 @@ struct Wiring {
     moving: Option<EdgeId>,
 }
 
-/// A copied node's card rect, from its kind's resolved instance (it isn't on the canvas yet).
-fn payload_rect(session: &Session, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
+/// The rect of `node`'s card on `canvas`, from its kind's resolved instance: the card may not be there yet.
+fn payload_rect(session: &Session, canvas: CanvasId, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
     let admitted = admission::admit_uncached(session, node);
-    card::world_rect_with_roles(node, admitted.as_ref().map(|a| a.descriptor.as_ref()), admitted.as_ref().map(|a| &a.roles), t)
+    card::rect(node, &admission::basis(session.document().canvases().get(&canvas), None, node, admitted.as_ref()), t)
 }
-
-/// Screen points within which a click selects a noodle.
-const NOODLE_HIT: f32 = 6.0;
 
 /// How many floating areas quick-add will inspect for the pointer before refusing the key. The
 /// bound keeps the ownership scan O(areas); tests assert against this value so the cap and the
 /// fixture can't drift apart (#267).
 pub(crate) const MAX_QUICK_ADD_AREAS: usize = 256;
 
+/// The noodles between the cards in `painted`, and to and from the headers in `folded` which stand for the
+/// cards of collapsed fields.
 fn curves(
     canvas: &Canvas,
     painted: &BTreeMap<NodeId, Rect>,
-    kinds: &nodecraft_nodes::Registry,
+    folded: &BTreeMap<NodeId, Rect>,
     t: &Tokens,
     inputs: &input_ports::Cache,
 ) -> Vec<(EdgeId, [Pos2; 4], Modality)> {
@@ -283,11 +288,15 @@ fn curves(
         .filter_map(|edge| {
             let from = canvas.nodes().get(&edge.from.node)?;
             let to = canvas.nodes().get(&edge.to.node)?;
-            let port = from.outputs.iter().find(|p| p.name == edge.from.port)?;
-            let a = noodle::port_anchor(from, card_geometry(painted, kinds, from, t), Side::Output, &edge.from.port)?;
+            let place = |node: &Node, side, index, count| match folded.get(&node.id) {
+                Some(header) => fields::anchor(*header, side, index, count),
+                None => noodle::anchor(port_geometry(painted, node, t), side, index, count),
+            };
+            let (index, port) = from.outputs.iter().enumerate().find(|(_, port)| port.name == edge.from.port)?;
+            let a = place(from, Side::Output, index, from.outputs.len());
             let ports = inputs.get(to);
             let index = ports.iter().position(|port| port.name == edge.to.port)?;
-            let b = noodle::anchor(card_geometry(painted, kinds, to, t), Side::Input, index, ports.len());
+            let b = place(to, Side::Input, index, ports.len());
             Some((edge.id, noodle::bezier(a, b), port.port_type.modality))
         })
         .collect()
@@ -312,10 +321,12 @@ fn quick_add_key(spec: &str) -> Option<(egui::Modifiers, egui::Key)> {
     egui::Key::from_name(&single.to_ascii_uppercase().to_string()).map(|key| (modifiers, key))
 }
 
-/// Noodle endpoints use painted rectangles when available. The static fallback preserves
-/// crossing noodles and an active wiring source culled after pan/zoom; selection never uses it.
-fn card_geometry(painted: &BTreeMap<NodeId, Rect>, kinds: &nodecraft_nodes::Registry, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
-    painted.get(&node.id).copied().unwrap_or_else(|| card::world_rect(node, kinds.get(&node.kind).ok().map(|kind| kind.descriptor()), t))
+/// What the places of `node`'s ports are counted from. Of a card that isn't painted it is the title row alone:
+/// how tall the rest is moves no port, and working that out for every wire of a large canvas in every frame
+/// is dear. It keeps crossing noodles and an active wiring source that a pan or zoom took out of sight;
+/// selection never uses it.
+fn port_geometry(painted: &BTreeMap<NodeId, Rect>, node: &nodecraft_graph::Node, t: &theme::Tokens) -> Rect {
+    painted.get(&node.id).copied().unwrap_or_else(|| card::place(node.pos, Vec2::new(t.card_width, t.card_head_height), t))
 }
 
 /// Cards a dragged noodle can drop on, with their world rects: only cards drawn this frame. A
@@ -332,7 +343,7 @@ fn box_geometry(painted: &BTreeMap<NodeId, Rect>, session: &Session, cache: &mut
     if let Some(rect) = painted.get(&node.id) {
         return *rect;
     }
-    let largest = Rect::from_min_size(Pos2::new(node.pos.x, node.pos.y), card::broadphase_size(node, t));
+    let largest = card::place(node.pos, card::broadphase_size(node, t), t);
     if !largest.intersects(world) {
         return largest;
     }
@@ -340,9 +351,23 @@ fn box_geometry(painted: &BTreeMap<NodeId, Rect>, session: &Session, cache: &mut
 }
 pub(crate) mod admission;
 
+mod agent_chat;
 mod app_mode;
+mod appearance;
+mod arrivals;
+pub mod automation;
+#[cfg(not(target_arch = "wasm32"))]
+mod backup;
+mod batch_review;
 mod browser_providers;
 mod budget_caps;
+pub(crate) mod bypass;
+mod canvases;
+#[cfg(test)]
+mod card_controls1114_tests;
+mod card_menu;
+mod card_states;
+mod chosen;
 mod comfy_mapping;
 #[cfg(not(target_arch = "wasm32"))]
 mod comfy_nodes;
@@ -350,37 +375,78 @@ mod comfy_nodes;
 mod comfy_server;
 mod comments;
 mod copy_result;
+mod current;
 mod deck_editor;
 mod deck_presenter;
 mod deck_thumbnails;
+mod diagnostics;
 mod drop;
+mod editor_frame;
 mod element_library_view;
 mod elements;
+pub(crate) mod empty_canvas;
 mod export;
 mod fields;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_dialogs;
+mod first_start;
+mod floating_bounds;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_import;
+mod free_spot;
 mod generate;
+mod held_open;
 mod host;
 mod image_tools;
 mod input_ports;
+mod journal_upkeep;
+#[cfg(not(target_arch = "wasm32"))]
+mod keep_aside;
+#[cfg(not(target_arch = "wasm32"))]
+mod keep_copy;
+#[cfg(test)]
+mod key_account_tests;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod key_changes;
+mod key_endpoints;
+mod key_wiring;
+#[cfg(test)]
+mod key_wiring_tests;
 mod layer_editor;
 mod layer_fonts;
 mod layout;
+mod library_browsers;
+#[cfg(not(target_arch = "wasm32"))]
+mod library_import;
+mod library_saved;
 mod library_view;
 mod live;
 mod mask_badges;
 mod mask_editor;
+#[cfg(not(target_arch = "wasm32"))]
+mod media_convert;
+mod media_fixes;
 mod mentions;
+#[cfg(test)]
+mod menus959_tests;
 mod mesh_capture;
 mod mesh_saved;
 mod metrics;
 mod models;
 mod navigation;
+mod new_project;
+mod notice_actions;
+mod notices;
+mod price_cache;
+mod project_storage;
+mod provider_guide;
+mod publish_technique;
+mod recipe;
+mod versions;
+mod viewer;
+use notices::NoticeKind;
+pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
+mod card_toolbar;
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -388,6 +454,8 @@ mod ownership_panel;
 #[cfg(not(target_arch = "wasm32"))]
 mod paid_results;
 mod palette_navigation;
+#[cfg(test)]
+mod panel_check;
 #[cfg(not(target_arch = "wasm32"))]
 mod paste_image;
 mod paste_media;
@@ -398,16 +466,31 @@ mod plugin_cards;
 #[cfg(test)]
 mod ports638_tests;
 mod queue_panel;
+mod read_only;
+#[cfg(test)]
+mod read_only_tests;
 mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 mod recovery;
-mod result_save967;
+mod result_details;
+#[cfg(not(target_arch = "wasm32"))]
+mod reveal;
 mod reverse_wiring;
+#[cfg(not(target_arch = "wasm32"))]
+mod run_attention;
+mod run_pictures;
 mod runs;
 mod search;
+mod server_token;
+pub mod settings_panel;
 mod shader_editor;
 mod sharing;
 mod sheet_view;
+pub(crate) mod shell;
+mod shortcuts;
+#[cfg(test)]
+mod small_windows1115_tests;
+mod spending_view;
 mod split;
 mod stale;
 mod stale_badges;
@@ -419,22 +502,32 @@ mod tags;
 mod technique_menu;
 mod template_fetch;
 mod timeline_editor;
-mod topbar;
+mod timeline_output;
 #[cfg(test)]
 mod topbar_tests;
+mod ui_scale;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod updates;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_clipboard;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_files;
+#[cfg(test)]
+mod whole_canvas_tests;
 mod wire_body;
+mod wire_rules;
 #[cfg(test)]
 mod wiring951_tests;
+mod wiring_paint;
+pub(crate) use export::card_unavailable as folder_saving_unavailable;
+pub(crate) use export::{zip_button_label, zip_places};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web_files::pick_package;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod web_journal;
+/// Local dates for questions that compare two versions of the person's work.
+#[cfg(not(target_arch = "wasm32"))]
+mod when;
 
 pub struct NodeCraftApp {
     pub theme: ThemeKind,
@@ -460,6 +553,16 @@ pub struct NodeCraftApp {
     navigation_mailbox: Rc<RefCell<Option<serde_json::Value>>>,
     /// What `history.copy` last put on the clipboard, until the frame hands it to egui (#831).
     copied: Rc<RefCell<Option<nodecraft_engine::copy_cmds::Clip>>>,
+    /// The theme and motion, shared with the session's `view.theme.set` and `view.motion.set`.
+    look: appearance::Look,
+    /// The look the window last took over and saved.
+    look_applied: Option<(Theme, nodecraft_engine::settings::Motion)>,
+    /// The interface size (#1107), shared with the session's `view.ui_scale.*` commands.
+    ui_scale: ui_scale::UiScale,
+    /// The size last applied to the window; `None` until the first frame applies one.
+    ui_scale_applied: Option<nodecraft_engine::settings::InterfaceSize>,
+    /// The Settings panel, and the settings shared with the session's `settings.*` commands.
+    settings: settings_panel::SettingsPanel,
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<nodecraft_engine::settings::SettingsStore>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -472,10 +575,19 @@ pub struct NodeCraftApp {
     web_recovery: Option<web_journal::WebRecovery>,
     pub viewport: Rect,
     pub notice: Option<String>,
+    /// What the canvas shows for `notice` and the typed notices beside it (#1110); view state.
+    notices: notices::Notices,
+    /// The project last said to be read-only.
+    read_only: Option<read_only::Told>,
+    /// The *Include recipe* choice, its preview, and offers to rebuild dropped images.
+    recipes: recipe::Recipes,
     stale_snapshot: Option<stale::StaleSnapshot>,
     /// Which cards show a stale badge, as of a revision (#211).
     stale_badges: Option<stale_badges::StaleBadges>,
+    prices: price_cache::PriceCache,
     mask_badges: Option<mask_badges::MaskBadges>,
+    card_states: card_states::CardStates,
+    arrivals: arrivals::Arrivals,
     #[cfg(not(target_arch = "wasm32"))]
     drop_acquisition: drop::Acquisition,
     /// A folder being picked or read, to become a Folder card.
@@ -498,8 +610,15 @@ pub struct NodeCraftApp {
     /// World rectangles painted this frame: authoritative for selection, noodle anchors,
     /// port drop targets and scoped host geometry, independent of schema-cache eviction.
     painted: BTreeMap<NodeId, Rect>,
+    /// The selected cards that have come to the front since they were selected: it happens once, and
+    /// again when another card comes into view.
+    raised: BTreeSet<NodeId>,
     input_ports: input_ports::Cache,
     wiring: Option<Wiring>,
+    /// A connection started from the keyboard (#1109), separate from a pointer drag.
+    key_wiring: Option<key_wiring::KeyWiring>,
+    /// Port handles drawn this frame, and last frame's, which the keyboard reads first.
+    port_widgets: key_wiring::PortWidgets,
     /// The input order badge being dragged: its list input and edge.
     reordering: Option<(crate::order::Input, EdgeId)>,
     palette: Option<Palette>,
@@ -512,16 +631,24 @@ pub struct NodeCraftApp {
     /// Recovered work's kept journal, removed once that work is saved (#408).
     #[cfg(not(target_arch = "wasm32"))]
     recovered: Option<recovery::RecoveredWork>,
+    /// The startup keep-aside of an earlier session's journal, while it runs (#1053).
+    #[cfg(not(target_arch = "wasm32"))]
+    keep_aside: Option<Box<keep_aside::KeepAside>>,
     /// This session's recovery journal, beside which the open project file is recorded.
     #[cfg(not(target_arch = "wasm32"))]
     recovery_journal: Option<std::path::PathBuf>,
-    /// The project file last recorded there (`None` until the first record).
+    /// The window of every kept copy of unsaved work.
     #[cfg(not(target_arch = "wasm32"))]
-    recorded_location: Option<Option<std::path::PathBuf>>,
+    recovery_window: recovery::window::RecoveryWindow,
+    /// What was last recorded there about the open project file.
+    #[cfg(not(target_arch = "wasm32"))]
+    recorded_origin: recovery::origin::Recording,
+    #[cfg(not(target_arch = "wasm32"))]
     /// The window title last sent, so it is only sent when it changes.
     title: String,
     /// Image previews on cards (#386).
     previews: crate::preview::Previews,
+    run_pictures: run_pictures::RunPictures,
     /// Video posters and players on cards (#105).
     videos: crate::video::Videos,
     /// Waveforms and the one sound playing, on cards (#106).
@@ -547,28 +674,53 @@ pub struct NodeCraftApp {
     /// The split being picked: seen in this frame's open menu, shown on the card next frame.
     split_seen: Option<(NodeId, u32, u32)>,
     split_shown: Option<(NodeId, u32, u32)>,
+    /// The split a worker is cutting tiles for.
+    splitting: Option<split::Splitting>,
     /// The "Turn into" menu after a new noodle was dropped on empty canvas.
     turn_into: Option<TurnInto>,
-    topbar: topbar::Topbar,
+    shell: shell::Shell,
     model_choice: Option<models::ModelChoice>,
     /// The price confirmation a card's Generate opened (#83).
     run_confirm: Option<generate::RunConfirm>,
+    /// The run that waits until its provider is set up (#1261).
+    guide: provider_guide::Guide,
+    /// Whether a run may start without a question, and what did.
+    start_at_once: generate::StartAtOnce,
+    /// The model picker lists only models whose provider is set up, until this window closes.
+    ready_models_only: bool,
+    /// The card whose menu a button opened, and where.
+    menu_at: Option<card_toolbar::MenuAt>,
+    /// Where the toolbar over the selected card is, for what keeps clear of it.
+    toolbar: Option<Rect>,
     /// The node whose image the toolbar's Expand shows.
     viewer: Option<NodeId>,
+    viewing: viewer::Viewer,
+    /// The results ticked to go on with.
+    chosen: chosen::ChosenResults,
     /// The PDF reader, when open (#590).
     reader: Option<reader::Reader>,
     /// The mask editor (#102), while open.
     mask_editor: Option<mask_editor::MaskEditor>,
     layer_editor: Option<layer_editor::LayerEditor>,
     shader_editor: Option<shader_editor::ShaderEditor>,
+    /// Shaders edited but not applied, while their editor is closed.
+    shader_drafts: shader_editor::ShaderDrafts,
+    /// The palette or the shortcuts list, when a command asked for it this frame.
+    asked_views: nodecraft_engine::shell_view_cmds::Opened,
+    shortcuts_open: bool,
     presenter: Option<deck_presenter::Presenter>,
     deck_editor: Option<deck_editor::DeckEditor>,
     deck_thumbnails: deck_thumbnails::Cache,
     timeline_editor: Option<timeline_editor::TimelineEditor>,
     /// App mode's form (#95), while it is open.
     app_mode: Option<app_mode::AppMode>,
+    on_form: app_mode::OnForm,
     /// A result's save dialog (#557), while open.
     exports: export::Exports,
+    #[cfg(not(target_arch = "wasm32"))]
+    keep_copy: keep_copy::KeepCopy,
+    #[cfg(not(target_arch = "wasm32"))]
+    backups: backup::Backups,
     /// Includes the closing pass, so release/shortcut events cannot leak to canvas owners.
     model_frame_owned: bool,
     /// egui drops focus on a bare Escape before the frame runs, so remember last frame's.
@@ -579,6 +731,8 @@ pub struct NodeCraftApp {
     /// The cards prompts can `@mention`, and blocked mentions (#505).
     mention_cache: mentions::Cache,
     marquee_geometry: admission::GeometryCache,
+    /// The two-finger scroll or wheel gesture in progress, and who it belongs to (#413).
+    scroll_gesture: crate::scroll_chain::Gesture,
     cache_clock: u64,
     next_gesture: u64,
     centred: bool,
@@ -591,8 +745,24 @@ pub struct NodeCraftApp {
     /// The plugin packages panel (#172).
     pub plugin_panel: crate::plugins::PluginsPanel,
     pub key_accounts: nodecraft_engine::settings::KeySettings,
+    /// First-run guidance on an empty canvas and beside a lone Text card (#1119): on in the
+    /// desktop and browser apps, off in headless sessions.
+    pub guidance: bool,
+    /// What is typed on an empty canvas, and the files being chosen for it (#1231).
+    first_start: first_start::FirstStart,
     /// The Budgets panel, and the caps runs are checked against (from settings, #201).
     pub budgets: crate::budgets::BudgetsPanel,
+    spending: spending_view::Spending,
+    project_storage: project_storage::ProjectStoragePanel,
+    versions: versions::VersionsPanel,
+    details: result_details::ResultDetails,
+    upkeep: journal_upkeep::Upkeep,
+    /// Settings › Automation: the desktop app's built-in MCP server, once it hands one over (#116).
+    pub automation: automation::AutomationPanel,
+    diagnostics: diagnostics::DiagnosticsPanel,
+    /// The log this process writes (rec-6), once the host handed it over.
+    #[cfg(not(target_arch = "wasm32"))]
+    log: Option<nodecraft_engine::diagnostics::Diagnostics>,
     budget_caps: nodecraft_engine::settings::BudgetSettings,
     browser_providers: Option<browser_providers::BrowserProviders>,
     /// Answers from the keychain thread (the app's `keys.store` service).
@@ -603,6 +773,9 @@ pub struct NodeCraftApp {
     key_changes: Option<Arc<key_changes::KeyChanges>>,
     /// The runs `run.start` hands over, and the providers they use (#409).
     runs: Option<runs::Runs>,
+    /// Asking for the person while the window isn't in front (#1233).
+    #[cfg(not(target_arch = "wasm32"))]
+    attention: run_attention::RunAttention,
     /// Fetches the option lists `options.refresh` asks for (#529).
     option_fetch: Option<option_fetch::OptionFetcher>,
     template_fetch: Option<template_fetch::TemplateFetcher>,
@@ -611,6 +784,13 @@ pub struct NodeCraftApp {
     comfy_nodes: Option<comfy_nodes::ComfyNodesFetcher>,
     /// View-only draft of an existing workflow card's field selection (#947).
     comfy_mapping: Option<comfy_mapping::Editor>,
+    publishing: Option<publish_technique::Publishing>,
+    /// What was being filled in for canvases that are gone now.
+    publishing_aside: Vec<publish_technique::Publishing>,
+    /// A project whose opening was held back by what is typed here.
+    held_open: Option<held_open::HeldOpen>,
+    /// The tool panel this frame's Escape closes, taken before the canvas reads keys (#1116).
+    tool_escape: Option<ToolEscape>,
     /// The ComfyUI server's address and its check (#9).
     #[cfg(not(target_arch = "wasm32"))]
     comfy_server: comfy_server::ComfyServerPanel,
@@ -624,15 +804,26 @@ pub struct NodeCraftApp {
     plugins: Option<(Arc<nodecraft_engine::plugin_cmds::PluginWorker>, Option<u64>)>,
     /// The queue panel is open (#82).
     queue_open: bool,
+    /// The batch items review, when open (#92).
+    batch_review: Option<batch_review::BatchReview>,
     /// The quarantined-charge review, when open (#362).
     #[cfg(not(target_arch = "wasm32"))]
     ownership: Option<ownership_panel::OwnershipReview>,
-    /// The sheets panel and the open sheet's table (#163).
+    /// The Canvases panel (#1226) and the open sheet's table (#163).
     sheet: sheet_view::SheetView,
     /// The Techniques panel (#96).
     library: library_view::LibraryView,
     element_library: element_library_view::ElementLibraryView,
 }
+/// The time now, for [`nodecraft_engine::settings::KeySettings::note_changed`].
+fn now_ms() -> u64 {
+    // The browser has no clock here, and no second window that shares its settings.
+    #[cfg(target_arch = "wasm32")]
+    return 0;
+    #[cfg(not(target_arch = "wasm32"))]
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+}
+
 impl NodeCraftApp {
     /// Cancel one owner at a time: noodle, input order, marquee, then selection.
     fn cancel_canvas_gesture(&mut self) {
@@ -663,13 +854,26 @@ impl NodeCraftApp {
         let mut app = Self::headless()?;
         #[cfg(target_arch = "wasm32")]
         let (mut app, accounts) = Self::browser()?;
+        // Before the first frame: in the browser egui has no fonts of its own to lay out text with.
+        crate::fonts::install(ctx);
         app.apply_settings(ctx, &NodeCraftSettings::default());
+        // The browser keeps the look and the interface size for this origin (#1107).
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (theme, motion) = Self::browser_look();
+            app.apply_look(theme, motion);
+        }
+        #[cfg(target_arch = "wasm32")]
+        app.apply_interface_size(Self::browser_interface_size());
+        #[cfg(target_arch = "wasm32")]
+        app.apply_browser_settings();
         // No settings file remembers the accounts in the browser: list the ones with a stored key.
         #[cfg(target_arch = "wasm32")]
         for account in &accounts {
-            app.key_accounts.remember(account);
+            let _ = app.key_accounts.remember(account);
         }
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        app.guidance = true;
         Ok(app)
     }
     /// The app with settings from `store`, which it saves while running and flushes on exit.
@@ -703,7 +907,7 @@ impl NodeCraftApp {
         // Keychain calls run on their own thread, so an unlock prompt never freezes the window.
         // If the thread can't start, the app runs without the keychain (the panel says so).
         // `keys.test` sends its check on the runs' runtime and HTTP client (#237).
-        let key_tests = runs.as_ref().and_then(runs::Runs::key_test_host);
+        let key_tests = runs.as_ref().and_then(|runs| runs.key_test_host(settings.providers.clone(), store.dir().map(std::path::Path::to_path_buf)));
         let results = match nodecraft_engine::secrets::KeyWorker::spawn_with_tests(std::sync::Arc::new(nodecraft_engine::secrets::KeyringStore), key_tests) {
             Ok((worker, results)) => {
                 nodecraft_engine::secrets::register_key_worker(&mut services, worker)?;
@@ -736,14 +940,22 @@ impl NodeCraftApp {
                 None
             }
         };
-        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window));
+        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window), std::sync::Arc::new(nodecraft_engine::secrets::KeyringStore));
         // Preserve the existing plugin/trust location. All package I/O, including opening
         // its index, runs on the worker; requests expose retained results through commands.
         let mut plugin_problem = None;
         let mut plugins = None;
         if let Some(dir) = store.dir().map(|d| d.join("plugins")) {
+            let store_dir = dir.join("store");
             match Self::register_plugins(&mut services, dir) {
-                Ok(worker) => plugins = Some((worker, None)),
+                Ok(worker) => {
+                    plugins = Some((worker, None));
+                    // Brokers read the store's grants before each request, so a revoke in another
+                    // window sharing it stops them at once (#174).
+                    if let Some(runs) = &mut runs {
+                        runs.set_plugin_grants(nodecraft_engine::plugin_providers::GrantCheck::folder(store_dir));
+                    }
+                }
                 Err(error) => {
                     log::warn!("plugin packages unavailable: {}", error.message);
                     plugin_problem = Some(format!("Plugin packages are unavailable: {}", error.message));
@@ -759,8 +971,19 @@ impl NodeCraftApp {
             "Project files are unavailable: this window was opened without local project storage. Use the original NodeCraft window's File menu to open or save a project."
         };
         let (mut app, kept, owns_storage) = Self::from_storage_setup(services, storage, missing_reason)?;
-        app.notice = app.notice.or(plugin_problem);
+        // While an earlier session's journal is kept aside, runs wait for its storage (#1053):
+        // only a window that owns it keeps runs, and none may start unjournalled meanwhile.
+        if let Some(job) = &mut app.keep_aside {
+            job.after.runs = runs.take();
+            job.after.runs_journal = runs_journal.clone();
+        }
+        if app.notice.is_none()
+            && let Some(problem) = plugin_problem
+        {
+            app.notice = app.notices.error(problem);
+        }
         app.plugins = plugins;
+        app.guidance = true;
         // Unsaved work from a session that didn't close cleanly: ask before anything else (#408).
         if let Some(journal) = journal {
             app.attach_recovery(journal, kept);
@@ -768,20 +991,41 @@ impl NodeCraftApp {
         app.key_results = results;
         if let Some(runs) = &mut runs {
             // Only a window that owns project storage (and so its folder's lock) keeps runs.
-            if owns_storage && let Some(path) = runs_journal {
-                runs.open_journal(path);
+            let journal = runs_journal.filter(|_| owns_storage);
+            if let Some(path) = &journal {
+                runs.open_journal(path.clone());
+            }
+            if let Some(settings) = store.dir() {
+                runs.share_spending(settings, journal.as_deref());
             }
             runs.install(&mut app.session);
         }
         app.runs = runs;
         app.option_fetch = option_fetch;
-        app.template_fetch = template_fetch::TemplateFetcher::new()
+        // Verified templates kept from earlier updates (#954): the template worker reads and
+        // checks them off the UI thread and writes new ones; never the network. The bundled set
+        // stays the floor whatever the cache holds.
+        let template_disk = store.dir().map(nodecraft_engine::templates::disk::FileCache::new);
+        app.template_fetch = template_fetch::TemplateFetcher::new(template_fetch::TemplateFetcher::configured_source(), template_disk.clone())
             .and_then(|mut fetcher| {
                 fetcher.bind(&mut app.session)?;
                 Ok(fetcher)
             })
             .inspect_err(|error| log::warn!("templates unavailable: {}", error.message))
             .ok();
+        if app.template_fetch.is_none() || template_disk.is_none() {
+            // No worker (or no settings folder): read the cache inline, or keep one in memory.
+            let cache: Box<dyn nodecraft_engine::templates::disk::TemplateCacheStore> = match template_disk {
+                Some(disk) if app.template_fetch.is_none() => Box::new(disk),
+                _ => Box::new(nodecraft_engine::templates::disk::MemoryCache::default()),
+            };
+            let problems = nodecraft_engine::templates::disk::install(&mut app.session, cache);
+            if let Some(first) = problems.first() {
+                log::warn!("template cache: {}", problems.join("; "));
+                let told = format!("Some downloaded templates were skipped: {first}. Clear them from Techniques → Starter templates.");
+                app.notice = app.notices.add(notices::NoticeKind::Warning, app.notice.take(), told, false);
+            }
+        }
         app.comfy_nodes = comfy_nodes;
         // The technique library every project shares (#96), beside the plugins; in memory when
         // settings aren't kept on disk.
@@ -798,6 +1042,12 @@ impl NodeCraftApp {
             None => std::rc::Rc::new(nodecraft_engine::element_library::MemoryElements::default()),
         };
         nodecraft_engine::element_library::install(&mut app.session, elements);
+        // My library (#96): files saved to use in any project, beside it.
+        let saved: std::rc::Rc<dyn nodecraft_engine::asset_library::AssetLibraryStore> = match store.dir() {
+            Some(dir) => std::rc::Rc::new(nodecraft_engine::asset_library::FileAssetLibrary::new(dir.join("assets"))),
+            None => std::rc::Rc::new(nodecraft_engine::asset_library::MemoryAssetLibrary::default()),
+        };
+        nodecraft_engine::asset_library::install(&mut app.session, saved);
         // The shader library (#90), beside it.
         let shaders: Box<dyn nodecraft_engine::library::LibraryStore> = match store.dir() {
             Some(dir) => Box::new(nodecraft_engine::shader_library::file_store(dir.join("shaders"))),
@@ -814,39 +1064,54 @@ impl NodeCraftApp {
         if let Err(error) = nodecraft_engine::skills::install(&mut app.session, skills) {
             log::warn!("your skills are unavailable: {}", error.message);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        app.set_libraries_folder(store.dir().map(std::path::Path::to_owned));
         if let Some(updates) = &mut updates
-            && let Some(told) = updates.after_update.take()
+            && let Some((kind, told)) = updates.take_after_update()
         {
-            app.notice = Some(app.notice.map_or(told.clone(), |notice| format!("{told} {notice}")));
+            app.notice = app.notices.add(kind, app.notice.take(), told, true);
         }
         app.updates = updates;
         app.sharing = sharing;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Some(sharing), Some(dir)) = (app.sharing.as_mut(), store.dir()) {
+            sharing.keep_rooms_in(dir.join("shared-rooms"));
+        }
         app.check_updates_at_startup(&settings.updates);
         app.apply_settings(ctx, &NodeCraftSettings::default());
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         app.apply_settings(ctx, &settings);
         app.store = Some(store);
+        app.settle_desk();
         Ok(app)
     }
 
     /// Takes the values the shell uses from `settings` and restyles `ctx` for the theme.
     pub fn apply_settings(&mut self, ctx: &egui::Context, settings: &NodeCraftSettings) {
-        self.theme = match settings.appearance.theme {
-            Theme::Dark => ThemeKind::Dark,
-            Theme::Light => ThemeKind::Light,
-        };
+        self.apply_look(settings.appearance.theme, settings.appearance.motion);
         self.canvas_prefs = settings.canvas.clone();
+        self.navigation.visible = self.map_was_open();
+        self.recipes.include = settings.export.include_recipe;
+        self.start_at_once.settings = settings.runs.clone();
+        self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
         self.set_budget_caps(settings.budgets.clone());
         self.set_media_tools(settings.media.tools());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.settings.media = settings.media.clone();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.files.projects = nodecraft_engine::settings::ProjectSettings { recent: settings.projects.recent() };
         }
         if let Some(sharing) = self.sharing.as_mut() {
             sharing.set_relay(settings.share.relay.clone());
+            sharing.set_called(settings.share.name.clone());
         }
+        theme::set_reduced_motion(ctx, self.reduced_motion());
         theme::apply(ctx, self.theme);
+        self.settle_desk();
     }
 
     /// Configure playback and rendering together from trusted host settings or startup discovery.
@@ -854,6 +1119,10 @@ impl NodeCraftApp {
     pub fn set_media_tools(&mut self, tools: Option<(&std::path::Path, &std::path::Path)>) {
         self.videos.configure(tools);
         self.audios.configure(tools);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(log) = &self.log {
+            log.set_ffmpeg(tools.map(|(ffmpeg, _)| ffmpeg));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(runs) = self.runs.as_mut() {
             runs.set_video_tools(tools);
@@ -876,6 +1145,7 @@ impl NodeCraftApp {
         let mut app = Self::with_services(services)?;
         nodecraft_engine::library::install(&mut app.session, store)?;
         nodecraft_engine::element_library::install(&mut app.session, std::rc::Rc::new(nodecraft_engine::element_library::MemoryElements::default()));
+        nodecraft_engine::asset_library::install(&mut app.session, std::rc::Rc::new(nodecraft_engine::asset_library::MemoryAssetLibrary::default()));
         nodecraft_engine::shader_library::install(&mut app.session, Box::new(nodecraft_engine::library::MemoryLibrary::default()))?;
         nodecraft_engine::skills::install(&mut app.session, std::rc::Rc::new(nodecraft_engine::skills::MemorySkills::default()))?;
         Ok(app)
@@ -908,7 +1178,7 @@ impl NodeCraftApp {
             .ok();
         let recovery = web_journal::WebRecovery::new(Box::<web_journal::IndexedDb>::default(), web_journal::fresh_slot());
         // Live sharing through a relay over the page's WebSocket (#699).
-        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window));
+        let sharing = Self::register_sharing(&mut services, Box::new(sharing::open_window), std::sync::Arc::clone(&store) as std::sync::Arc<dyn SecretStore>);
         let mut app = Self::with_web_files(services, web_files::WebFiles::browser(), Some(recovery))?;
         app.sharing = sharing;
         app.plugin_panel.picked_files = picked;
@@ -918,6 +1188,8 @@ impl NodeCraftApp {
         app.runs = runs;
         app.key_changes = Some(changed);
         app.option_fetch = option_fetch;
+        // The browser keeps downloaded templates for this page's session only.
+        nodecraft_engine::templates::disk::install(&mut app.session, Box::new(nodecraft_engine::templates::disk::MemoryCache::default()));
         app.template_fetch = template_fetch::TemplateFetcher::browser()
             .and_then(|mut fetcher| {
                 fetcher.bind(&mut app.session)?;
@@ -925,7 +1197,7 @@ impl NodeCraftApp {
             })
             .inspect_err(|error| log::warn!("templates unavailable: {}", error.message))
             .ok();
-        app.notice = provider_notice.clone();
+        app.notice = provider_notice.clone().and_then(|notice| app.notices.error(notice));
         app.browser_providers = Some(browser_providers::BrowserProviders::new(providers, provider_notice));
         // Recovery is a safety net, not a save: leaving with unsaved work still asks first.
         web_files::guard_unload(Rc::clone(&app.web_files.unsaved));
@@ -933,6 +1205,12 @@ impl NodeCraftApp {
     }
 
     /// The in-canvas agent's settings (#114), or the defaults without a settings file.
+    /// The provider settings the app runs with: the store's on the desktop (loaded at startup),
+    /// the site's in the browser.
+    pub fn loaded_provider_settings(&self) -> nodecraft_engine::settings::ProviderSettings {
+        self.provider_settings()
+    }
+
     pub fn agent_settings(&self) -> nodecraft_engine::settings::AgentSettings {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &self.store {
@@ -950,6 +1228,24 @@ impl NodeCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = change;
+    }
+
+    /// Replaces the agent's settings and writes the settings file now (#1063): the agent's settings
+    /// screen saves with one confirmed write. Why it couldn't be written, if it couldn't: the
+    /// change still holds for this session.
+    pub fn save_agent_settings(&mut self, agent: nodecraft_engine::settings::AgentSettings) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(store) = &mut self.store {
+            store.update(|settings| settings.agent = agent);
+            if store.is_read_only() {
+                return Err("the settings file can't be written, so this holds until NodeCraft closes".into());
+            }
+            let saved = store.flush();
+            self.use_merged();
+            return saved.map_err(|_| "the settings file couldn't be saved; this holds until NodeCraft closes".to_owned());
+        }
+        let _ = agent;
+        Err("there is no settings file here, so this holds until NodeCraft closes".into())
     }
 
     /// The `plugins` service over the package store in `dir` (`store/`, `trust.json`). No
@@ -987,6 +1283,9 @@ impl NodeCraftApp {
         }
         let changes = worker.changes();
         if *seen == Some(changes) {
+            // The worker reads the store again for changes another window made (#174); look
+            // again after its next read even while nothing else repaints.
+            ctx.request_repaint_after(nodecraft_engine::plugin_cmds::worker::REREAD);
             return;
         }
         let (changes, loaded, plugins) = worker.published();
@@ -1007,60 +1306,112 @@ impl NodeCraftApp {
         ctx.request_repaint();
     }
 
-    /// The headless app with these host services on its session (the keychain, for one).
+    /// The headless app with these host services on its session (the keychain, for one), and a sample
+    /// Text card on its canvas.
     pub fn with_services(services: nodecraft_engine::commands::Services) -> Result<Self, Error> {
         let kinds = nodecraft_engine::generation_catalog::default_registry()?.0;
-        let (document, canvas) = Self::starter_document(&kinds)?;
+        let (mut document, canvas) = Self::starter_document()?;
+        let mut values = BTreeMap::new();
+        values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
+        let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
+        node.pos = nodecraft_graph::Position { x: -160.0, y: -110.0 };
+        Change::AddNode { canvas, node }.apply(&mut document)?;
         let session = Session::new(document)?.with_services(services);
         Self::from_session(session, canvas)
     }
 
-    /// ⌘S, ⇧⌘S and ⌘O in the browser (#118).
-    #[cfg(target_arch = "wasm32")]
-    fn file_shortcut(&mut self, ctx: &egui::Context, save: bool, save_as: bool) -> Option<String> {
-        let id = if save_as {
-            "file.save_as"
-        } else if save {
-            "file.save"
-        } else {
-            "file.open"
-        };
-        self.notice = None;
-        self.web_file(id, ctx);
+    /// The file command whose key was pressed: ⌘S, ⇧⌘S, ⌘O, and ⌘N outside the browser, which opens
+    /// a window with it before the page hears of it.
+    fn take_file_key(ui: &mut egui::Ui) -> Option<&'static str> {
+        const KEYS: [(&str, &str); 4] =
+            [("Command+Shift+S", "file.save_as"), ("Command+S", "file.save"), ("Command+O", "file.open"), ("Command+N", "file.new")];
+        ui.input_mut(|input| {
+            let mut pressed = None;
+            for (key, id) in KEYS {
+                if (id != "file.new" || cfg!(not(target_arch = "wasm32"))) && consume_shortcut(input, key) {
+                    pressed = pressed.or(Some(id));
+                }
+            }
+            pressed
+        })
+    }
+
+    /// Runs the file command `id` from its key; what to say about it.
+    fn file_shortcut(&mut self, ctx: &egui::Context, id: &'static str) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.begin_file(id, ctx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.notice = None;
+            self.web_file(id, ctx);
+        }
         self.notice.take()
     }
 
     /// After a project replaced the document: its first canvas, nothing selected or edited.
     fn after_file_open(&mut self) {
+        // It is the person's own, whatever a link let them do with the shared project before it.
+        // While that is still shared, the sharing says what may be done until it has ended.
+        if self.shared_from_here().is_none() {
+            self.session.set_access(nodecraft_engine::access::Access::owner());
+        }
         if let Some(canvas) = sheet_view::home_canvas(self.session.document()) {
             self.canvas = canvas;
         }
         self.selection.clear();
         self.editors.clear();
         self.mesh_views.clear();
+        self.details.replaced();
         self.centred = false;
+        self.sheet.project_replaced();
+        self.close_editors();
         if let Some(runs) = &self.runs {
             runs.project_opened(&mut self.session);
         }
     }
 
-    /// The project a new window starts with: one canvas holding a sample Text node.
-    fn starter_document(kinds: &nodecraft_nodes::Registry) -> Result<(Project, CanvasId), Error> {
-        let canvas = CanvasId::from_bytes([1; 16]);
-        let mut document = Project::new(ProjectId::from_bytes(starter_id()), "Untitled")?;
-        Change::AddCanvas { canvas: Canvas::new(canvas, "Canvas") }.apply(&mut document)?;
-        let mut values = BTreeMap::new();
-        values.insert("text".into(), Value::Text("A quiet forest at dawn, soft light through the trees.".into()));
-        let mut node = kinds.get("source.text")?.descriptor().instantiate(NodeId::from_bytes([3; 16]), &values)?;
-        node.pos = nodecraft_graph::Position { x: -160.0, y: -110.0 };
-        Change::AddNode { canvas, node }.apply(&mut document)?;
-        Ok((document, canvas))
+    /// Lets go of what was open on a card or about to be done to one, when its project is gone. A
+    /// shader's unapplied changes stay with that project ([`Self::shaders_applied`]).
+    fn close_editors(&mut self) {
+        self.palette = None;
+        self.turn_into = None;
+        self.menu_at = None;
+        self.model_choice = None;
+        self.run_confirm = None;
+        self.viewer = None;
+        self.reader = None;
+        self.mask_editor = None;
+        self.layer_editor = None;
+        self.presenter = None;
+        self.deck_editor = None;
+        self.timeline_editor = None;
+        self.app_mode = None;
+        self.comfy_mapping = None;
+        self.batch_review = None;
+    }
+
+    /// A kept state took the project's place, as a copy no file holds.
+    fn kept_opened(&mut self) {
+        self.versions.replaced();
+        self.after_file_open();
+    }
+
+    /// The project a new window starts with: one empty canvas, which asks what to make.
+    fn starter_document() -> Result<(Project, CanvasId), Error> {
+        nodecraft_engine::starter::project(ProjectId::from_bytes(starter_id()))
     }
     pub fn from_session(mut session: Session, canvas: CanvasId) -> Result<Self, Error> {
         if !session.document().canvases().contains_key(&canvas) {
             return Err(Error::new(ErrorKind::NotFound, "canvas does not exist"));
         }
         metrics::install_clock(&mut session);
+        session.swap_resource(Some(layout::template_card_sizes()));
+        let ui_scale = ui_scale::UiScale::default();
+        nodecraft_engine::ui_scale_cmds::install(&mut session, ui_scale.clone())?;
+        let look = appearance::Look::default();
+        nodecraft_engine::appearance_cmds::install(&mut session, look.clone())?;
+        let desk = nodecraft_engine::settings_cmds::Desk::new(look.clone(), ui_scale.clone());
+        nodecraft_engine::settings_cmds::install(&mut session, desk.clone())?;
         let navigation_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&navigation_mailbox);
         session.register_host_service(nodecraft_engine::navigation_cmds::SERVICE, move |request| {
@@ -1071,6 +1422,7 @@ impl NodeCraftApp {
             *slot = Some(request.clone());
             Ok(json!({"accepted":true}))
         })?;
+        let asked_views = nodecraft_engine::shell_view_cmds::Opened::default();
         let search_mailbox = Rc::new(RefCell::new(None));
         let mailbox = Rc::clone(&search_mailbox);
         session.register_host_service(nodecraft_engine::search_cmds::SERVICE, move |request| {
@@ -1102,7 +1454,7 @@ impl NodeCraftApp {
             Ok(serde_json::json!({"accepted":true}))
         })?;
         let copied = copy_result::register(&mut session)?;
-        Ok(Self {
+        let mut app = Self {
             theme: ThemeKind::default(),
             view: CanvasView::default(),
             session,
@@ -1125,6 +1477,11 @@ impl NodeCraftApp {
             comments_mailbox,
             navigation_mailbox,
             copied,
+            look,
+            look_applied: Some(Default::default()),
+            ui_scale,
+            ui_scale_applied: None,
+            settings: settings_panel::SettingsPanel::new(desk),
             #[cfg(not(target_arch = "wasm32"))]
             store: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1135,9 +1492,15 @@ impl NodeCraftApp {
             web_recovery: None,
             viewport: Rect::NOTHING,
             notice: None,
+            notices: notices::Notices::default(),
+            read_only: None,
+            recipes: Default::default(),
             stale_snapshot: None,
             stale_badges: None,
+            prices: Default::default(),
             mask_badges: None,
+            card_states: Default::default(),
+            arrivals: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drop_acquisition: drop::Acquisition::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1154,8 +1517,11 @@ impl NodeCraftApp {
             marquee: None,
             fields: fields::Fields::default(),
             painted: BTreeMap::new(),
+            raised: BTreeSet::new(),
             input_ports: input_ports::Cache::default(),
             wiring: None,
+            key_wiring: None,
+            port_widgets: Default::default(),
             reordering: None,
             palette: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1165,11 +1531,17 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             recovered: None,
             #[cfg(not(target_arch = "wasm32"))]
+            keep_aside: None,
+            #[cfg(not(target_arch = "wasm32"))]
             recovery_journal: None,
             #[cfg(not(target_arch = "wasm32"))]
-            recorded_location: None,
+            recovery_window: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            recorded_origin: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             title: String::new(),
             previews: crate::preview::Previews::default(),
+            run_pictures: Default::default(),
             videos: crate::video::Videos::default(),
             audios: crate::audio::Audios::default(),
             meshes: crate::mesh_view::Meshes::default(),
@@ -1184,27 +1556,44 @@ impl NodeCraftApp {
             split_size: (2, 2),
             split_seen: None,
             split_shown: None,
+            splitting: None,
             turn_into: None,
-            topbar: Default::default(),
+            shell: Default::default(),
             model_choice: None,
             run_confirm: None,
+            guide: Default::default(),
+            start_at_once: Default::default(),
+            ready_models_only: false,
+            menu_at: None,
+            toolbar: None,
             viewer: None,
+            viewing: Default::default(),
+            chosen: Default::default(),
             reader: None,
             mask_editor: None,
             layer_editor: None,
             shader_editor: None,
+            shader_drafts: Default::default(),
+            asked_views,
+            shortcuts_open: false,
             presenter: None,
             deck_editor: None,
             deck_thumbnails: Default::default(),
             timeline_editor: None,
             app_mode: None,
+            on_form: Default::default(),
             exports: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            keep_copy: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            backups: Default::default(),
             model_frame_owned: false,
             text_focused: false,
             last_text_focus: None,
             schemas: SchemaCache::default(),
             mention_cache: mentions::Cache::default(),
             marquee_geometry: admission::GeometryCache::default(),
+            scroll_gesture: crate::scroll_chain::Gesture::default(),
             cache_clock: 0,
             next_gesture: 0,
             centred: false,
@@ -1212,7 +1601,18 @@ impl NodeCraftApp {
             keys: crate::keys::KeysPanel::default(),
             plugin_panel: crate::plugins::PluginsPanel::default(),
             key_accounts: nodecraft_engine::settings::KeySettings::default(),
+            guidance: false,
+            first_start: Default::default(),
             budgets: crate::budgets::BudgetsPanel::default(),
+            spending: Default::default(),
+            project_storage: Default::default(),
+            versions: Default::default(),
+            details: Default::default(),
+            upkeep: Default::default(),
+            automation: automation::AutomationPanel::default(),
+            diagnostics: diagnostics::DiagnosticsPanel::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            log: None,
             budget_caps: nodecraft_engine::settings::BudgetSettings::default(),
             browser_providers: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1220,11 +1620,17 @@ impl NodeCraftApp {
             #[cfg(any(test, target_arch = "wasm32"))]
             key_changes: None,
             runs: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            attention: Default::default(),
             option_fetch: None,
             template_fetch: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_nodes: None,
             comfy_mapping: None,
+            publishing: None,
+            publishing_aside: Vec::new(),
+            held_open: None,
+            tool_escape: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_server: comfy_server::ComfyServerPanel::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1233,19 +1639,33 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             plugins: None,
             queue_open: false,
+            batch_review: None,
             #[cfg(not(target_arch = "wasm32"))]
             ownership: None,
             sheet: sheet_view::SheetView::default(),
             library: library_view::LibraryView::default(),
             element_library: element_library_view::ElementLibraryView::default(),
-        })
+        };
+        app.offer_views();
+        Ok(app)
     }
     /// Replace a document session together with scoped view services and all view caches.
     /// Assigning the public session field directly is not a supported live-host replacement path.
     pub fn replace_session(&mut self, session: Session, canvas: CanvasId) -> Result<(), Error> {
+        self.use_desk();
         let mut next = Self::from_session(session, canvas)?;
+        next.apply_look(self.look.theme(), self.look.motion());
         next.theme = self.theme;
+        next.look_applied = self.look_applied;
         next.canvas_prefs = self.canvas_prefs.clone();
+        next.navigation.visible = self.navigation.visible;
+        next.recipes.include = self.recipes.include;
+        next.start_at_once.carry(&mut self.start_at_once);
+        next.ready_models_only = self.ready_models_only;
+        next.settings.carry(&mut self.settings);
+        #[cfg(not(target_arch = "wasm32"))]
+        next.attention.carry(&self.attention);
+        next.shell.keep_host(&self.shell);
         // Retain bounded dirty/orphan discussion drafts with their original Session token.
         // New host services and view caches belong to the replacement Session.
         let mut discussions = std::mem::take(&mut self.comments);
@@ -1258,12 +1678,13 @@ impl NodeCraftApp {
             // slot and original Session stamp until completion, plus bounded recents.
             next.files = std::mem::take(&mut self.files);
         }
+        next.settle_desk();
         *self = next;
         Ok(())
     }
     pub fn home(&mut self) -> Pos2 {
         self.navigation.geometry.refresh(&mut self.session, self.canvas, self.theme);
-        self.navigation.geometry.rects.values().copied().reduce(|a, b| a.union(b)).map_or(Pos2::ZERO, |r| r.center())
+        self.navigation.geometry.rects.values().copied().reduce(|a, b| a.union(b)).map_or(Pos2::ZERO, |cards| self.home_clear_of_row(cards))
     }
     /// One frame of the canvas, timed for performance capture when it's running (#151).
     pub fn show(&mut self, ui: &mut egui::Ui) {
@@ -1281,7 +1702,16 @@ impl NodeCraftApp {
     }
 
     fn show_frame(&mut self, ui: &mut egui::Ui) {
+        self.settings_frame(ui.ctx());
+        self.look_frame(ui);
         self.keep_canvas();
+        self.keep_publishing();
+        self.offer_held_open();
+        self.keep_chosen();
+        // Before anything reads the keyboard: Ctrl+Alt+= must not also zoom the canvas.
+        self.ui_scale_frame(ui.ctx());
+        // Escape on a focused notice is the notice's alone (#1110).
+        self.notices.take_escape(ui.ctx(), &mut self.notice);
         #[cfg(any(test, target_arch = "wasm32"))]
         self.browser_paste_frame(ui.ctx());
         // Dismissing or choosing from a palette must not replay another key from the same
@@ -1295,17 +1725,24 @@ impl NodeCraftApp {
         // frozen even after the menu closes, so one keypress creates one node (#267).
         let turn_into_owned_input = self.turn_into.is_some();
         #[cfg(not(target_arch = "wasm32"))]
-        let recovery_owns_input = self.recovery.is_some();
+        let recovery_owns_input = self.recovery.is_some() || self.keeping_aside();
         #[cfg(target_arch = "wasm32")]
         let recovery_owns_input = self.web_recovery_owns_input();
         #[cfg(not(target_arch = "wasm32"))]
         {
+            // The startup keep-aside first (#1053): until it settles there is no storage.
+            self.keep_aside_frame(ui.ctx());
+            // For hosts that draw without calling `logic` first (tests); a no-op once started.
+            self.begin_startup_open();
             self.poll_save(ui.ctx());
+            if !self.recovery_deciding() {
+                self.journal_upkeep(ui.ctx());
+            }
             let t = *self.theme.tokens();
             self.recovery_dialog(ui.ctx(), &t);
-            self.track_recovery();
+            self.track_recovery(ui.ctx());
             // Not while the startup question is open: its answer may replace the document.
-            if self.recovery.is_none() {
+            if !self.recovery_deciding() {
                 self.live_recompute(ui.ctx());
             }
         }
@@ -1315,6 +1752,7 @@ impl NodeCraftApp {
             // Not while the load's recovery question is pending: its answer may replace the
             // document.
             if !self.web_recovery_owns_input() {
+                self.journal_upkeep(ui.ctx());
                 self.live_recompute(ui.ctx());
             }
         }
@@ -1332,7 +1770,14 @@ impl NodeCraftApp {
             // is painted last by show(), above any document editor or canvas gesture.
             return;
         }
-        let file_owns_input = self.results_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_owns_input = self.keep_copy_question(ui.ctx()) || file_owns_input;
+        #[cfg(not(target_arch = "wasm32"))]
+        let file_owns_input = self.backup_frame(ui.ctx()) || file_owns_input;
+        let file_owns_input = self.results_overlay(ui.ctx()) || self.card_export_overlay(ui.ctx()) || self.export_overlay(ui.ctx()) || file_owns_input;
+        // Drawn after the results window, which can open it: it goes on top.
+        let file_owns_input = self.recipe_overlay(ui.ctx()) || file_owns_input;
+        let file_owns_input = self.sheet_import_overlay(ui.ctx()) || file_owns_input;
         self.videos.poll(ui.ctx());
         self.audios.poll(ui.ctx());
         self.meshes.poll();
@@ -1354,23 +1799,31 @@ impl NodeCraftApp {
         let t = self.theme.tokens();
         let viewport = ui.max_rect();
         self.viewport = viewport;
+        self.hand_in_text(ui.ctx());
+        self.arrange_dock(ui.ctx());
+        self.keep_middle(ui.ctx());
+        // Panels drawn before the row (viewers) use this frame's area; republished below.
+        self.publish_floating_bounds(ui.ctx());
+        self.cover_navigation(ui.ctx(), false);
         #[cfg(not(target_arch = "wasm32"))]
         let file_menu_owns_input = self.file_menu(ui, t);
         #[cfg(target_arch = "wasm32")]
-        let file_menu_owns_input = false;
-        #[cfg(not(target_arch = "wasm32"))]
+        let file_menu_owns_input = self.web_file_menu(ui, t);
         if file_menu_owns_input {
-            self.clear_file_input(ui.ctx());
+            shell::project_menu::clear_menu_input(ui.ctx());
         }
         if !self.centred {
             let home = self.home();
             self.view.reset(viewport, home);
-            self.centred = true;
+            // The first frame is laid out before the interface size counts: again once it does.
+            self.centred = self.at_interface_size(ui.ctx());
         }
         let mut model_blocks = self.model_overlay(ui);
+        // Questions own the keyboard before any canvas handler reads it (#1116).
+        model_blocks |= self.rename_window(ui.ctx());
         model_blocks |= self.text_previews.overlay(ui.ctx(), t);
         // Before the price confirmation, which a run from the form opens on top of it.
-        model_blocks |= self.app_overlay(ui);
+        model_blocks |= self.app_overlay(ui, file_owns_input);
         model_blocks |= self.run_overlay(ui);
         model_blocks |= self.mask_overlay(ui);
         model_blocks |= self.layer_overlay(ui);
@@ -1379,10 +1832,15 @@ impl NodeCraftApp {
         model_blocks |= self.timeline_overlay(ui);
         model_blocks |= self.tag_definition_overlay(ui);
         if self.on_sheet() {
+            self.viewing.rest();
             self.sheet_frame(ui, viewport, model_blocks || file_owns_input || file_menu_owns_input);
             ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
             return;
         }
+        // Tool panels drawn later in the frame close on Escape; the key is taken here, before
+        // any canvas handler reads it (#1116).
+        self.tool_escape = self.take_tool_escape(ui.ctx(), model_blocks || file_owns_input || file_menu_owns_input);
+        self.take_viewer_keys(ui.ctx(), model_blocks || file_owns_input || file_menu_owns_input);
         let bulk_enabled = !model_blocks
             && !file_owns_input
             && !file_menu_owns_input
@@ -1419,7 +1877,7 @@ impl NodeCraftApp {
                 Ok(()) => self.notice = None,
                 Err(error) => {
                     self.bulk.failed(error.message.clone());
-                    self.notice = Some(error.message);
+                    self.notice = self.notices.error(error.message);
                 }
             }
         }
@@ -1442,22 +1900,46 @@ impl NodeCraftApp {
         self.poll_paste_media(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_folder_import(ui.ctx(), t);
+        self.poll_split(ui.ctx(), t);
         let search_blocks = if model_blocks { true } else { self.search_overlay(ui) };
         let selected_before = self.selection.clone();
         let mut minimap_press = None;
-        // Save and open (#406) work from a text field too (no field uses them); not while the palette
+        // New, save and open (#406) work from a text field too (no field uses them); not while the palette
         // or "Turn into" is open. Without a file yet, saving needs a location: say how to give one.
         if !model_blocks && self.palette.is_none() && self.turn_into.is_none() {
-            let (save_as, save, open) =
-                ui.input_mut(|i| (consume_shortcut(i, "Command+Shift+S"), consume_shortcut(i, "Command+S"), consume_shortcut(i, "Command+O")));
-            if save || save_as || open {
-                self.notice = self.file_shortcut(ui.ctx(), save, save_as);
+            if let Some(id) = Self::take_file_key(ui) {
+                self.notice = self.file_shortcut(ui.ctx(), id);
+            }
+            // Behind a question or a window over the canvas the settings would open unseen.
+            if !file_owns_input {
+                self.settings_key(ui);
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.files.owns_input() {
             self.clear_file_input(ui.ctx());
         }
+        // The keyboard connect flow (#1109) reads a focused port's keys before any other canvas
+        // handler, so its Enter, Tab, arrows and Escape act once and reach nothing else.
+        let key_wiring_live = !model_blocks
+            && !file_owns_input
+            && !file_menu_owns_input
+            && !recovery_owns_input
+            && !bulk_blocks
+            && !comments_blocks
+            && !search_blocks
+            && !tag_blocks
+            && !drop_blocks
+            && !self.drop_pointer_owned()
+            && !canvas::text_input_focused(ui.ctx())
+            && !egui::Popup::is_any_open(ui.ctx())
+            && self.palette.is_none()
+            && self.turn_into.is_none()
+            && self.drag.is_none()
+            && self.marquee.is_none()
+            && !self.keys.open
+            && !self.browser_providers.as_ref().is_some_and(|providers| providers.open);
+        self.key_wiring_keys(ui.ctx(), key_wiring_live);
         // Canvas keys yield to text fields and to the open palette (whose query may lose focus)
         // or "Turn into" menu (whose letters pick kinds).
         if !model_blocks
@@ -1484,12 +1966,39 @@ impl NodeCraftApp {
                 })
             };
             if let Some(command) = command {
-                if let Err(error) = self.session.dispatch(command, &json!({})) {
-                    self.notice = Some(error.message);
+                if let Err(error) = self.step_history(command) {
+                    self.notice = self.notices.error(error.message);
                 } else {
                     self.notice = None;
                     // Invalid drafts remain view state across unrelated undo/redo.
                 }
+            }
+            // Command+Enter quotes a run of everything that changed or hasn't run (#965), and asks
+            // with the price unless the person's settings let a run that small start (#1261). A focused text field keeps its own
+            // Command+Enter (a prompt quotes its card, a multiline value commits), and so do a
+            // gesture in flight and an open menu or panel. Not while the recovery question is open
+            // either: its answer may replace the document the run would be quoted on.
+            #[cfg(not(target_arch = "wasm32"))]
+            let recovering = recovery_owns_input || self.recovery.is_some();
+            #[cfg(target_arch = "wasm32")]
+            let recovering = recovery_owns_input || self.web_recovery_owns_input();
+            let blocked = self.canvas_letter_keys_blocked(ui, minimap_held, model_blocks, bulk_blocks)
+                || recovering
+                || self.keys.open
+                || self.browser_providers.as_ref().is_some_and(|providers| providers.open);
+            if !blocked {
+                // Keys are matched whatever else is held, so the one with Shift is asked for first.
+                let pressed = [bypass::RUN, bypass::SET, "run.changed", "run.workflow"].into_iter().find(|id| {
+                    let spec = self.session.registry().get(id);
+                    let mut keys = spec.into_iter().flat_map(|spec| spec.shortcut.into_iter().chain(spec.alternate_shortcuts.iter().copied()));
+                    ui.input_mut(|input| keys.any(|shortcut| consume_shortcut(input, shortcut)))
+                });
+                if let Some(id) = pressed
+                    && self.selected_run_command(id).is_none()
+                {
+                    self.run_whole_command(id);
+                }
+                self.palette_key(ui);
             }
             // `H` hides prompt overlays on media cards (#321). It is a plan §2.1 canvas letter, so
             // it yields to exactly what the quick-add letters yield to — a focused text field, the
@@ -1507,7 +2016,7 @@ impl NodeCraftApp {
                 )
             });
             if overlays && let Err(error) = self.dispatch_navigation(ui.ctx(), "canvas.prompt_overlays_toggle", &json!({})) {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
             }
             if delete && let Some(canvas) = self.session.document().canvases().get(&self.canvas) {
                 // Drop ids an undo or canvas switch removed, so they don't fail the delete.
@@ -1559,14 +2068,14 @@ impl NodeCraftApp {
                 });
                 (copy, cut, pasted, duplicate)
             });
-            if copy || cut || duplicate {
+            if duplicate {
+                self.duplicate_selection(t);
+            } else if copy || cut {
                 match self.selection_payload() {
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                     Ok(None) => {}
                     Ok(Some(payload)) => {
-                        if duplicate {
-                            self.duplicate_payload(payload, t);
-                        } else if let Some(text) = clipboard::to_text(&payload) {
+                        if let Some(text) = clipboard::to_text(&payload) {
                             if cut {
                                 self.cut_payload(ui.ctx(), payload, text);
                             } else {
@@ -1578,14 +2087,14 @@ impl NodeCraftApp {
                 }
             }
             match pasted {
-                Some(Err(())) => self.notice = Some("The clipboard holds more than 16 MiB; nothing was pasted.".into()),
+                Some(Err(())) => self.notice = self.notices.warning("The clipboard holds more than 16 MiB; nothing was pasted."),
                 Some(Ok(text)) => match self.paste_target(ui, t) {
                     Some(centre) => match clipboard::parse(&text) {
                         clipboard::Parsed::Nodes(payload) => self.paste(payload, centre),
-                        clipboard::Parsed::Unreadable(why) => self.notice = Some(format!("Can't paste these nodes: {why}.")),
+                        clipboard::Parsed::Unreadable(why) => self.notice = self.notices.error(format!("Can't paste these cards: {why}.")),
                         clipboard::Parsed::Text => self.paste_plain_text(ui, t, text, centre),
                     },
-                    None => self.notice = Some("There is no unobscured canvas space for this paste.".into()),
+                    None => self.notice = self.notices.warning("There is no unobscured canvas space for this paste."),
                 },
                 None => {}
             }
@@ -1614,8 +2123,8 @@ impl NodeCraftApp {
         let layout_blocks = if model_blocks { true } else { self.layout_overlay(ui) };
         #[cfg(not(target_arch = "wasm32"))]
         let file_owns_input = file_owns_input || self.files.owns_input();
-        let overlay_blocks = self.navigation_overlay(ui, minimap_press)
-            || model_blocks
+        let over_navigation = self.navigation_overlay(ui, minimap_press);
+        let panel_blocks = model_blocks
             || bulk_blocks
             || search_blocks
             || layout_blocks
@@ -1624,6 +2133,7 @@ impl NodeCraftApp {
             || file_owns_input
             || file_menu_owns_input
             || drop_blocks;
+        let overlay_blocks = over_navigation || panel_blocks;
         // Any popup owns canvas gestures, but its own card controls must still deliver edits.
         let canvas_blocks = overlay_blocks || popup_owned || file_owns_input || file_menu_owns_input || recovery_owns_input;
         let shift = ui.input(|i| i.modifiers.shift);
@@ -1635,27 +2145,18 @@ impl NodeCraftApp {
         {
             self.marquee = Some(Marquee { start: self.view.to_world(viewport.min, origin), base: self.selection.clone(), cancelled: false });
         }
-        let membership = self.membership();
-        let collapsed = &membership.hidden;
-        let over_card = ui.input(|i| i.pointer.hover_pos()).is_some_and(|pointer| {
-            // navigation_overlay refreshed actual-instance geometry for this revision above.
-            // The visible-card schema cache is refreshed later and may still describe an old size.
-            // Cards hidden in a collapsed field aren't there to scroll.
-            self.navigation.geometry.rects.iter().any(|(id, rect)| !collapsed.contains(id) && self.view.rect_to_screen(viewport.min, *rect).contains(pointer))
-        });
-        let home = if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Num0)) { self.home() } else { Pos2::ZERO };
+        let home = if ui.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::Num0)) { self.home() } else { Pos2::ZERO };
         // Menus draw later in the frame. Leave their wheel input untouched and keep their world
         // insertion point fixed, including when the pointer is outside or a zoom modifier is held.
-        let scroll_navigation = if self.palette.is_some() || self.turn_into.is_some() {
-            canvas::ScrollNavigation::Disabled
-        } else if !over_card || self.view.zoom < card::BODY_MIN_ZOOM {
-            canvas::ScrollNavigation::PanAndZoom
-        } else {
-            canvas::ScrollNavigation::ZoomOnly
-        };
+        let elsewhere = self.palette.is_some() || self.turn_into.is_some() || self.over_viewer(ui.ctx());
+        let scroll_navigation = if elsewhere { canvas::ScrollNavigation::Disabled } else { canvas::ScrollNavigation::Enabled };
         if !canvas_blocks {
             canvas::navigate(ui, &background, &mut self.view, home, &self.canvas_prefs, scroll_navigation, self.marquee.is_none());
         }
+        // Scroll is chained (#413): what the cards drawn below can use, they take; the canvas pans
+        // by the rest once they are drawn. Being over a card is no reason to drop the gesture.
+        let scroll_live = !canvas_blocks && scroll_navigation == canvas::ScrollNavigation::Enabled;
+        self.scroll_gesture.begin(ui.ctx(), scroll_live);
         // The palette and "Turn into" create at the world point they opened on; once the view
         // moves, close them.
         if self.view != view_before {
@@ -1668,46 +2169,24 @@ impl NodeCraftApp {
         let mut intents = Vec::new();
         // Fields sit on the canvas layer, under the noodles and the card layers.
         let mut pan = self.fields_show(ui, viewport, canvas_blocks);
-        let mut query = None;
-        let mut split_request = None;
-        let mut mask_request = None;
-        let mut layers_request = None;
-        let mut present_request = None;
-        let mut reader_request = None;
-        let mut comfy_mapping_request = None;
-        let mut timeline_request = None;
+        let mut menu_action = None;
         // Element card menus offer saving to, or updating from, the library: know what it holds.
         self.element_library_listed();
-        let mut element_request = false;
-        let mut image_tool_request = None;
-        let mut element_library_request = None;
-        let mut technique_request = None;
-        let mut style_request = None;
         let mut wire_command = None;
-        let mut layout_mode = None;
         // The owning context menu may invoke layout; unrelated popups have no such route.
         let layout_context_ready = self.layout_base_available(ui.ctx());
-        let mut comment_target = None;
-        let mut split_after = None;
-        let mut mask_after = None;
-        let mut layers_after = None;
-        let mut present_after = None;
-        let mut reader_after = None;
-        let mut timeline_after = None;
-        let mut element_after = false;
-        let mut image_tool_after = None;
-        let mut element_library_after = None;
-        let mut technique_after = None;
-        let mut style_after = None;
-        let mut tag_action = None;
-        let mut field_action = None;
+        let tidy_ready = self.tidy_available(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         let comfy_choices = comfy_server::ServerChoices::of(&self.provider_settings());
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut comfy_server_request = None;
-        let mut refresh = None;
+        let mut act = None;
         self.refresh_stale_badges();
         self.refresh_mask_badges();
+        self.refresh_prices(ui.input(|i| i.time));
+        self.card_states.refresh(self.runs.as_ref(), self.canvas, ui.ctx());
+        self.arrivals.refresh(self.runs.as_ref().map(runs::Runs::jobs).unwrap_or_default(), self.canvas, ui.ctx());
+        let mut current = current::Current::new(ui.ctx(), self.view.zoom);
+        // The cards in sight with a run button, whose price is wanted.
+        let mut priced = Vec::new();
         let tag_menu_allowed = !self.text_focused
             && !canvas::text_input_focused(ui.ctx())
             && self.drag.is_none()
@@ -1728,23 +2207,36 @@ impl NodeCraftApp {
         self.input_ports.prepare(&mut self.session);
         if let Some(canvas) = self.session.document().canvases().get(&self.canvas) {
             let kinds = self.session.kinds();
+            let catalog = self.session.generation_catalog().ok().map(|catalog| catalog.run_catalog());
+            let models = catalog.as_ref().map(|catalog| catalog.catalog());
             self.editors.retain(|id, _| canvas.nodes().contains_key(id));
-            self.videos.retain(|id| canvas.nodes().contains_key(&id));
-            self.audios.retain(|id| canvas.nodes().contains_key(&id));
+            // The player of the open form belongs to no card.
+            let form = self.on_form.open.then_some(app_mode::PLAYER);
+            self.videos.retain(|id| canvas.nodes().contains_key(&id) || form == Some(id));
+            self.audios.retain(|id| canvas.nodes().contains_key(&id) || form == Some(id));
             self.mesh_views.retain(|id, _| canvas.nodes().contains_key(id));
             self.schemas.retain(|id| canvas.nodes().contains_key(id));
             self.selection.retain_existing(canvas);
-            // Selected cards draw last, on top.
+            // Selected cards draw last. What lies on top is the order of their layers: see `raised`.
             let selected = self.selection.clone();
-            self.painted.clear();
+            self.raised.retain(|id| selected.contains(*id));
+            let painted_before = std::mem::take(&mut self.painted);
+            // A card that comes into view for the first time arrives on top of all others.
+            let mut arrived = false;
             let prompt_wired: BTreeSet<NodeId> =
                 canvas.edges().values().filter(|edge| edge.to.port == nodecraft_nodes::generation::PROMPT).map(|edge| edge.to.node).collect();
+            let wires = card::Wires::of(canvas);
             let element_names = elements::names(canvas);
             self.mention_cache.refresh(self.session.revision(), self.canvas, canvas, kinds);
             let mention_cards = &self.mention_cache.cards;
             let mention_blocked = &self.mention_cache.blocked;
             let hidden = &membership.hidden;
             let field_shift = self.field_shift();
+            // Folders chosen for Export to folder cards (#746): view state, never document data.
+            let mut export_folders: BTreeMap<NodeId, String> = BTreeMap::new();
+            let exports = canvas.nodes().values().filter(|node| node.kind == nodecraft_nodes::export::ID);
+            export_folders.extend(exports.filter_map(|node| Some((node.id, self.card_export_folder(node.id)?))));
+            self.run_pictures.keep(|node| self.runs.as_ref().is_some_and(|runs| runs.picture(self.canvas, node).is_some()));
             for node in
                 canvas.nodes().values().filter(|node| !selected.contains(node.id)).chain(canvas.nodes().values().filter(|node| selected.contains(node.id)))
             {
@@ -1756,16 +2248,17 @@ impl NodeCraftApp {
                 }
                 let preview = self.drag.as_ref().filter(|drag| drag.id == node.id).map(|drag| drag.pos).or_else(|| Self::field_preview(field_shift, node));
                 // Cull conservatively before resolving potentially large instance schemas.
-                let position = preview.unwrap_or(node.pos);
-                let bounds = Rect::from_min_size(Pos2::new(position.x, position.y), card::broadphase_size(node, t));
+                let bounds = card::place(preview.unwrap_or(node.pos), card::broadphase_size(node, t), t);
                 if !self.view.rect_to_screen(viewport.min, bounds).expand(card::cull_margin(t, self.view.zoom)).intersects(viewport) {
                     if let Some(editor) = self.editors.get_mut(&node.id) {
                         editor.mark_hidden();
                     }
                     continue;
                 }
-                // Only cards on screen at a readable zoom ask for their image (#386).
-                let images = if self.view.zoom >= card::BODY_MIN_ZOOM {
+                // Only cards on screen ask for their image (#386): all of a gallery at a readable
+                // zoom, and below it the one small thumbnail the overview shows.
+                let overview = self.view.zoom < card::BODY_MIN_ZOOM;
+                let images = {
                     // A slider dragging shows its preview's images, from the preview's own store (#88).
                     let preview = self.live.preview(&self.session, self.canvas, node.id);
                     let (rows, count) = match (node.params.get("asset"), preview) {
@@ -1776,25 +2269,40 @@ impl NodeCraftApp {
                     };
                     // A tile's edge: the card's width shared by the widest row (#519).
                     let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1) as f32;
+                    let mut rows = rows;
+                    if overview {
+                        rows.truncate(1);
+                        if let Some(row) = rows.first_mut() {
+                            row.truncate(1);
+                        }
+                    }
+                    let columns = if overview { 1.0 } else { columns };
                     let edge = t.card_width / columns * self.view.zoom * ui.ctx().pixels_per_point();
                     let assets = preview.map_or(self.session.assets(), |(_, staged)| staged);
                     let previews = &mut self.previews;
-                    let rows = rows
-                        .iter()
-                        .map(|row| row.iter().map(|asset| previews.request_asset(ui.ctx(), asset.hash, edge, || assets.preview_read(asset))).collect())
-                        .collect();
+                    let mut request = |asset: &&nodecraft_types::AssetRef| {
+                        let picture = previews.request_asset(ui.ctx(), *asset, edge, || assets.preview_read(asset));
+                        if preview.is_some() { picture } else { self.arrivals.picture(ui.ctx(), node.id, asset.hash, picture) }
+                    };
+                    let rows = rows.iter().map(|row| row.iter().map(&mut request).collect()).collect();
                     // Each step of a drag makes new images: the last ones stay until these decode.
                     let rows = if preview.is_some() { self.live.steady(node.id, rows) } else { rows };
                     (rows, count)
-                } else {
-                    (Vec::new(), 0)
                 };
-                // Videos likewise; the player is view state, kept per card (#105).
+                // Videos at a readable zoom only; the player is view state, kept per card (#105).
                 let video =
                     (self.view.zoom >= card::BODY_MIN_ZOOM).then(|| crate::video::video_of(node)).flatten().filter(|_| images.0.is_empty()).map(|asset| {
                         let edge = t.card_width * self.view.zoom * ui.ctx().pixels_per_point();
                         let assets = self.session.assets();
-                        self.videos.view(ui.ctx(), node.id, asset, edge, || assets.preview_read(asset))
+                        let view = self.videos.view(ui.ctx(), node.id, asset, edge, || assets.preview_read(asset));
+                        // Its sound track plays with the picture (#1065): only while it plays, so an
+                        // idle canvas reads and plays nothing.
+                        let (playing, at) = match &view {
+                            crate::video::VideoView::Frame { playing, position_us, .. } => (*playing, *position_us),
+                            _ => (false, 0),
+                        };
+                        self.audios.follow(ui.ctx(), node.id, asset, playing, at, || assets.preview_read(asset));
+                        self.arrivals.clip(ui.ctx(), node.id, asset.hash, view)
                     });
                 // And sounds; which card plays, and where, is view state too (#106). A sound
                 // still arriving plays from its job's latest preview, then its result (#875).
@@ -1804,7 +2312,8 @@ impl NodeCraftApp {
                 let sound_so_far = self.runs.as_ref().and_then(|runs| runs.audio_preview(self.canvas, node.id));
                 let result = crate::audio::audio_of(node);
                 let finished = result.and_then(|asset| self.runs.as_ref()?.finished_take(self.canvas, node.id, asset.hash));
-                if sound_so_far.is_none() && (result.is_none() || (!shows_audio && finished.is_none())) {
+                // A video card's sound is its video's, followed above.
+                if video.is_none() && sound_so_far.is_none() && (result.is_none() || (!shows_audio && finished.is_none())) {
                     self.audios.let_go(node.id);
                 }
                 let audio = match (sound_so_far, result) {
@@ -1821,25 +2330,85 @@ impl NodeCraftApp {
                         let preview = self.meshes.request(ui.ctx(), asset, || assets.preview_read(asset));
                         let view = self.mesh_views.entry(node.id).or_default();
                         view.bind(self.session.document().id(), self.canvas, node);
-                        Some(crate::mesh_view::CardMesh { preview, view, gpu: self.mesh_gpu })
+                        Some(crate::mesh_view::CardMesh { preview, view, gpu: self.mesh_gpu, captures: true })
                     }
                     _ => None,
                 };
+                // The media wired into a text card, as thumbnails above its answer (#84). Only the
+                // squares the row draws ask for a preview.
+                let reads = node.kind == nodecraft_nodes::generation::TEXT_KIND;
+                let connected = match overview {
+                    false if reads => {
+                        let wired = card::connected::assets(canvas, kinds, node, &wires);
+                        let shown = card::connected::shown(card::connected::row_width(t), wired.len(), t);
+                        let side = t.connected_thumb * self.view.zoom * ui.ctx().pixels_per_point();
+                        let assets = self.session.assets();
+                        let previews = &mut self.previews;
+                        let thumbs = wired
+                            .iter()
+                            .take(shown)
+                            .map(|asset| {
+                                let kind = card::connected::MediaKind::of(asset);
+                                let edge = card::connected::request_edge(asset, side);
+                                let preview = kind.previews().then(|| previews.request_asset(ui.ctx(), asset, edge, || assets.preview_read(asset)));
+                                card::connected::Thumb { kind, preview }
+                            })
+                            .collect();
+                        (thumbs, wired.len())
+                    }
+                    _ => (Vec::new(), 0),
+                };
+                // The pictures wired into the other cards, on the rows of their ports.
+                let mut wired = Vec::new();
+                for port in node.inputs.iter().filter(|port| !overview && !reads && port.port_type.modality == Modality::Image) {
+                    let assets = card::connected::port_assets(canvas, kinds, node.id, &port.name, &wires);
+                    if assets.is_empty() {
+                        continue;
+                    }
+                    let side = card::PICTURE * self.view.zoom * ui.ctx().pixels_per_point();
+                    let (store, previews) = (self.session.assets(), &mut self.previews);
+                    let shown = assets.iter().take(card::PICTURES).map(|asset| {
+                        let edge = card::connected::request_edge(asset, side);
+                        let preview = previews.request_asset(ui.ctx(), asset, edge, || store.preview_read(asset));
+                        card::connected::Thumb { kind: card::connected::MediaKind::of(asset), preview: Some(preview) }
+                    });
+                    wired.push(card::Wired { port: port.name.clone(), pictures: shown.collect(), count: assets.len() });
+                }
                 let rejected = self.marquee.is_some() && self.marquee_geometry.placeholder(node.id);
                 let schema = if rejected { None } else { cached_schema(&mut self.schemas, &self.session, node, self.cache_clock) };
                 let descriptor = schema.map(|cached| cached.descriptor.as_ref());
                 let outdated = plugin_cards::outdated(&self.session, node);
                 let inputs = self.input_ports.resolve(node, kinds);
                 let editor = self.editors.entry(node.id).or_default();
+                editor.choosing = self.chosen.shown();
                 // Cards use their parent's max_rect origin as the canvas origin. A layout
                 // scope would advance that origin between cards; an independent disabled
                 // child keeps the original viewport and leaves ordinary rendering untouched.
-                let mut disabled_ui =
-                    (file_owns_input || file_menu_owns_input).then(|| ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).disabled()));
+                // It isn't faded: a menu or a question over the canvas says enough by being there.
+                let mut disabled_ui = (file_owns_input || file_menu_owns_input).then(|| {
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+                    crate::stock::inert(&mut child);
+                    child
+                });
                 let card_ui = match &mut disabled_ui {
                     Some(child) => child,
                     None => &mut *ui,
                 };
+                let facts = card_states::Facts {
+                    runs: self.runs.as_ref(),
+                    states: &self.card_states,
+                    stale: self.stale_badges.as_ref(),
+                    masks: self.mask_badges.as_ref(),
+                    session: &self.session,
+                    live: &self.live,
+                    videos: &self.videos,
+                };
+                let status = facts.of(self.canvas, node.id, t);
+                let mut sketch = self.runs.as_ref().and_then(|runs| runs.picture(self.canvas, node.id)).map(|picture| {
+                    let (tiles, previews, zoom) = (&mut self.run_pictures, &mut self.previews, self.view.zoom);
+                    move |ui: &egui::Ui, area: Rect| card_states::sketch(ui, tiles, previews, node.id, picture, area, zoom, t)
+                });
+                let bypassed = nodecraft_nodes::bypass::is_on(canvas, kinds, node);
                 let result = card::show(
                     card_ui,
                     &self.view,
@@ -1858,17 +2427,31 @@ impl NodeCraftApp {
                         roles: schema.map(|cached| &cached.roles),
                         listed: schema.map(|cached| &cached.listed),
                         lists: self.session.option_lists(),
-                        prompt_wired: prompt_wired.contains(&node.id),
+                        prompt_wired: prompt_wired.contains(&node.id).then(|| self.text_previews.wired(node.id)),
                         prompt_overlay: self.prompt_overlays,
                         elements: &element_names,
                         mentions: mention_cards,
                         mention_blocked: mention_blocked.get(&node.id).map(String::as_str),
                         partial: self.runs.as_ref().and_then(|runs| runs.partial(self.canvas, node.id)),
+                        connected,
                         local_text: self.text_previews.rows(node.id),
                         video,
                         audio,
                         mesh,
                         outdated,
+                        bypassed,
+                        export_folder: export_folders.get(&node.id).cloned(),
+                        include_recipe: self.recipes.include,
+                        links: Some(card::PortLinks { canvas, kinds, wires: &wires }),
+                        wired: &wired,
+                        model: models.and_then(|models| match node.params.get(nodecraft_nodes::generation::MODEL)? {
+                            nodecraft_types::Value::Text(id) => models.get(id).map(|model| model.label.as_str()),
+                            _ => None,
+                        }),
+                        price: self.prices.shown(node.id),
+                        status: &status,
+                        sketch: sketch.as_mut().map(|sketch| sketch as card::Sketch<'_>),
+                        mode: schema.and_then(|cached| cached.mode.as_ref()),
                         variations: card::generate::Variations {
                             cards: canvas.variation_cards(),
                             alike: nodecraft_exec::variations::requested(node) > 1
@@ -1876,6 +2459,7 @@ impl NodeCraftApp {
                                     .session
                                     .generation_catalog()
                                     .is_ok_and(|catalog| !nodecraft_engine::variation_cmds::pinned_seeds(catalog, node).is_empty()),
+                            cache: nodecraft_engine::cache::enabled(node, self.session.kinds()),
                         },
                     },
                     editor,
@@ -1886,10 +2470,19 @@ impl NodeCraftApp {
                     let r = result.response;
                     let context = result.context;
                     self.painted.insert(node.id, r.rect);
+                    current.note(node.id, &status);
+                    if !selected.contains(node.id) {
+                        arrived |= !painted_before.contains_key(&node.id);
+                    } else if self.raised.insert(node.id) || arrived {
+                        ui.ctx().move_to_top(r.layer_id);
+                    }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
-                    if node.kind == nodecraft_nodes::deck::ID && self.view.zoom >= card::BODY_MIN_ZOOM {
-                        let inner = r.rect.shrink(t.card_padding);
-                        let area = Rect::from_min_size(inner.min, Vec2::new(inner.width(), t.card_preview_height));
+                    if result.runs && !bypassed && self.view.rect_to_screen(viewport.min, r.rect).intersects(viewport) {
+                        priced.push(node.id);
+                    }
+                    if node.kind == nodecraft_nodes::deck::ID
+                        && let Some(area) = result.slot
+                    {
                         self.deck_thumbnails.paint(
                             ui,
                             &tag_painter,
@@ -1908,45 +2501,18 @@ impl NodeCraftApp {
                         );
                     }
                     if let Some(tag) = node.tag.and_then(|id| canvas.tags().get(&id)) {
-                        let marker = Rect::from_min_size(
-                            r.rect.min + Vec2::splat(t.navigation_gap),
-                            Vec2::new(t.tag_marker_width, t.tag_row_height.min(r.rect.height())),
-                        );
+                        let marker = card::tag_marker(r.rect, self.view.zoom, t);
                         tag_painter.rect_filled(marker, t.tag_marker_width, t.tag_color(tag.color.as_deref()));
-                        ui.interact(self.view.rect_to_screen(viewport.min, marker), ui.id().with(("tag_marker", node.id)), Sense::hover())
-                            .on_hover_text(format!("Tag: {}", crate::tags::label(&tag.title)));
-                    }
-                    if let Some(runs) = &self.runs
-                        && let Some((label, color, why)) = queue_panel::card_status(runs, self.canvas, node.id, t)
-                    {
-                        let pos = r.rect.left_bottom() + Vec2::new(0.0, t.control_gap);
-                        let text = tag_painter.text(pos, egui::Align2::LEFT_TOP, &label, egui::FontId::proportional(t.label_size), color);
-                        let hover = ui.interact(self.view.rect_to_screen(viewport.min, text), ui.id().with(("run_status", node.id)), Sense::hover());
-                        hover.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &label));
-                        if let Some(why) = why {
-                            hover.on_hover_text(why);
-                        }
-                    }
-                    // A card being refreshed keeps its stale result until the run records, but
-                    // offers no second refresh meanwhile.
-                    let running = self.runs.as_ref().is_some_and(|runs| runs.is_running(self.canvas, node.id));
-                    // A mask whose image drifted shows that instead: refreshing it would paint the
-                    // old strokes onto the new image.
-                    if let Some(drift) = self.mask_badges.as_ref().and_then(|badges| badges.masks.get(&node.id).copied()) {
-                        if mask_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, drift, t) && !canvas_blocks {
-                            mask_request = Some(node.id);
-                        }
-                    } else if !running
-                        && self.stale_badges.as_ref().is_some_and(|badges| badges.nodes.contains(&node.id))
-                        && stale_badges::badge(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t)
-                        && !canvas_blocks
-                    {
-                        refresh = Some(node.id);
+                        let name = format!("Tag: {}", crate::tags::label(&tag.title));
+                        let response = ui.interact(self.view.rect_to_screen(viewport.min, marker), ui.id().with(("tag_marker", node.id)), Sense::hover());
+                        // Colour alone doesn't say which tag it is (#1118): name it for screen readers.
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
+                        response.on_hover_text(name);
                     }
                     if self.tag_filter.active() {
                         let matches = self.tag_filter.matches(node.id);
                         if matches {
-                            tag_definitions::match_cue(ui, &tag_painter, &self.view, viewport, r.rect, node.id, t);
+                            tag_definitions::match_cue(ui, &tag_painter, &self.view, viewport, card::under_head(r.rect, self.view.zoom, t), node.id, t);
                         }
                         tag_painter.rect_stroke(
                             r.rect.expand(t.tag_marker_width),
@@ -1976,193 +2542,73 @@ impl NodeCraftApp {
                         && (!overlay_blocks || egui::Popup::is_any_open(ui.ctx()))
                         && (!self.text_focused && !canvas::text_input_focused(ui.ctx()) || egui::Popup::is_any_open(ui.ctx()))
                     {
-                        context.context_menu(|ui| {
+                        if let Some(at) = result.menu.filter(|_| !canvas_blocks) {
+                            if !self.selection.contains(node.id) {
+                                self.selection.only(node.id);
+                            }
+                            self.menu_at = Some(card_toolbar::MenuAt { node: node.id, at: self.view.to_screen(viewport.min, at), asked: true });
+                        }
+                        // A secondary click opens it where the pointer is.
+                        if context.secondary_clicked() || context.long_touched() {
+                            self.menu_at = None;
+                        }
+                        let from = self.menu_at.filter(|from| from.node == node.id);
+                        let shown = crate::stock::context_menu(&context, from.map(|from| (from.at, from.asked)), |ui| {
                             let owner = egui::Popup::context_menu(&context).get_id();
                             let owned = egui::Popup::is_id_open(ui.ctx(), owner);
                             let targets = crate::result_save::pinned(
                                 ui.ctx(),
                                 &context,
                                 node,
+                                from.is_some_and(|from| from.asked),
                                 result.save_hit,
                                 self.live.preview(&self.session, self.canvas, node.id).is_some()
                                     || (matches!(result.save_hit, Some(crate::result_save::Hit::Audio)) && sound_so_far.is_some()),
                                 &self.session.view_identity(),
                             );
-                            ui.add_enabled_ui(owned && !file_owns_input && !file_menu_owns_input, |ui| {
-                                if let Some(intent) = crate::result_save::menu(ui, &targets, t) {
-                                    intents.push((node.id, Intent::History(intent)));
-                                }
-                            });
-                            ui.separator();
-                            ui.label("Format selection");
-                            ui.add_enabled_ui(layout_context_ready && owned, |ui| {
-                                if ui.button("Grid").clicked() {
-                                    layout_mode = Some(("grid", owner));
-                                    ui.close();
-                                }
-                                if ui.button("Dependency order").clicked() {
-                                    layout_mode = Some(("layered", owner));
-                                    ui.close();
-                                }
-                            });
-                            ui.separator();
-                            if ui
-                                .add_enabled(owned && !self.text_focused && !canvas::text_input_focused(ui.ctx()), egui::Button::new("Comment on this node"))
-                                .clicked()
-                            {
-                                comment_target = Some((node.id, owner));
-                                ui.close();
-                            }
-                            ui.add_enabled_ui(tag_menu_allowed, |ui| {
-                                if let Some(action) = tags::tag_menu(ui, canvas, &self.selection, t, &self.tag_filter.presentation) {
-                                    tag_action = Some(action);
-                                }
-                                if let Some(action) = fields::card_menu(ui, canvas, &self.selection, t) {
-                                    field_action = Some(action);
-                                }
-                            });
-                            if ui.button("Select upstream").clicked() {
-                                query = Some(SelectQuery::Upstream);
-                            }
-                            if ui.button("Select downstream").clicked() {
-                                query = Some(SelectQuery::Downstream);
-                            }
-                            let label = descriptor.map_or(node.kind.as_str(), |d| d.label.as_str());
-                            if ui.button(format!("Select all {label} nodes")).clicked() {
-                                query = Some(SelectQuery::Kind(node.kind.clone()));
-                            }
-                            if node.kind != nodecraft_nodes::mask::ID
-                                && let Some(from) = image_tools::output(node)
-                                && let Ok(entries) = nodecraft_engine::image_tool_cmds::menu(canvas, self.session.generation_catalog().ok(), &from)
-                            {
-                                let has_image = nodecraft_engine::split::image_of(node).is_some();
-                                ui.menu_button("Image tools", |ui| {
-                                    for entry in &entries {
-                                        if entry.tool != nodecraft_engine::image_tool_cmds::Tool::SplitGrid {
-                                            if let Some(request) = image_tools::button(ui, entry, node, &from, has_image) {
-                                                image_tool_request = Some(request);
-                                            }
-                                            continue;
-                                        }
-                                        if !has_image || entry.reason.is_some() {
-                                            ui.add_enabled(false, egui::Button::new(entry.tool.label()))
-                                                .on_disabled_hover_text(entry.reason.as_deref().unwrap_or("Run or load the image first"));
-                                            continue;
-                                        }
-                                        ui.menu_button(entry.tool.label(), |ui| {
-                                            let (rows, columns) = &mut self.split_size;
-                                            let side = 1..=nodecraft_engine::split::MAX_SIDE;
-                                            ui.add(egui::DragValue::new(rows).range(side.clone()).prefix("Rows: "));
-                                            ui.add(egui::DragValue::new(columns).range(side).prefix("Columns: "));
-                                            // The card draws these lines over its image while the menu is open.
-                                            self.split_seen = Some((node.id, *rows, *columns));
-                                            if self.split_shown != self.split_seen {
-                                                ui.ctx().request_repaint();
-                                            }
-                                            let tiles = rows.saturating_mul(*columns);
-                                            let fits = tiles <= nodecraft_engine::split::MAX_TILES;
-                                            let button = ui.add_enabled(fits, egui::Button::new(format!("Split into {tiles} images")));
-                                            let button = if fits {
-                                                button
-                                            } else {
-                                                button.on_disabled_hover_text(format!("At most {} tiles", nodecraft_engine::split::MAX_TILES))
-                                            };
-                                            if button.clicked() {
-                                                split_request = Some((node.id, *rows, *columns));
-                                                ui.close();
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                            #[cfg(not(target_arch = "wasm32"))]
-                            if let Some(server) = comfy_server::card_menu(ui, node, self.session.generation_catalog().ok(), &comfy_choices) {
-                                comfy_server_request = Some((node.id, server));
-                            }
-                            if node.kind == nodecraft_nodes::comfy_workflow::ID && ui.button("Edit workflow fields…").clicked() {
-                                comfy_mapping_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::document::SOURCE && ui.button("Read PDF…").clicked() {
-                                reader_request = Some(node.id);
-                                ui.close();
-                            }
-                            if reader::reads_pages(node)
-                                && ui
-                                    .add_enabled(reader::source_of(canvas, node.id).is_some(), egui::Button::new("Choose pages…"))
-                                    .on_disabled_hover_text("Connect a PDF first")
-                                    .clicked()
-                            {
-                                reader_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::layers::ID && ui.button("Edit layers…").clicked() {
-                                layers_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::shader::ID
-                                && ui.button("Edit shader…").on_hover_text("Edit its WGSL and sliders, or ask a model to write it").clicked()
-                            {
-                                layers_request = Some(node.id);
-                                ui.close();
-                            }
-                            if nodecraft_engine::shader_assist_cmds::written_for(node).is_some()
-                                && ui
-                                    .add_enabled(node.active.is_some(), egui::Button::new("Use as shader"))
-                                    .on_hover_text("Store this answer as the shader of the card it was written for; one undo step")
-                                    .on_disabled_hover_text("Run the card first")
-                                    .clicked()
-                            {
-                                layers_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::deck::ID {
-                                if ui.button("Edit slides…").clicked() {
-                                    layers_request = Some(node.id);
-                                    ui.close();
-                                }
-                                if ui.button("Present").on_hover_text("Show the slides full-window; Esc leaves").clicked() {
-                                    present_request = Some(Some(node.id));
-                                    ui.close();
-                                }
-                            } else if ui.button("Present selection").on_hover_text("Make a deck with a slide per selected card, and show it").clicked() {
-                                present_request = Some(None);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::timeline::ID && ui.button("Edit timeline…").clicked() {
-                                timeline_request = Some(node.id);
-                                ui.close();
-                            }
-                            if node.kind == nodecraft_nodes::mask::ID && ui.button("Paint mask…").clicked() {
-                                mask_request = Some(node.id);
-                                ui.close();
-                            }
-                            if !elements::sources(canvas, self.selection.nodes()).is_empty() {
-                                let r = ui.button("Make Element from selection").on_hover_text("A reusable subject prompts can mention by #name");
-                                if r.clicked() {
-                                    element_request = true;
-                                    ui.close();
-                                }
-                            }
-                            if node.kind == nodecraft_nodes::element::ID
-                                && let Some(action) = element_library_view::menu(ui, &self.element_library, node)
-                            {
-                                element_library_request = Some(action);
-                            }
-                            if let Some(action) = styles::menu(ui, canvas, self.session.generation_catalog().ok(), node) {
-                                style_request = Some(action);
-                            }
-                            if let Some(action) = technique_menu::menu(ui, self.session.document(), node) {
-                                technique_request = Some(action);
+                            let menu = card_menu::CardMenu {
+                                session: &self.session,
+                                canvas,
+                                node,
+                                label: descriptor.map_or(node.kind.as_str(), |d| d.label.as_str()),
+                                selection: &self.selection,
+                                targets: &targets,
+                                include_recipe: self.recipes.include,
+                                tags: &self.tag_filter.presentation,
+                                library: &self.element_library,
+                                #[cfg(not(target_arch = "wasm32"))]
+                                servers: &comfy_choices,
+                                split: card_menu::Split { size: &mut self.split_size, seen: &mut self.split_seen, shown: self.split_shown },
+                                owner,
+                                allowed: card_menu::Allowed {
+                                    save: owned && !file_owns_input && !file_menu_owns_input,
+                                    layout: layout_context_ready && owned,
+                                    tidy: tidy_ready && owned,
+                                    comment: owned && !self.text_focused && !canvas::text_input_focused(ui.ctx()),
+                                    tag: tag_menu_allowed,
+                                },
+                            };
+                            match menu.show(ui, t) {
+                                Some(card_menu::Action::Save(id, intent)) => intents.push((id, Intent::History(intent))),
+                                Some(action) => menu_action = Some(action),
+                                None => {}
                             }
                         });
+                        if let (Some(from), Some(menu)) = (from, &mut self.menu_at) {
+                            // It has no place of its own once it is closed.
+                            if shown.is_some() {
+                                menu.asked = false
+                            } else if !from.asked {
+                                self.menu_at = None
+                            }
+                        }
                     }
                     if !canvas_blocks && r.drag_started_by(egui::PointerButton::Primary) {
                         if let Some(serial) = self.next_gesture.checked_add(1) {
                             self.next_gesture = serial;
                             self.drag = Some(Drag { id: node.id, gesture: format!("canvas-drag-{serial}"), pos: node.pos });
                         } else {
-                            self.notice = Some("Too many drag gestures; reopen the project to continue.".into());
+                            self.notice = self.notices.warning("Too many drag gestures; reopen the project to continue.");
                             self.drag = None;
                         }
                     }
@@ -2170,6 +2616,7 @@ impl NodeCraftApp {
                         pan += r.drag_delta() * self.view.zoom;
                     }
                     for (side, port, r) in &result.ports {
+                        self.port_widgets.push(r.id, *side, Endpoint { node: node.id, port: port.clone() });
                         if overlay_blocks {
                             continue;
                         }
@@ -2179,46 +2626,19 @@ impl NodeCraftApp {
                         if !r.drag_started_by(egui::PointerButton::Primary) {
                             continue;
                         }
-                        let mut proposed = match side {
-                            Side::Output => node.outputs.iter().find(|p| p.name == *port).map(|p| Wiring {
-                                anchor: Endpoint { node: node.id, port: port.clone() },
-                                side: Side::Output,
-                                port_type: p.port_type,
-                                moving: None,
-                            }),
-                            // Grabbing a connected input picks up its last noodle to reroute it.
-                            Side::Input => {
-                                let to = Endpoint { node: node.id, port: port.clone() };
-                                match noodle::into_port(canvas, &to).last() {
-                                    Some(edge) => canvas.nodes().get(&edge.from.node).and_then(|source| {
-                                        source.outputs.iter().find(|p| p.name == edge.from.port).map(|source| Wiring {
-                                            anchor: edge.from.clone(),
-                                            side: Side::Output,
-                                            port_type: source.port_type,
-                                            moving: Some(edge.id),
-                                        })
-                                    }),
-                                    None => self.input_ports.get(node).iter().find(|p| p.name == *port).map(|input| Wiring {
-                                        anchor: to,
-                                        side: Side::Input,
-                                        port_type: input.port_type,
-                                        moving: None,
-                                    }),
-                                }
-                            }
-                        };
-                        if let Some(wiring) = &mut proposed
-                            && wiring.side == Side::Output
-                        {
-                            match nodecraft_engine::turn_into_cmds::output_type(canvas, self.session.kinds(), &wiring.anchor) {
-                                Ok(port_type) => wiring.port_type = port_type,
-                                Err(error) => {
-                                    self.notice = Some(error.message);
-                                    proposed = None;
-                                }
+                        match wire_rules::begin(canvas, self.session.kinds(), &self.input_ports, node, *side, port) {
+                            Ok(proposed) => self.wiring = proposed,
+                            Err(message) => {
+                                self.notice = self.notices.error(message);
+                                self.wiring = None;
                             }
                         }
-                        self.wiring = proposed;
+                    }
+                    if !canvas_blocks {
+                        act = act.or(result.intents.iter().find_map(|intent| match intent {
+                            Intent::State(act) => Some((node.id, *act)),
+                            _ => None,
+                        }));
                     }
                     // A Choice popup can close while producing its parameter intent over the
                     // overlay. Preserve its ownership from frame start, without admitting moves.
@@ -2230,7 +2650,11 @@ impl NodeCraftApp {
                                 !model_blocks
                                     && !file_owns_input
                                     && !file_menu_owns_input
-                                    && (!overlay_blocks || self.text_focused || (popup_owned && matches!(intent, Intent::Parameter { .. })))
+                                    && (!overlay_blocks
+                                        || self.text_focused
+                                        || (popup_owned && matches!(intent, Intent::Parameter { .. }))
+                                        // What a card opens can lie over the zoom bar, which isn't what was clicked then.
+                                        || (!panel_blocks && intent.is_from_popup()))
                                     && (!canvas_blocks || !matches!(intent, Intent::Move(_)))
                             })
                             .map(|intent| (node.id, intent)),
@@ -2240,18 +2664,17 @@ impl NodeCraftApp {
             // Noodles follow this frame's painted cards (drag previews, resolved heights). They are
             // painted on the canvas layer, which stays under the card layers.
             let curves = if hidden.is_empty() {
-                curves(canvas, &self.painted, kinds, t, &self.input_ports)
+                curves(canvas, &self.painted, &BTreeMap::new(), t, &self.input_ports)
             } else {
-                let mut geometry = self.painted.clone();
-                geometry.extend(fields::stand_ins(canvas, hidden, t, self.view.zoom, field_shift));
-                let mut curves = curves(canvas, &geometry, kinds, t, &self.input_ports);
+                let folded = fields::stand_ins(canvas, hidden, t, self.view.zoom, field_shift).collect();
+                let mut curves = curves(canvas, &self.painted, &folded, t, &self.input_ports);
                 curves.retain(|(id, _, _)| canvas.edges().get(id).is_none_or(|edge| !fields::inside_collapsed(canvas, hidden, edge.from.node, edge.to.node)));
                 curves
             };
             if !overlay_blocks && !file_owns_input && !file_menu_owns_input && background.clicked() {
                 let hit = ui.input(|i| i.pointer.interact_pos()).and_then(|p| {
                     let world = self.view.to_world(viewport.min, p);
-                    let reach = NOODLE_HIT / self.view.zoom;
+                    let reach = t.noodle_hit / self.view.zoom;
                     curves.iter().map(|(id, curve, _)| (*id, noodle::distance(curve, world))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1))
                 });
                 match (hit, shift) {
@@ -2270,7 +2693,7 @@ impl NodeCraftApp {
                 && let Some(p) = ui.input(|i| i.pointer.interact_pos())
             {
                 let world = self.view.to_world(viewport.min, p);
-                let reach = NOODLE_HIT / self.view.zoom;
+                let reach = t.noodle_hit / self.view.zoom;
                 if !curves.iter().any(|(_, curve, _)| noodle::distance(curve, world) <= reach) {
                     self.palette = Some(Palette::new(world, p));
                     self.turn_into = None;
@@ -2284,7 +2707,8 @@ impl NodeCraftApp {
             {
                 self.wiring = None;
             }
-            let moving = self.wiring.as_ref().and_then(|w| w.moving);
+            let moving = self.wiring.as_ref().and_then(|w| w.moving).or_else(|| self.key_wiring_moving());
+            self.edge_accessibility(ui.ctx(), canvas, &curves, viewport.min);
             // Widened by the halo so noodles just outside the edge still paint their stroke.
             let visible = self.view.visible_world(viewport).expand((t.wire_width_selected + t.wire_halo) / self.view.zoom);
             // Diagnostic-only: do not read options or flatten again while capture is off.
@@ -2295,6 +2719,25 @@ impl NodeCraftApp {
                 ui.ctx().tessellation_options(|options| metrics::visibility::Visibility::new(clip, pixels_per_point, options))
             });
             let mut visible_edges = if matches!(visibility, Some(None)) { None } else { Some(0usize) };
+            // The noodle under the pointer, within its hit band, is drawn wider and brighter with
+            // a pointing cursor (#1112), so it reads as something to click.
+            let hovered_edge = (!overlay_blocks
+                && !file_owns_input
+                && !file_menu_owns_input
+                && background.hovered()
+                && !background.dragged()
+                && self.wiring.is_none())
+            .then(|| ui.input(|i| i.pointer.hover_pos()))
+            .flatten()
+            .and_then(|p| {
+                let world = self.view.to_world(viewport.min, p);
+                let reach = t.noodle_hit / self.view.zoom;
+                curves.iter().map(|(id, curve, _)| (*id, noodle::distance(curve, world))).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1))
+            })
+            .map(|(id, _)| id);
+            if hovered_edge.is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             for (id, curve, modality) in &curves {
                 // The curve lies inside its control points' hull; skip ones entirely off screen.
                 if Some(*id) == moving || !Rect::from_points(curve).intersects(visible) {
@@ -2313,14 +2756,34 @@ impl NodeCraftApp {
                         egui::Stroke::new(t.wire_width_selected + t.wire_halo, t.card_stroke_selected),
                     ));
                 }
-                let width = if self.selection.contains_edge(*id) { t.wire_width_selected } else { t.wire_width };
-                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
-                    points,
-                    false,
-                    egui::Color32::TRANSPARENT,
-                    egui::Stroke::new(width, t.wire(*modality)),
-                ));
+                let hovered = hovered_edge == Some(*id);
+                let fed = current.feeds(canvas.edges().get(id));
+                // Where no light moves along it, the wire says by itself that its card runs.
+                let bright = fed && !current.moves();
+                let width = if self.selection.contains_edge(*id) {
+                    t.wire_width_selected
+                } else if hovered || bright {
+                    t.wire_width_hover
+                } else {
+                    t.wire_width
+                };
+                let color = t.wire(*modality);
+                // Beside a selection the wires it has nothing to do with stand back.
+                let touched = bright
+                    || self.selection.is_empty()
+                    || self.selection.contains_edge(*id)
+                    || canvas.edges().get(id).is_some_and(|edge| [&edge.from, &edge.to].iter().any(|end| self.selection.contains(end.node)));
+                let color = match (hovered, touched) {
+                    (true, _) => theme::State::Hovered.tint(color, t.card_stroke_selected),
+                    (false, true) => color,
+                    (false, false) => t.canvas_bg.lerp_to_gamma(color, t.wire_rest),
+                };
+                painter.add(egui::epaint::CubicBezierShape::from_points_stroke(points, false, egui::Color32::TRANSPARENT, egui::Stroke::new(width, color)));
+                if fed {
+                    current.paint(&painter, &points, viewport, t);
+                }
             }
+            current.go_on(ui.ctx());
             if visibility.is_some() {
                 self.frame_workload = Some(nodecraft_engine::perf::Workload {
                     visible_nodes: self.painted.len(),
@@ -2339,6 +2802,7 @@ impl NodeCraftApp {
             } else {
                 self.reordering = None;
             }
+            self.key_wiring_paint(ui, canvas, t);
             if let Some(wiring) = &self.wiring
                 && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
             {
@@ -2348,27 +2812,11 @@ impl NodeCraftApp {
                     self.palette = None;
                     self.turn_into = turn_into;
                 }
-                if notice.is_some() {
-                    self.notice = notice;
+                if let Some(notice) = notice {
+                    // A dropped wire the rules refused: the person can choose another port.
+                    self.notice = self.notices.warning(notice);
                 }
             }
-            match query {
-                Some(SelectQuery::Upstream) => self.selection.replace(selection::upstream(canvas, self.selection.nodes())),
-                Some(SelectQuery::Downstream) => self.selection.replace(selection::downstream(canvas, self.selection.nodes())),
-                Some(SelectQuery::Kind(kind)) => self.selection.replace(selection::of_kind(canvas, &kind)),
-                None => {}
-            }
-            split_after = split_request;
-            mask_after = mask_request;
-            layers_after = layers_request;
-            present_after = present_request;
-            reader_after = reader_request;
-            timeline_after = timeline_request;
-            element_after = element_request;
-            image_tool_after = image_tool_request;
-            element_library_after = element_library_request;
-            technique_after = technique_request;
-            style_after = style_request;
             if let Some(marquee) = &mut self.marquee
                 && !marquee.cancelled
                 && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
@@ -2391,103 +2839,51 @@ impl NodeCraftApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            #[cfg(not(target_arch = "wasm32"))]
             self.draw_people(ui, viewport, t);
         } else {
             self.selection.clear();
         }
+        // Applied after the cards, like their own drag pan below; `view_before` closes the
+        // palette for it there.
+        let scroll = self.scroll_gesture.finish(ui.ctx());
+        canvas::scroll(ui, viewport, &mut self.view, &self.canvas_prefs, scroll);
         // Drawn while a popup is open too, so its own aspect menu stays alive; it acts only
         // when nothing else owns the frame.
         let toolbar_live = !overlay_blocks && !file_owns_input && !file_menu_owns_input && !recovery_owns_input;
-        intents.extend(self.generation_toolbar(ui, viewport, toolbar_live));
-        intents.extend(self.result_save_toolbar(ui, viewport, toolbar_live));
-        self.image_viewer(ui.ctx());
-        self.pdf_reader(ui.ctx());
-        if let Some(action) = tag_action {
-            if let Err(error) = self.apply_tag_action(action) {
-                self.notice = Some(error.message);
-            }
-            ui.ctx().request_repaint();
+        intents.extend(self.card_toolbar(ui, viewport, toolbar_live));
+        if !self.over_form(app_mode::Over::Viewer) {
+            self.image_viewer(ui.ctx());
         }
-        if let Some(action) = field_action {
-            self.field_card_action(action);
-            ui.ctx().request_repaint();
+        if !self.over_form(app_mode::Over::Reader) {
+            self.pdf_reader(ui.ctx());
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((id, server)) = comfy_server_request
-            && let Err(error) = self.use_comfy_server(id, server)
-        {
-            self.notice = Some(error.message);
+        if let Some(action) = menu_action {
+            self.card_menu_action(ui.ctx(), action);
         }
         // Cards were painted before this frame's selection changes; show them without waiting for input.
-        if let Some(node) = comfy_mapping_request {
-            self.open_comfy_mapping(node);
-        }
         if self.selection != selected_before {
             ui.ctx().request_repaint();
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.wiring = None;
         }
-        if let Some((node, rows, columns)) = split_after {
-            self.split_grid(node, rows, columns, t);
-        }
-        if let Some(node) = reader_after {
-            self.open_reader(node);
-        }
-        if let Some(node) = layers_after {
-            let found = self.session.document().canvases().get(&self.canvas).and_then(|c| c.nodes().get(&node));
-            let kind = found.map(|n| n.kind.clone());
-            let shader_for = found.and_then(nodecraft_engine::shader_assist_cmds::written_for);
-            match (kind.as_deref(), shader_for) {
-                (Some(nodecraft_nodes::deck::ID), _) => self.open_deck_editor(node),
-                (Some(nodecraft_nodes::shader::ID), _) => self.open_shader_editor(node),
-                (_, Some(target)) => self.use_shader_answer(node, target),
-                _ => self.open_layer_editor(node),
-            }
-        }
-        match present_after {
-            Some(Some(node)) => self.open_presenter(node),
-            Some(None) => self.present_selection(),
-            None => {}
-        }
-        if let Some(node) = timeline_after {
-            self.open_timeline_editor(node);
-        }
-        if let Some(node) = mask_after {
-            self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));
-        }
-        if element_after {
-            self.make_element();
-        }
-        if let Some(request) = image_tool_after {
-            self.image_tool(request);
-        }
-        if let Some(action) = element_library_after {
-            self.element_library_action(action);
-        }
-        if let Some(action) = technique_after {
-            self.technique_action(action);
-        }
-        if let Some(action) = style_after {
-            self.style_action(action);
-        }
         if let Some((command, params)) = wire_command {
             match self.session.dispatch(command, &params) {
                 Ok(_) => self.notice = None,
-                Err(error) => self.notice = Some(error.message),
+                Err(error) => self.notice = self.notices.error(error.message),
             }
-        }
-        if let Some((mode, owner)) = layout_mode {
-            self.apply_layout_menu(ui.ctx(), mode, owner);
-        }
-        if let Some((node, owner)) = comment_target {
-            self.compose_on_node(ui.ctx(), node, Some(owner));
         }
         if let Some(id) = intents.iter().find_map(|(id, intent)| matches!(intent, Intent::Model).then_some(*id))
             && let Err(error) = self.open_model_picker(self.canvas, vec![id], self.session.revision())
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
+        }
+        if let Some((id, model)) = intents.iter().find_map(|(id, intent)| match intent {
+            Intent::ReplaceModel(model) => Some((*id, model.clone())),
+            _ => None,
+        }) && let Err(error) = self.review_model(id, &model)
+        {
+            self.notice = self.notices.error(error.message);
         }
         for (id, intent) in intents {
             // A model-opening click can make a text draft lose focus in this same pass.
@@ -2518,7 +2914,8 @@ impl NodeCraftApp {
                 },
                 Intent::Variations(count) => ("node.variations_set", json!({"canvas":self.canvas,"id":id,"count":count}), None),
                 Intent::VariationCards(cards) => ("canvas.set_variation_cards", json!({"canvas":self.canvas,"cards":cards}), None),
-                Intent::Model => continue,
+                Intent::Cache(enabled) => ("node.cache_set", json!({"canvas":self.canvas,"id":id,"enabled":enabled}), None),
+                Intent::Model | Intent::ReplaceModel(_) => continue,
                 Intent::Migrate => {
                     self.migrate_card(id);
                     continue;
@@ -2532,6 +2929,26 @@ impl NodeCraftApp {
                     }
                     continue;
                 }
+                Intent::ChooseExportFolder => {
+                    self.choose_card_folder(id);
+                    continue;
+                }
+                Intent::Export => {
+                    self.export_card(id);
+                    continue;
+                }
+                Intent::ExportZip => {
+                    self.export_card_zip(id, ui.ctx());
+                    continue;
+                }
+                Intent::IncludeRecipe(include) => {
+                    self.set_include_recipe(include);
+                    continue;
+                }
+                Intent::PreviewRecipe => {
+                    self.preview_card_recipes(id);
+                    continue;
+                }
                 Intent::Video(intent) => {
                     self.videos.act(ui.ctx(), id, intent);
                     continue;
@@ -2540,14 +2957,22 @@ impl NodeCraftApp {
                     self.audios.act(ui.ctx(), id, intent);
                     continue;
                 }
+                // Taken up in the card loop.
+                Intent::State(_) => continue,
                 Intent::KeepPartial | Intent::DiscardPartial => {
                     self.partial_intent(id, matches!(intent, Intent::KeepPartial));
+                    continue;
+                }
+                Intent::FromHere => {
+                    if let Err(error) = self.request_run(id, generate::RunKind::FromHere) {
+                        self.notice = self.notices.error(error.message);
+                    }
                     continue;
                 }
                 // After this pass's edits above it, so a prompt submitted with Cmd+Enter is quoted.
                 Intent::Generate => {
                     if let Err(error) = self.request_generate(id) {
-                        self.notice = Some(error.message);
+                        self.notice = self.notices.error(error.message);
                     }
                     continue;
                 }
@@ -2562,7 +2987,7 @@ impl NodeCraftApp {
                     }
                 }
                 Err(error) => {
-                    self.notice = Some(error.message.clone());
+                    self.notice = self.notices.error(error.message.clone());
                     if let Some(target) = editing
                         && let Some(editor) = self.editors.get_mut(&id)
                     {
@@ -2572,16 +2997,14 @@ impl NodeCraftApp {
             }
         }
         // After this pass's edits, like Generate, so the quote sees them.
-        if let Some(id) = refresh
-            && let Err(error) = self.request_run(id, generate::RunKind::Refresh)
-        {
-            self.notice = Some(error.message);
+        if let Some((id, act)) = act {
+            self.act_on_state(ui.ctx(), id, act);
         }
         if !ui.input(|i| i.pointer.primary_down())
             && let Some(drag) = self.drag.take()
             && let Err(error) = self.session.dispatch("node.move", &json!({"canvas":self.canvas,"id":drag.id,"pos":drag.pos,"gesture":drag.gesture}))
         {
-            self.notice = Some(error.message);
+            self.notice = self.notices.error(error.message);
         }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.marquee = None;
@@ -2597,6 +3020,9 @@ impl NodeCraftApp {
         if self.drag.is_some() || self.marquee.is_some() || self.wiring.is_some() || self.reordering.is_some() || self.view != view_before {
             self.palette = None;
         }
+        self.quote_one(ui.ctx(), &priced);
+        // First-run guidance on an empty canvas or beside a lone Text card (#1119).
+        self.empty_canvas(ui, viewport, canvas_blocks, t);
         if !self.model_frame_owned {
             self.drop_files(ui, viewport, t);
         }
@@ -2605,27 +3031,62 @@ impl NodeCraftApp {
             match open.show(ui.ctx(), &entries, t) {
                 palette::Outcome::Open => self.palette = Some(open),
                 palette::Outcome::Closed => {}
-                palette::Outcome::Chosen(palette::Target::Kind(kind)) => self.create_node(&kind, open.world),
+                // Recent remembers a choice only once it has run (#1121).
+                palette::Outcome::Chosen(palette::Target::Kind(kind)) => {
+                    let revision = self.session.revision();
+                    self.create_node(&kind, open.world, open.anywhere);
+                    if self.session.revision() != revision {
+                        palette::remember(ui.ctx(), &palette::Target::Kind(kind));
+                    }
+                }
                 palette::Outcome::Chosen(palette::Target::Command("perf.report")) => match self.session.dispatch("perf.report", &json!({})) {
                     // The report is for reading elsewhere: put it on the clipboard.
                     Ok(report) => {
                         ui.ctx().copy_text(serde_json::to_string_pretty(&report).unwrap_or_default());
-                        self.notice = Some("Performance report copied to the clipboard.".into());
+                        self.notify(notices::NoticeKind::Success, "Performance report copied to the clipboard.");
+                        palette::remember(ui.ctx(), &palette::Target::Command("perf.report"));
                     }
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                 },
-                palette::Outcome::Chosen(palette::Target::Command(id)) => {
+                // A panel shows the numbers; the command itself is for other callers.
+                palette::Outcome::Chosen(palette::Target::Command("project.storage")) => {
+                    self.project_storage.open();
+                    palette::remember(ui.ctx(), &palette::Target::Command("project.storage"));
+                }
+                palette::Outcome::Chosen(palette::Target::Command("recovery.list")) => {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if matches!(id, "file.open" | "file.save" | "file.save_as") {
-                        self.begin_file(id, ui.ctx());
-                    } else {
-                        self.dispatch_live_palette_command(ui.ctx(), id);
-                    }
+                    self.open_recovery_window(ui.ctx());
                     #[cfg(target_arch = "wasm32")]
-                    if matches!(id, "file.open" | "file.save" | "file.save_as") {
-                        self.web_file(id, ui.ctx());
+                    self.notify(NoticeKind::Info, "In the browser, NodeCraft asks about unsaved work when the page opens.");
+                    palette::remember(ui.ctx(), &palette::Target::Command("recovery.list"));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                palette::Outcome::Chosen(palette::Target::Command(id @ ("backup.create" | "backup.restore"))) => {
+                    if id == "backup.create" {
+                        self.open_back_up()
                     } else {
-                        self.dispatch_live_palette_command(ui.ctx(), id);
+                        self.open_restore_backup()
+                    }
+                    palette::remember(ui.ctx(), &palette::Target::Command(id));
+                }
+                // Its window shows what would be saved, and asks for a folder or a ZIP (#1224).
+                palette::Outcome::Chosen(palette::Target::Command("export.results_zip")) => {
+                    self.start_results_save(None);
+                    palette::remember(ui.ctx(), &palette::Target::Command("export.results_zip"));
+                }
+                palette::Outcome::Chosen(palette::Target::Command(id)) => {
+                    // These ask first, for a file or about unsaved changes, as their menu entries do.
+                    let ran = if matches!(id, "file.new" | "file.open" | "file.save" | "file.save_as") {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let started = self.begin_file(id, ui.ctx());
+                        #[cfg(target_arch = "wasm32")]
+                        let started = self.web_file(id, ui.ctx());
+                        started
+                    } else {
+                        self.dispatch_live_palette_command(ui.ctx(), id)
+                    };
+                    if ran {
+                        palette::remember(ui.ctx(), &palette::Target::Command(id));
                     }
                 }
             }
@@ -2638,35 +3099,24 @@ impl NodeCraftApp {
             }
         }
         // All document-changing frame effects precede the last-check stamp test and paint.
-        self.show_notices(ui, viewport, t);
+        self.show_notices(ui, t);
         #[cfg(not(target_arch = "wasm32"))]
-        self.show_update_banner(ui, viewport, t);
+        self.show_update_banner(ui, t);
         self.navigation.finish_frame(ui.ctx());
         self.tag_focused = self.tag_filter.open && ui.ctx().memory(|m| m.focused()).is_some_and(|id| self.tag_focus_ids.contains(&id));
         self.search_focused = ui.ctx().memory(|m| m.focused()) == Some(self.search_input_id());
         self.bulk.finish_frame(ui.ctx());
         self.text_focused = canvas::text_input_focused(ui.ctx());
         self.last_text_focus = self.text_focused.then(|| ui.ctx().memory(|m| m.focused())).flatten();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.file_button(ui, t);
-        #[cfg(target_arch = "wasm32")]
-        self.web_file_button(ui, t);
-        let changes = self.keys.show(ui.ctx(), &mut self.session, &self.key_accounts, t);
-        self.save_accounts(changes);
-        self.plugin_panel.show(ui.ctx(), &mut self.session, t);
-        self.browser_providers_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.comfy_server_panel(ui.ctx(), t);
+        self.arrange_dock(ui.ctx());
+        self.publish_floating_bounds(ui.ctx());
+        self.shared_panels(ui.ctx(), t);
+        self.dock_drawn(ui.ctx());
         self.comfy_mapping_window(ui.ctx(), t);
-        self.budgets_panel(ui.ctx(), t);
-        self.queue_panel(ui.ctx(), t);
-        self.share_panel(ui.ctx(), t);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.ownership_panel(ui.ctx(), t);
-        self.sheets_panel(ui.ctx(), t);
-        self.techniques_panel(ui.ctx(), t);
-        self.elements_panel(ui.ctx(), t);
+        self.publishing_window(ui.ctx(), t);
+        self.batch_review_window(ui.ctx(), t);
         self.shader_editor_window(ui.ctx(), t);
+        self.cover_navigation(ui.ctx(), true);
         // Floating UI must lay out before final quick-add admission, including a Window's first
         // sizing pass. Keep Keys rendering/polling exactly once, in its existing place.
         // `minimap_press` is this frame's frozen minimap admission (#361): held minimap input owns
@@ -2680,6 +3130,36 @@ impl NodeCraftApp {
             self.quick_add(ui, viewport, minimap_press.unwrap_or_default(), model_blocks, bulk_blocks);
         }
         ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = surrender_focus_on);
+    }
+
+    /// Every panel the bars and the project menu open, on a canvas and on a sheet alike. Only the windows that
+    /// edit a card of the open canvas are drawn elsewhere.
+    fn shared_panels(&mut self, ctx: &egui::Context, t: &Tokens) {
+        self.keys_panel(ctx, t);
+        self.plugin_panel.show(ctx, &mut self.session, t);
+        self.browser_providers_panel(ctx, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.comfy_server_panel(ctx, t);
+        self.budgets_panel(ctx, t);
+        self.spending_panel(ctx, t);
+        self.project_storage_panel(ctx, t);
+        self.versions_panel(ctx, t);
+        if !self.over_form(app_mode::Over::Details) {
+            self.details_panel(ctx, t);
+        }
+        if !self.over_form(app_mode::Over::Settings) {
+            self.settings_panel(ctx, t);
+        }
+        self.automation_panel(ctx, t);
+        self.diagnostics_panel(ctx, t);
+        self.queue_panel(ctx, t);
+        self.share_panel(ctx, t);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ownership_panel(ctx, t);
+        self.canvases_panel(ctx, t);
+        self.techniques_panel(ctx, t);
+        self.elements_panel(ctx, t);
+        self.shortcuts_panel(ctx, t);
     }
 
     /// Hosts embedding floating Windows must lay them out before this app's final admission.
@@ -2696,8 +3176,8 @@ impl NodeCraftApp {
             layer == canvas
                 // Canvas-owned navigation is not a floating Window, so quick-add over a visible
                 // minimap stays available; a *held* minimap gesture is refused by the busy gate.
-                || layer == egui::LayerId::new(egui::Order::Foreground, ui.id().with("navigation_overlay"))
-                || (layer.order == canvas.order && self.painted.keys().any(|id| layer.id == ui.id().with(("node_layer", *id))))
+                || shell::zoom_pill::ids(ui.id()).iter().any(|id| layer == egui::LayerId::new(egui::Order::Foreground, *id))
+                || (layer.order == canvas.order && self.painted.keys().any(|id| layer == card::layer(canvas, *id)))
         };
         if ui.ctx().layer_id_at(pointer).is_some_and(|layer| layer.order >= canvas.order && !canvas_family(layer)) {
             return false;
@@ -2718,6 +3198,76 @@ impl NodeCraftApp {
                 !rect.is_finite() || rect.contains(pointer)
             })
         })
+    }
+
+    /// Which open tool panel this frame's Escape closes: the frontmost in sight of Workflow fields,
+    /// Publish as Technique, Batch items, Keyboard shortcuts and the image viewer, when nothing else owns the key. One that a docked
+    /// panel lies over stays, as Escape doesn't close that. Every other Escape owner comes first: a
+    /// question, a popup, the quick-add palette or Turn into, a text field (Escape leaves it
+    /// first), the keyboard connect flow, Search (unless something blocks it), Discussions, the
+    /// Tag filter while it has the focus, any drag or gesture (card, box, wire, reorder, field,
+    /// comment pin, minimap, a slider) and a browser file read. The key is consumed, so the
+    /// canvas doesn't also act on it.
+    ///
+    /// On a sheet only the shared panels are drawn, so there Escape closes Keyboard shortcuts
+    /// alone, once a field, a menu and a drag have had it ([`Self::take_sheet_escape`]).
+    fn take_tool_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        let reading = self.web_drop.is_some();
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        let reading = false;
+        // Search and the Tag filter take Escape only when they can: open Search not blocked by
+        // something else, a Tag filter holding the keyboard focus.
+        let search = self.search.open && !self.search_context(ctx).blocked;
+        let owned = blocked
+            || self.text_focused
+            || canvas::text_input_focused(ctx)
+            || egui::Popup::is_any_open(ctx)
+            || ctx.dragged_id().is_some()
+            || self.palette.is_some()
+            || self.turn_into.is_some()
+            || self.key_wiring.is_some()
+            || search
+            || self.comments.open
+            || self.comments.drag.is_some()
+            || self.comments.gesture_cancelled
+            || self.tag_owns_focus(ctx)
+            || self.drag.is_some()
+            || self.marquee.is_some()
+            || self.wiring.is_some()
+            || self.reordering.is_some()
+            || self.fields.drag.is_some()
+            || self.navigation.pointer_owned
+            || self.navigation.drag.is_some()
+            || self.drop_pointer_owned()
+            || reading;
+        if owned {
+            return None;
+        }
+        let open = [
+            self.comfy_mapping.as_ref().map(|editor| (ToolEscape::Mapping, editor.panel_id())),
+            self.publishing.as_ref().map(|publishing| (ToolEscape::Publishing, publishing.panel_id())),
+            self.batch_review.as_ref().map(|_| (ToolEscape::Batch, egui::Id::new(batch_review::BATCH_REVIEW_ID))),
+            self.shortcuts_open.then(|| (ToolEscape::Shortcuts, egui::Id::new(shortcuts::PANEL_ID))),
+            self.viewer.map(|_| (ToolEscape::Viewer, egui::Id::new(viewer::PANEL))),
+        ];
+        let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+        // One that can't be seen isn't what the person means to close, and may hold what they typed.
+        // `covered` asks egui too, so never from inside `memory`: that holds egui's lock, and a worker
+        // asking for a frame in between would leave both waiting for ever.
+        let open = open.into_iter().flatten().filter(|(_, id)| !crate::floating::covered(ctx, *id));
+        let (tool, _) = open.max_by_key(|(_, id)| order.iter().position(|layer| *layer == crate::floating::layer(*id)))?;
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(tool)
+    }
+
+    /// [`Self::take_tool_escape`] on a sheet: the canvas's search, comments and gestures aren't
+    /// there to own the key, and its other tool panels aren't drawn.
+    fn take_sheet_escape(&mut self, ctx: &egui::Context, blocked: bool) -> Option<ToolEscape> {
+        let owned = blocked || self.text_focused || canvas::text_input_focused(ctx) || egui::Popup::is_any_open(ctx) || ctx.dragged_id().is_some();
+        if owned || !self.shortcuts_open || crate::floating::covered(ctx, egui::Id::new(shortcuts::PANEL_ID)) {
+            return None;
+        }
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)).then_some(ToolEscape::Shortcuts)
     }
 
     /// What every plan §2.1 canvas letter yields to, so that quick-add (#267) and the prompt
@@ -2799,16 +3349,28 @@ impl NodeCraftApp {
         let kind = kind.to_owned();
         ui.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Key { key: k, modifiers: m, .. } if *k == key && *m == modifiers)));
         let at = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p)).unwrap_or(viewport.center());
-        self.create_node(&kind, self.view.to_world(viewport.min, at));
+        self.create_node(&kind, self.view.to_world(viewport.min, at), false);
         ui.ctx().request_repaint();
     }
 
-    /// Stops new quotes and runs using an adapter that captured the previous key.
-    fn forget_key_adapters(&mut self) {
-        if let Some(runs) = &mut self.runs
-            && let Err(error) = runs.forget_adapters(&mut self.session)
-        {
-            self.notice = Some(error.message);
+    /// Stops new quotes and runs using an adapter that captured the previous key, and gives runs that
+    /// go on one with the new key. `accounts` are those whose key changed. A run that was pressed for and
+    /// still waits for its provider asks now, whoever changed the key.
+    fn forget_key_adapters(&mut self, accounts: &[String]) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if let Some(changed) = &self.key_changes {
+            changed.done(accounts);
+        }
+        self.start_at_once.forget_press();
+        if let Some(confirm) = &mut self.run_confirm {
+            confirm.keys_changed();
+        }
+        let settings = self.provider_settings();
+        let Some(runs) = &mut self.runs else { return };
+        let forgotten = runs.forget_adapters(&mut self.session);
+        runs.keys_changed(accounts, &settings);
+        if let Err(error) = forgotten {
+            self.notice = self.notices.error(error.message);
         }
     }
 
@@ -2821,46 +3383,123 @@ impl NodeCraftApp {
         if let Some(results) = &self.key_results {
             self.keys.tick(ctx.input(|i| i.time));
             let (changes, others) = self.keys.receive(results.drain());
-            let changed_elsewhere = others.iter().any(|outcome| {
-                use nodecraft_engine::secrets::KeyOperation;
-                outcome.result.is_ok() && matches!(outcome.operation, KeyOperation::Set | KeyOperation::Remove)
-            });
+            let changed_elsewhere: Vec<String> = others
+                .iter()
+                .filter(|outcome| {
+                    use nodecraft_engine::secrets::KeyOperation;
+                    outcome.result.is_ok() && matches!(outcome.operation, KeyOperation::Set | KeyOperation::Remove)
+                })
+                .map(|outcome| outcome.account.clone())
+                .collect();
             // The panel owns its rows, but a command from another caller also changes the
             // keychain. Never inspect or log a key, only the success and operation kind.
             self.save_accounts(changes);
-            if changed_elsewhere {
-                self.forget_key_adapters();
+            if !changed_elsewhere.is_empty() {
+                self.forget_key_adapters(&changed_elsewhere);
+                let (now, note) = (now_ms(), |keys: &mut nodecraft_engine::settings::KeySettings, now| {
+                    changed_elsewhere.iter().for_each(|account| keys.note_changed(account, now));
+                });
+                note(&mut self.key_accounts, now);
+                if let Some(store) = &mut self.store {
+                    store.update(|settings| note(&mut settings.keys, now));
+                }
             }
             if self.keys.is_waiting() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            } else if self.keys.is_following() {
+                // A request past its timeout may still be answered (an unlock prompt accepted
+                // late); keep looking for that answer, without drawing at full rate.
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
         }
         #[cfg(any(test, target_arch = "wasm32"))]
-        if self.key_changes.as_ref().is_some_and(|changed| changed.take()) {
-            self.forget_key_adapters();
+        self.take_key_changes();
+    }
+
+    /// Deals with keys that a browser command stored or removed, which the keys panel said nothing of.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn take_key_changes(&mut self) {
+        let accounts = self.key_changes.as_ref().map(|changed| changed.take()).unwrap_or_default();
+        if !accounts.is_empty() {
+            self.forget_key_adapters(&accounts);
         }
     }
 
     /// Keeps the remembered account names in settings in step with the keychain.
     /// Records keys saved or deleted, from the keychain's answers or the browser's at once (from
     /// any view's panel); adapters read their keys again.
+    /// A key found by a check changes no key, so adapters keep theirs. The panel reserves room
+    /// before writing a new account's key, so the list is full here only if settings changed
+    /// underneath it; the notice then says the account won't be listed after a restart.
     fn save_accounts(&mut self, changes: Vec<crate::keys::AccountChange>) {
+        use crate::keys::AccountChange;
         if changes.is_empty() {
             return;
         }
-        self.forget_key_adapters();
+        let replaced: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                AccountChange::Remember(account) | AccountChange::Forget(account) => Some(account.as_str().to_owned()),
+                AccountChange::Found(_) => None,
+            })
+            .collect();
+        if !replaced.is_empty() {
+            self.forget_key_adapters(&replaced);
+        }
+        // A key found by a check may not take a place held for a new account still being saved.
+        let reserved = self.keys.reserved();
+        let now = now_ms();
         let apply = |keys: &mut nodecraft_engine::settings::KeySettings| {
+            let mut refused: Vec<String> = Vec::new();
             for change in &changes {
                 match change {
-                    crate::keys::AccountChange::Remember(account) => keys.remember(account),
-                    crate::keys::AccountChange::Forget(account) => keys.forget(account),
+                    AccountChange::Remember(account) => {
+                        if !keys.remember(account) {
+                            refused.push(account.as_str().to_owned());
+                        }
+                    }
+                    AccountChange::Found(account) => {
+                        if !(keys.admits(account, &reserved) && keys.remember(account)) {
+                            refused.push(account.as_str().to_owned());
+                        }
+                    }
+                    AccountChange::Forget(account) => keys.forget(account),
                 }
             }
+            // The other windows read these keys again.
+            replaced.iter().for_each(|account| keys.note_changed(account, now));
+            refused
         };
-        apply(&mut self.key_accounts);
+        let before = self.key_accounts.clone();
+        let refused = apply(&mut self.key_accounts);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(store) = &mut self.store {
-            store.update(|settings| apply(&mut settings.keys));
+        if self.key_accounts != before
+            && let Some(store) = &mut self.store
+        {
+            store.update(|settings| {
+                apply(&mut settings.keys);
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = before;
+        let saved: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                AccountChange::Remember(account) => Some(account.as_str().to_owned()),
+                AccountChange::Found(_) | AccountChange::Forget(_) => None,
+            })
+            .collect();
+        if !saved.is_empty() {
+            self.keys_saved(&saved);
+        }
+        if !refused.is_empty() {
+            let (keys, them) = if refused.len() == 1 { ("key", "it") } else { ("keys", "they") };
+            self.keys.notice = Some(format!(
+                "The {keys} for {} {} stored, but NodeCraft can list at most {} accounts, so {them} won't be listed after a restart. Remove an account you no longer use.",
+                refused.join(", "),
+                if refused.len() == 1 { "is" } else { "are" },
+                nodecraft_engine::settings::KeySettings::MAX_ACCOUNTS
+            ));
         }
     }
     /// Delete the selection (nodes, noodles and the selected field) in one undo step, skipping
@@ -2879,7 +3518,7 @@ impl NodeCraftApp {
                 self.selection.clear();
                 self.fields.selected = None;
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -2888,23 +3527,23 @@ impl NodeCraftApp {
         clipboard::checked_payload(&self.session, self.canvas, &self.selection)
     }
     fn paste_target(&self, ui: &egui::Ui, t: &Tokens) -> Option<Pos2> {
-        let usable = self.navigation.usable(self.viewport, t);
+        let usable = self.usable_canvas(t);
         if !canvas::valid_rect(usable) {
             return None;
         }
-        let overlay = crate::navigation::layout(self.viewport, self.navigation.visible, t).overlay;
+        let overlay = crate::navigation::layout(self.beside_dock(), self.navigation.visible, t).overlay;
         let screen = ui.input(|i| i.pointer.hover_pos()).filter(|p| self.viewport.contains(*p) && !overlay.contains(*p)).unwrap_or_else(|| usable.center());
         let world = self.view.to_world(self.viewport.min, screen);
         world.is_finite().then_some(world)
     }
     fn duplicate_payload(&mut self, payload: clipboard::Payload, t: &Tokens) {
-        if let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, n, t)) {
+        if let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, self.canvas, n, t)) {
             self.paste(payload, centre + Vec2::splat(t.duplicate_offset));
         }
     }
     fn cut_payload(&mut self, ctx: &egui::Context, payload: clipboard::Payload, text: String) {
         let nodes: Vec<_> = payload.nodes.iter().map(|node| node.id).collect();
-        let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, n, self.theme.tokens())) else {
+        let Some(centre) = clipboard::group_centre(&payload.nodes, |n| payload_rect(&self.session, self.canvas, n, self.theme.tokens())) else {
             return;
         };
         let Some((pasted, edges)) = clipboard::place(
@@ -2912,10 +3551,10 @@ impl NodeCraftApp {
             self.canvas,
             payload,
             centre,
-            |n| payload_rect(&self.session, n, self.theme.tokens()),
+            |n| payload_rect(&self.session, self.canvas, n, self.theme.tokens()),
             self.session.revision(),
         ) else {
-            self.notice = Some("Couldn't prepare the cut roundtrip; copy fewer nodes or check their stored data.".into());
+            self.notice = self.notices.error("Couldn't prepare the cut roundtrip; copy fewer cards or check their stored data.");
             return;
         };
         match self.session.dispatch_clipboard_cut(&json!({"canvas":self.canvas,"nodes":nodes}), &json!({"canvas":self.canvas,"nodes":pasted,"edges":edges})) {
@@ -2924,15 +3563,22 @@ impl NodeCraftApp {
                 self.selection.clear();
                 self.notice = None;
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
     /// Paste copied nodes centred on `centre` (one undo step) and select them.
     fn paste(&mut self, payload: clipboard::Payload, centre: Pos2) {
         let t = self.theme.tokens();
-        let placed = clipboard::place(self.session.document(), self.canvas, payload, centre, |n| payload_rect(&self.session, n, t), self.session.revision());
+        let placed = clipboard::place(
+            self.session.document(),
+            self.canvas,
+            payload,
+            centre,
+            |n| payload_rect(&self.session, self.canvas, n, t),
+            self.session.revision(),
+        );
         let Some((nodes, edges)) = placed else {
-            self.notice = Some("Couldn't prepare the pasted nodes; copy fewer nodes or check their stored data.".into());
+            self.notice = self.notices.error("Couldn't prepare the pasted cards; copy fewer cards or check their stored data.");
             return;
         };
         let pasted: std::collections::BTreeSet<NodeId> = nodes.iter().map(|n| n.id).collect();
@@ -2941,7 +3587,7 @@ impl NodeCraftApp {
                 self.notice = None;
                 self.selection.replace(pasted);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -2953,6 +3599,18 @@ impl NodeCraftApp {
             HistoryIntent::Previous => ("history.previous", at),
             HistoryIntent::Next => ("history.next", at),
             HistoryIntent::Clear => ("history.clear", at),
+            HistoryIntent::Choose(card) => {
+                self.choose_results(card);
+                return None;
+            }
+            HistoryIntent::Tick(generation) => {
+                self.tick_result(id, generation);
+                return None;
+            }
+            HistoryIntent::Continue(only) => {
+                self.continue_chosen(only.map(|generation| (id, generation)), t);
+                return None;
+            }
             HistoryIntent::Select(generation) => ("history.select", json!({"canvas": self.canvas, "id": id, "generation": generation})),
             HistoryIntent::Delete(generation) => ("history.delete", json!({"canvas": self.canvas, "id": id, "generation": generation})),
             HistoryIntent::Extract { generation, port, item } => {
@@ -2960,7 +3618,7 @@ impl NodeCraftApp {
                 let canvas = document.canvases().get(&self.canvas)?;
                 let source = canvas.nodes().get(&id)?;
                 let Some(node) = ids::node_id(document, ("extract", id, generation, self.session.revision())) else {
-                    self.notice = Some("Couldn't find a free id for the extracted result".into());
+                    self.notice = self.notices.error("Couldn't find a free id for the extracted result");
                     return None;
                 };
                 let mut params = json!({"canvas": self.canvas, "id": id, "generation": generation, "node": node, "pos": source.pos});
@@ -2973,12 +3631,12 @@ impl NodeCraftApp {
                 let extracted = match self.session.preview_created_node("history.extract", &params, node) {
                     Ok(extracted) => extracted,
                     Err(error) => {
-                        self.notice = Some(error.message);
+                        self.notice = self.notices.error(error.message);
                         return None;
                     }
                 };
-                let size = payload_rect(&self.session, &extracted, t).size();
-                let source_rect = payload_rect(&self.session, source, t);
+                let size = payload_rect(&self.session, self.canvas, &extracted, t).size();
+                let source_rect = payload_rect(&self.session, self.canvas, source, t);
                 let x = source_rect.right() + t.card_padding * 4.0;
                 let step = size.y + t.card_padding * 2.0;
                 // Resolve neighboring columns once, not every schema for every candidate row.
@@ -2986,10 +3644,10 @@ impl NodeCraftApp {
                     .nodes()
                     .values()
                     .filter(|existing| existing.pos.x < x + size.x + t.card_padding && existing.pos.x + t.card_width > x - t.card_padding)
-                    .map(|existing| payload_rect(&self.session, existing, t))
+                    .map(|existing| payload_rect(&self.session, self.canvas, existing, t))
                     .collect();
                 let taken = |y: f32| {
-                    let candidate = Rect::from_min_size(Pos2::new(x, y), size).expand(t.card_padding);
+                    let candidate = card::place(nodecraft_graph::Position { x, y }, size, t).expand(t.card_padding);
                     occupied.iter().any(|rect| candidate.intersects(*rect))
                 };
                 let y = (0..64u8).map(|row| source.pos.y + f32::from(row) * step).find(|y| !taken(*y)).unwrap_or(source.pos.y);
@@ -3000,8 +3658,30 @@ impl NodeCraftApp {
                 self.start_export(self.canvas, id, generation, port, item, &name);
                 return None;
             }
+            HistoryIntent::IncludeRecipe(include) => {
+                self.include_recipe_chosen(include);
+                return None;
+            }
+            HistoryIntent::PreviewRecipe { generation, port, item, name } => {
+                self.preview_recipes(vec![(name, export::export_params(self.canvas, id, generation, port, item))]);
+                return None;
+            }
             HistoryIntent::SaveToFolder { generation, port, item } => {
                 self.start_results_save(Some(vec![nodecraft_engine::results_export::ResultSelector { node: id, generation, port, item }]));
+                return None;
+            }
+            HistoryIntent::Details { generation, port, item } => {
+                self.open_details_of(id, generation, port.as_deref(), item);
+                return None;
+            }
+            HistoryIntent::View(generation) => {
+                let spot = self.spot_of(id, generation);
+                self.view_picture(id, spot, None);
+                return None;
+            }
+            HistoryIntent::Compare(generation) => {
+                let second = self.spot_of(id, generation);
+                self.view_picture(id, None, second);
                 return None;
             }
             HistoryIntent::Copy { generation, port, item } => {
@@ -3026,13 +3706,13 @@ impl NodeCraftApp {
         let mut values = BTreeMap::new();
         values.insert("text".to_owned(), Value::Text(text.to_owned()));
         let node = ids::node_id(self.session.document(), ("paste-text", self.session.revision(), text.len()))
-            .ok_or_else(|| "Couldn't allocate a node id; try again.".to_owned())
+            .ok_or_else(|| "Couldn't make an ID for the new card; try again.".to_owned())
             .and_then(|id| {
                 self.session.kinds().get("source.text").and_then(|kind| kind.instantiate_instance(id, BTreeMap::new(), &values)).map_err(|error| error.message)
             });
         match node {
             Ok(mut node) => {
-                let rect = payload_rect(&self.session, &node, t);
+                let rect = payload_rect(&self.session, self.canvas, &node, t);
                 let shift = centre - rect.center();
                 node.pos = nodecraft_graph::Position { x: node.pos.x + shift.x, y: node.pos.y + shift.y };
                 let id = node.id;
@@ -3041,10 +3721,10 @@ impl NodeCraftApp {
                         self.notice = None;
                         self.selection.only(id);
                     }
-                    Err(error) => self.notice = Some(error.message),
+                    Err(error) => self.notice = self.notices.error(error.message),
                 }
             }
-            Err(message) => self.notice = Some(message),
+            Err(message) => self.notice = self.notices.error(message),
         }
     }
 
@@ -3074,7 +3754,8 @@ impl NodeCraftApp {
         };
         node.pos = pos;
         let admitted = admission::admit_uncached(&self.session, &node);
-        let size = card::world_size_with_roles(&node, admitted.as_ref().map(|a| a.descriptor.as_ref()), admitted.as_ref().map(|a| &a.roles), t);
+        let canvas = self.session.document().canvases().get(&self.canvas);
+        let size = card::size(&node, &admission::basis(canvas, None, &node, admitted.as_ref()), t);
         let anchor = match port {
             Some((side, name)) => {
                 let ports = match side {
@@ -3084,38 +3765,43 @@ impl NodeCraftApp {
                 let index = ports
                     .iter()
                     .position(|port| port.name == name)
-                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "That node's compatible port is unavailable."))?;
-                Some(noodle::anchor(Rect::from_min_size(Pos2::ZERO, size), side, index, ports.len()).to_vec2())
+                    .ok_or_else(|| Error::new(ErrorKind::Conflict, "That card's compatible port is unavailable."))?;
+                Some(noodle::anchor(card::place(Default::default(), size, t), side, index, ports.len()).to_vec2())
             }
             None => None,
         };
         Ok((size, anchor))
     }
 
-    /// Create a node of `kind` centred on `world`, select it, and report failures as a notice.
-    fn create_node(&mut self, kind: &str, world: Pos2) {
+    /// Create a node of `kind` centred on `world`, or with `anywhere` at the free spot nearest to
+    /// it, select it, and report failures as a notice.
+    fn create_node(&mut self, kind: &str, world: Pos2, anywhere: bool) {
         let t = self.theme.tokens();
         let pos = nodecraft_graph::Position { x: world.x - t.card_width * 0.5, y: world.y - t.card_min_height * 0.5 };
         let seed = (kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let Some(id) = ids::node_id(self.session.document(), seed) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         // Keep id allocation stable, but center the actual default card, not the old baseline.
         let size = match self.creation_size(kind, id, pos, None, t) {
             Ok(size) => size,
             Err(error) => {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         };
-        let pos = nodecraft_graph::Position { x: world.x - size.x * 0.5, y: world.y - size.y * 0.5 };
+        let world = if anywhere { self.free_spot(world, size) } else { world };
+        let pos = card::position(world - size * 0.5, t);
         match self.session.dispatch("node.create", &json!({"canvas": self.canvas, "id": id, "kind": kind, "pos": pos})) {
             Ok(_) => {
                 self.notice = None;
                 self.selection.only(id);
+                if anywhere {
+                    self.bring_into_view(&[id]);
+                }
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
@@ -3133,7 +3819,7 @@ impl NodeCraftApp {
                     .or_else(|| self.input_ports.get(node).iter().find(|port| port.name == menu.anchor.port).map(|port| port.port_type))
             });
             let Some(current) = current else {
-                self.notice = Some("That input changed or was removed. Drag a new connection to continue.".into());
+                self.notice = self.notices.warning("That input changed or was removed. Drag a new connection to continue.");
                 return;
             };
             current
@@ -3148,7 +3834,7 @@ impl NodeCraftApp {
             match current {
                 Ok(port_type) => port_type,
                 Err(error) => {
-                    self.notice = Some(error.message);
+                    self.notice = self.notices.error(error.message);
                     return;
                 }
             }
@@ -3158,25 +3844,25 @@ impl NodeCraftApp {
         let document = self.session.document();
         let seed = ("turn-into", kind, self.session.revision(), pos.x.to_bits(), pos.y.to_bits());
         let (Some(id), Some(edge)) = (ids::node_id(document, seed), ids::edge_id(document, seed)) else {
-            self.notice = Some("Couldn't allocate a node id; try again.".into());
+            self.notice = self.notices.error("Couldn't make an ID for the new card; try again.");
             return;
         };
         let (size, anchor) = match self.creation_geometry(kind, id, pos, Some((menu.side, port_type)), t) {
             Ok(geometry) => geometry,
             Err(error) => {
-                self.notice = Some(error.message);
+                self.notice = self.notices.error(error.message);
                 return;
             }
         };
         let pos = if menu.side == Side::Input {
             let Some(anchor) = anchor else {
-                self.notice = Some("That node's compatible port is unavailable.".into());
+                self.notice = self.notices.warning("That card's compatible port is unavailable.");
                 return;
             };
             nodecraft_graph::Position { x: menu.world.x - anchor.x, y: menu.world.y - anchor.y }
         } else {
             // Preserve the existing downstream-placement convention.
-            nodecraft_graph::Position { x: menu.world.x, y: menu.world.y - size.y * 0.5 }
+            card::position(menu.world - Vec2::new(0.0, size.y * 0.5), t)
         };
         let mut params = json!({"canvas": self.canvas, "id": id, "kind": kind, "pos": pos, "edge": edge});
         params[if menu.side == Side::Input { "to" } else { "from" }] = json!(menu.anchor);
@@ -3185,37 +3871,69 @@ impl NodeCraftApp {
                 self.notice = None;
                 self.selection.only(id);
             }
-            Err(error) => self.notice = Some(error.message),
+            Err(error) => self.notice = self.notices.error(error.message),
         }
     }
 
-    /// What the palette offers: every node kind, then every command that runs without
-    /// parameters right now, plus the active canvas staleness query.
+    /// What the palette offers, in listing order (#1121): every node kind, every command that
+    /// runs without parameters (or with the active canvas), and those that can't run now with
+    /// the reason their `enabled` gives.
     fn palette_entries(&self) -> Vec<palette::Entry> {
-        let mut kinds: Vec<palette::Entry> = self
-            .session
-            .kinds()
-            .descriptors()
-            .map(|d| palette::Entry { target: palette::Target::Kind(d.id.clone()), label: d.label.clone(), shortcut: d.quick_add.clone() })
-            .collect();
-        kinds.sort_by(|a, b| a.label.cmp(&b.label));
-        let commands = self
-            .session
-            .registry()
-            .specs()
-            .filter(|spec| {
-                // Live view commands are admitted separately with fresh shell context.
-                if Self::is_navigation_command(spec.id) {
-                    return false;
+        let mut entries: Vec<palette::Entry> = self.session.kinds().descriptors().map(palette::Entry::kind).collect();
+        for spec in self.session.registry().specs() {
+            // It is what the window of `export.results_zip` shows first.
+            if spec.id == "export.results_zip_plan" {
+                continue;
+            }
+            // The panel shows them.
+            if spec.id == nodecraft_engine::settings_cmds::GET {
+                continue;
+            }
+            // Named like its row in the project menu, which opens the same window.
+            if spec.id == "export.results_zip" {
+                entries.push(palette::Entry { label: shell::project_menu::RESULTS.trim_end_matches('…').to_owned(), ..palette::Entry::command(spec, None) });
+                continue;
+            }
+            // Live view commands are admitted separately with fresh shell context.
+            if Self::is_navigation_command(spec.id) || spec.id == nodecraft_engine::shell_view_cmds::PALETTE {
+                continue;
+            }
+            // They ask for the rest when chosen.
+            if matches!(spec.id, "file.new" | "file.open" | "file.save" | "file.save_as") {
+                if self.session.file_status().available {
+                    let entry = palette::Entry::command(spec, None);
+                    entries.push(palette::Entry { shortcut: shown_shortcut(spec).map(str::to_owned), ..entry });
                 }
-                // They pick their file when chosen.
-                if matches!(spec.id, "file.open" | "file.save" | "file.save_as") {
-                    return self.session.file_status().available;
-                }
-                self.session.enabled(spec.id, &self.palette_command_params(spec.id)).is_ok()
-            })
-            .map(|spec| palette::Entry { target: palette::Target::Command(spec.id), label: spec.label.to_owned(), shortcut: spec.shortcut.map(str::to_owned) });
-        kinds.into_iter().chain(commands).collect()
+                continue;
+            }
+            // They ask for the rest in a window of their own.
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(spec.id, "backup.create" | "backup.restore") {
+                entries.push(palette::Entry::command(spec, None));
+                continue;
+            }
+            let params = self.palette_command_params(spec.id);
+            if !palette::takes(spec, &params) {
+                continue;
+            }
+            if spec.id == nodecraft_engine::shell_view_cmds::View::App.id() && self.selected_technique().is_none() {
+                entries.push(palette::Entry::command(spec, Some(&Error::new(ErrorKind::Conflict, shell::entries::SELECT_TECHNIQUE))));
+                continue;
+            }
+            if spec.id == nodecraft_engine::shell_view_cmds::View::Viewer.id()
+                && let Err(why) = self.viewable()
+            {
+                entries.push(palette::Entry::command(spec, Some(&Error::new(ErrorKind::Conflict, why))));
+                continue;
+            }
+            match self.session.enabled(spec.id, &params) {
+                Ok(()) => entries.push(palette::Entry::command(spec, None)),
+                Err(error) if palette::explains(&error) => entries.push(palette::Entry::command(spec, Some(&error))),
+                Err(_) => {}
+            }
+        }
+        palette::sort(&mut entries);
+        entries
     }
 
     /// Paint the noodle being dragged and, once the pointer is released, choose the command it
@@ -3233,44 +3951,20 @@ impl NodeCraftApp {
         if wiring.side == Side::Input {
             return self.wire_from_input(ui, canvas, wiring, pointer, t);
         }
-        let kinds = self.session.kinds();
         let origin = self.viewport.min;
         let Some(start) = canvas
             .nodes()
             .get(&wiring.anchor.node)
-            .and_then(|source| noodle::port_anchor(source, card_geometry(&self.painted, kinds, source, t), Side::Output, &wiring.anchor.port))
+            .and_then(|source| noodle::port_anchor(source, port_geometry(&self.painted, source, t), Side::Output, &wiring.anchor.port))
         else {
             return (None, None, None);
         };
-        // Nodes that already feed the source: connecting into any of them would close a loop.
-        let feeding = selection::upstream(canvas, &[wiring.anchor.node].into_iter().collect());
-        // Inputs this output already feeds (other than the noodle being moved), built once so
-        // each candidate input is a set lookup rather than a scan of every edge.
-        let fed: std::collections::BTreeSet<(NodeId, &str)> =
-            canvas.edges().values().filter(|e| e.from == wiring.anchor && Some(e.id) != wiring.moving).map(|e| (e.to.node, e.to.port.as_str())).collect();
-        let accepts = |node: &Node, input: &nodecraft_graph::Port| -> Result<(), String> {
-            if node.id == wiring.anchor.node {
-                Err("A node can't connect to itself.".into())
-            } else if !noodle::compatible(wiring.port_type, input.port_type) {
-                Err(if wiring.port_type.modality == input.port_type.modality {
-                    "A list output needs a list input.".into()
-                } else {
-                    let mut from = noodle::modality_phrase(wiring.port_type.modality).chars();
-                    let from: String = from.next().map(|c| c.to_uppercase().chain(from).collect()).unwrap_or_default();
-                    format!("{from} output can't connect to {} input.", noodle::modality_phrase(input.port_type.modality))
-                })
-            } else if feeding.contains(&node.id) {
-                Err("That connection would create a loop.".into())
-            } else if fed.contains(&(node.id, input.name.as_str())) {
-                Err("These ports are already connected.".into())
-            } else {
-                Ok(())
-            }
-        };
+        let rules = wire_rules::IntoInputs::new(canvas, wiring);
+        let accepts = |node: &Node, input: &nodecraft_graph::Port| rules.accepts(node, input);
         let world = self.view.to_world(origin, pointer);
         let reach = card::PORT_HIT / self.view.zoom + t.port_radius;
         let on_canvas = self.viewport.contains(pointer) && ui.ctx().layer_id_at(pointer).is_none_or(|layer| layer == ui.layer_id());
-        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, ui.id().with("wiring"))).with_clip_rect(self.viewport);
+        let painter = wiring_paint::painter(ui, self.viewport);
         // The nearest accepting input within reach wins; failing that, the nearest input explains why.
         let mut best: Option<(bool, f32, &Node, &nodecraft_graph::Port, Pos2)> = None;
         for (node, rect) in drop_targets(canvas, &self.painted) {
@@ -3291,21 +3985,25 @@ impl NodeCraftApp {
         let target = on_canvas
             .then(|| {
                 best.map(|(_, _, node, input, at)| (node, input, at)).or_else(|| {
-                    wire_body::target(canvas, &self.painted, &self.input_ports, &self.selection, wiring, world, |node, input| accepts(node, input).is_ok())
+                    let front = |node| {
+                        let layer = card::layer(ui.layer_id(), node);
+                        ui.ctx().memory(|memory| memory.layer_ids().position(|other| other == layer))
+                    };
+                    wire_body::target(canvas, &self.painted, &self.input_ports, front, wiring, world, |node, input| accepts(node, input).is_ok())
                 })
             })
             .flatten();
-        if let Some((node, _, _)) = target.filter(|(node, input, _)| accepts(node, input).is_ok())
+        let taken = target.filter(|(node, input, _)| accepts(node, input).is_ok());
+        if let Some((node, input, _)) = taken
             && let Some(rect) = self.painted.get(&node.id).filter(|rect| rect.contains(world))
         {
-            painter.rect_stroke(
-                self.view.rect_to_screen(origin, *rect).expand(t.drop_ring_gap),
-                t.card_radius,
-                egui::Stroke::new(t.drop_ring_width, t.accent),
-                egui::StrokeKind::Outside,
-            );
+            let card = self.view.rect_to_screen(origin, *rect);
+            wiring_paint::target(&painter, card, self.view.zoom, t);
+            if self.view.zoom >= card::BODY_MIN_ZOOM {
+                card::dots_again(&painter, card, (node, self.input_ports.get(node)), canvas, &input.name, self.view.zoom, t);
+            }
         }
-        let end = target.filter(|(node, input, _)| accepts(node, input).is_ok()).map_or(world, |(_, _, at)| at);
+        let end = taken.map_or(world, |(_, _, at)| at);
         let points = noodle::bezier(start, end).map(|p| self.view.to_screen(origin, p));
         let stroke = egui::Stroke::new(t.wire_width, t.wire(wiring.port_type.modality));
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke(points, false, egui::Color32::TRANSPARENT, stroke));
@@ -3327,30 +4025,9 @@ impl NodeCraftApp {
         if let Err(message) = accepts(node, input) {
             return (None, Some(message), None);
         }
-        let to = Endpoint { node: node.id, port: input.name.clone() };
-        let occupants: Vec<_> = noodle::into_port(canvas, &to).into_iter().filter(|e| Some(e.id) != wiring.moving).collect();
-        if wiring.moving.is_some_and(|id| canvas.edges().get(&id).is_some_and(|e| e.to == to)) {
-            return (None, None, None);
-        }
-        let mut replace: Vec<EdgeId> = wiring.moving.into_iter().collect();
-        let order = if input.port_type.many {
-            match noodle::next_order(canvas, &to, wiring.moving) {
-                Some(order) => order,
-                None => return (None, Some("This input can't take more connections.".into()), None),
-            }
-        } else {
-            // A single input swaps its current noodle for the new one, in the same undo step.
-            replace.extend(occupants.first().map(|e| e.id));
-            0
-        };
-        let Some(id) = wiring.moving.or_else(|| noodle::new_edge_id(self.session.document(), &wiring.anchor, &to, self.session.revision())) else {
-            return (None, Some("Couldn't allocate a connection id; try again.".into()), None);
-        };
-        let edge = json!({"id": id, "from": wiring.anchor, "to": to, "order": order});
-        if replace.is_empty() {
-            (Some(("edge.connect", json!({"canvas": self.canvas, "edge": edge}))), None, None)
-        } else {
-            (Some(("edge.rewire", json!({"canvas": self.canvas, "edge": edge, "replace": replace}))), None, None)
+        match self.connect_into(canvas, wiring, node, input) {
+            Ok(command) => (command, None, None),
+            Err(message) => (None, Some(message), None),
         }
     }
 }
@@ -3359,6 +4036,11 @@ fn tag_world_clip(view: &CanvasView, viewport: Rect, parent_clip: Rect) -> Rect 
     let screen = viewport.intersect(parent_clip);
     Rect::from_min_max(view.to_world(viewport.min, screen.min), view.to_world(viewport.min, screen.max))
 }
+/// The key to show for a command: none for one the browser keeps to itself, as it does Ctrl+N.
+fn shown_shortcut(spec: &nodecraft_engine::commands::CommandSpec) -> Option<&'static str> {
+    spec.shortcut.filter(|_| cfg!(not(target_arch = "wasm32")) || spec.id != "file.new")
+}
+
 fn consume_shortcut(input: &mut egui::InputState, shortcut: &str) -> bool {
     consume_shortcut_with_policy(input, shortcut, false)
 }
@@ -3400,6 +4082,10 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "S" => key = Some(egui::Key::S),
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
+            "B" => key = Some(egui::Key::B),
+            "K" => key = Some(egui::Key::K),
+            "," => key = Some(egui::Key::Comma),
+            "N" => key = Some(egui::Key::N),
             "Enter" => key = Some(egui::Key::Enter),
             "Escape" => key = Some(egui::Key::Escape),
             _ => return false,
@@ -3427,6 +4113,8 @@ impl NodeCraftApp {
     /// lifecycle tests independent from captures owned by other concurrent app fixtures.
     fn finish_native_exit_with(&mut self, drain: impl FnOnce(std::time::Duration) -> nodecraft_engine::action_exec::CaptureShutdown) {
         self.close_storage();
+        // After a save still writing at quit, which the shared room is then kept with.
+        self.close_sharing();
         // A read-only store (newer schema, unwritable folder) was reported at startup.
         if let Some(store) = &mut self.store
             && !store.is_read_only()
@@ -3450,8 +4138,25 @@ impl NodeCraftApp {
     }
 }
 
+/// A tool panel Escape can close (#1116).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolEscape {
+    Mapping,
+    Publishing,
+    Batch,
+    Shortcuts,
+    Viewer,
+}
+
 impl eframe::App for NodeCraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Before anything else can reach the session (#367); a no-op once started.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.begin_startup_open();
+            // Before the runs record what waited for a save.
+            self.take_in_files(ctx);
+        }
         self.tick_keys(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -3461,6 +4166,9 @@ impl eframe::App for NodeCraftApp {
                 self.title = title;
             }
         }
+        self.sync_mcp_setting();
+        // What a command changed is saved also while the window is hidden and draws no frame.
+        self.use_desk();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(store) = &mut self.store {
             let tick = store.tick(std::time::Instant::now());
@@ -3473,6 +4181,10 @@ impl eframe::App for NodeCraftApp {
             if let Some(deadline) = tick.next_deadline {
                 ctx.request_repaint_after(deadline.saturating_duration_since(std::time::Instant::now()));
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.use_merged() {
+            ctx.request_repaint();
         }
         self.tick_browser_providers();
         self.tick_runs(ctx);
@@ -3487,6 +4199,8 @@ impl eframe::App for NodeCraftApp {
         self.tick_sharing(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.export_close_request(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.keep_copy_close_request(ctx);
         // Last, so the native quit respects the export's CancelClose decision.
         #[cfg(not(target_arch = "wasm32"))]
         let paid_results_waiting = self.paid_result_close_request(ctx);
@@ -3513,6 +4227,8 @@ impl eframe::App for NodeCraftApp {
             };
             updates.relaunch(project.as_deref());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.close_log();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -3523,6 +4239,8 @@ impl eframe::App for NodeCraftApp {
 #[cfg(test)]
 mod action_tests;
 #[cfg(test)]
+mod app_mode_results_tests;
+#[cfg(test)]
 mod app_mode_tests;
 #[cfg(test)]
 mod audio672_tests;
@@ -3531,6 +4249,12 @@ mod audio672_tests;
 mod audio875_tests;
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+mod batch_review_tests;
+#[cfg(test)]
+mod card_export746_tests;
+#[cfg(test)]
+mod card_toolbar_tests;
 #[cfg(test)]
 mod comfy_workflow9_tests;
 #[cfg(test)]
@@ -3564,6 +4288,8 @@ mod image_tools_tests;
 #[cfg(test)]
 mod layer_editor_tests;
 #[cfg(test)]
+mod library_browsers_tests;
+#[cfg(test)]
 mod library_view_tests;
 #[cfg(test)]
 mod listed_picker_tests;
@@ -3578,6 +4304,8 @@ mod minimax27_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod overview_tests;
+#[cfg(test)]
 mod perf;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod plugin_tests;
@@ -3589,6 +4317,13 @@ mod prompt_overlay_tests;
 mod reader_tests;
 #[cfg(test)]
 mod recraft35_tests;
+#[cfg(test)]
+mod retired_model_tests;
+#[cfg(test)]
+mod retired_value_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod run_pictures_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod runs_tests;
@@ -3627,6 +4362,20 @@ fn starter_id() -> [u8; 16] {
 #[cfg(test)]
 mod centering_tests;
 #[cfg(test)]
+mod editors_tests;
+#[cfg(test)]
+mod empty_canvas1119_tests;
+#[cfg(test)]
+mod focus1108_tests;
+#[cfg(test)]
+mod motion_tests;
+#[cfg(test)]
+mod names1118_tests;
+#[cfg(test)]
+mod notices1110_tests;
+#[cfg(test)]
+mod shortcuts_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod text_card_tests;
@@ -3642,9 +4391,13 @@ mod video_tests;
 #[cfg(test)]
 mod marquee_tests;
 #[cfg(test)]
+mod palette1121_tests;
+#[cfg(test)]
 mod palette_scroll_tests;
 #[cfg(test)]
 mod reverse_wiring_tests;
+#[cfg(test)]
+mod scroll413_tests;
 #[cfg(test)]
 mod turn_into_tests;
 
@@ -3654,9 +4407,31 @@ mod held_minimap_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod held_restart_tests;
 #[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod shared_spending_tests;
+#[cfg(test)]
 mod stale_tests;
 
 #[cfg(test)]
+mod card_heights_tests;
+#[cfg(test)]
+mod card_states_tests;
+#[cfg(test)]
+mod card_surface_tests;
+#[cfg(test)]
+mod floating957_tests;
+#[cfg(test)]
+mod media_fixes_tests;
+#[cfg(test)]
+mod ports_tests;
+#[cfg(test)]
 mod router949_tests;
 #[cfg(test)]
+mod template_layout_tests;
+#[cfg(test)]
 mod templates952_tests;
+#[cfg(test)]
+mod tool_escape_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod video_convert_tests;

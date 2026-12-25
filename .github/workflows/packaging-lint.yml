@@ -1,0 +1,40 @@
+name: Packaging lint
+
+# The packaging scripts' own checks. No Rust build, so a mistake in them shows on the change that
+# makes it and not during a release.
+
+on:
+  pull_request:
+    paths: ['packaging/**', assets/app-icon/**, .github/workflows/packaging-lint.yml]
+  push:
+    branches: [main]
+    paths: ['packaging/**', assets/app-icon/**, .github/workflows/packaging-lint.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: packaging lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install desktop-file-validate
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: shellcheck
+        run: shellcheck --version && git ls-files -z 'packaging/*.sh' packaging/linux/AppRun | xargs -0 shellcheck --severity=warning
+      - name: Version check
+        run: packaging/env-test.sh
+      - name: AppRun
+        run: packaging/linux/apprun-test.sh
+      - name: Verified downloads
+        run: packaging/linux/verified-download-test.sh
+      - name: Web package size limits and compiler flags
+        run: packaging/web/package-test.sh
+      - name: Flatpak manifests agree
+        run: packaging/linux/flatpak-manifests-test.sh
+      - name: Windows shortcut icons
+        shell: pwsh
+        run: ./packaging/windows/check-icons.ps1

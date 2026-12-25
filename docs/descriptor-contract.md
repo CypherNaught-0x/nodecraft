@@ -122,13 +122,16 @@ default resolves the node's instance contract and keeps the result as `into_reso
   `identity: false` (`ResolvedParams::unhashed`), so editing a disabled value or one outside
   identity never makes a result stale; the latter is still sent. `generation.image` uses
   `into_identity`, which leaves them out of its visible set (it submits through `submission()`
-  itself).
+  itself). A generation card's hash also covers its contract, as `NodeKind::identity_contract` gives
+  it: without the model's checks, which only refuse a run, and with the setting definitions the
+  catalog lists in `hashed_params` in place of the current ones ([catalog](catalog.md)).
 - **What blocks.** An invalid or unknown value is refused even while editing. A missing required
   value or a failed check blocks only a run (`ready`), so paste and migration accept a state a
   run would refuse. So does a value off a list the host has fetched (see
   [Option sources](#option-sources)); a value whose list is unknown does not. The edit commands
-  (`node.param_set`, bulk edits, model swaps) still refuse any issue. Each blocked node names the
-  first issue.
+  (`node.param_set`, bulk edits, model swaps) still refuse any issue, except that
+  `node.param_set` and bulk edits let a check pass that the stored values failed already, so a card
+  saved before the check existed can be edited. Each blocked node names the first issue.
 - **Disabled values** take no part in checks, but a stored value is always type- and
   bounds-checked, enabled or not.
 - **Random seeds.** A catalog model's seed whose effective setting is `random_seed` is drawn when
@@ -143,9 +146,10 @@ default resolves the node's instance contract and keeps the result as `into_reso
   at validation rather than run with an undrawn seed.
 - **What is recorded.** Each result keeps, per provider job and in job order, the settings it was
   submitted with: the provider, which configured instance of it, the provider's model id, the
+  catalog entry the card's model had (its id and a version that changes with the definition), the
   parameters exactly as sent (a fixed seed among them), the inputs it was given by role (media
-  by reference) and, for a fanned result, the item. Never a credential. The catalog version of
-  the model is not recorded yet. A result copied from the cache keeps its settings. Settings too large to keep
+  by reference) and, for a fanned result, the item. Never a credential. A kind
+  whose model isn't chosen from the catalog records no entry. A result copied from the cache keeps its settings. Settings too large to keep
   alongside a result are shed rather than failing a paid run, as an over-budget input hash is:
   the recorded inputs go first, so a drawn seed survives; only settings that still do not fit
   are dropped whole, seed included.
@@ -174,8 +178,9 @@ A `NodeContract` lists the descriptor's ports in the same order.
   `max` (no limit) is allowed on list ports only. A list input marked `fans_out` (1.2) runs
   the node once per item of a batch wired into it, the way a single input does, instead of
   collecting the batch into one list; its other wires join each item in order. Text Generate's
-  `prompt` fans out, so a batch of prompts makes one answer per prompt, while media roles still
-  collect. Media Generate doesn't fan out yet (#519). Only a list input may be marked;
+  and media Generate's `prompt` fans out, so a batch of prompts makes one result per prompt. So does a
+  media role of which every mode of the model takes at most one file, such as a first frame (#1248);
+  roles that take several files collect the batch. Only a list input may be marked;
   `fans_out` is omitted when false.
 - **Outputs** have a role and say whether they hold a collection, matching the port.
 - **Modes** name the wire counts a mode needs on some inputs; an input a mode doesn't name

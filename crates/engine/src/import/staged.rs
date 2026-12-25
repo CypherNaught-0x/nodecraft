@@ -64,6 +64,8 @@ pub(super) fn run(
     ids: &[NodeId],
     movies: &[ProbedMovie],
     position: &dyn Fn(&nodecraft_graph::Node, &nodecraft_nodes::Registry) -> Position,
+    titles: &[String],
+    hashes: &[Blake3],
 ) -> Result<Imported, Error> {
     // A pending save changes the admission identity the prepared batch is checked against.
     session.settle_for_edit()?;
@@ -89,6 +91,15 @@ pub(super) fn run(
             continue;
         };
         let plan = match plan(file, text_left) {
+            // A recipe file says how an image was made: it offers cards, and is no card itself.
+            Ok(Plan::Text(text)) if crate::recipe::is_recipe(&text) => {
+                if imported.offers.len() < MAX_OFFERS {
+                    imported.offers.extend(crate::recipe::Offer::of_text(&name, &text));
+                } else {
+                    imported.skipped.push((name, format!("at most {MAX_OFFERS} recipes are offered at once; drop it again on its own")));
+                }
+                continue;
+            }
             Ok(Plan::Text(text)) if crate::comfy_workflow_cmds::is_workflow(&text) => {
                 match crate::comfy_workflow_cmds::dropped_card(session, *id, &text, &name) {
                     // The paste carries the whole card (the workflow, its mapping and its values),
@@ -123,7 +134,9 @@ pub(super) fn run(
             Plan::Card(_) => None,
             Plan::Media { bytes, .. } => {
                 let length = u64::try_from(bytes.len()).map_err(|_| invalid("import length cannot be represented"))?;
-                let hash = Blake3::from_bytes(*blake3::hash(bytes).as_bytes());
+                // A caller's precomputed hash saves a pass; `prepare` checks every one against the
+                // bytes the store actually reads, so a wrong one refuses the import.
+                let hash = hashes.get(index).copied().unwrap_or_else(|| Blake3::from_bytes(*blake3::hash(bytes).as_bytes()));
                 if let Some(existing) = unique.iter().find(|file| file.hash == hash) {
                     if existing.bytes.len() != bytes.len() {
                         return Err(invalid("duplicate import has inconsistent content length"));
@@ -153,7 +166,17 @@ pub(super) fn run(
                 Some(hash)
             }
         };
-        plans.push((*id, plan, hash));
+        if let Plan::Media { mime, bytes, .. } = &plan
+            && mime.essence() == "image/png"
+            && let Some(offer) = crate::recipe::Offer::of_png(&name, *id, bytes)
+        {
+            if imported.offers.len() < MAX_OFFERS {
+                imported.offers.push(offer);
+            } else {
+                imported.unoffered = imported.unoffered.saturating_add(1);
+            }
+        }
+        plans.push((*id, plan, hash, titles.get(index)));
     }
     if plans.is_empty() {
         return Ok(imported);
@@ -161,7 +184,7 @@ pub(super) fn run(
     let prepared = if unique.is_empty() { None } else { Some(prepare(session, &unique)?) };
     let mut nodes = Vec::new();
     nodes.try_reserve_exact(plans.len()).map_err(|_| allocation())?;
-    for (id, plan, hash) in plans {
+    for (id, plan, hash, title) in plans {
         let (kind, parameter, value) = match plan {
             Plan::Card(mut node) => {
                 node.pos = Position { x: at.x + step * nodes.len() as f32, y: at.y };
@@ -179,6 +202,9 @@ pub(super) fn run(
         let supplied: ParamValues = [(parameter.to_owned(), value)].into_iter().collect();
         let mut node = session.kinds().get(kind)?.instantiate_instance(id, BTreeMap::new(), &supplied)?;
         node.pos = Position { x: at.x + step * nodes.len() as f32, y: at.y };
+        if let Some(title) = title {
+            node.title.clone_from(title);
+        }
         imported.nodes.push(id);
         nodes.push(node);
     }
