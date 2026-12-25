@@ -237,11 +237,13 @@ impl NodeCraftApp {
         if confirm.lacks.is_some() {
             return Err(Asks::Plain);
         }
+        // Another run was asked for while this one waited for its provider: nothing changed about that one.
+        if press.kind != confirm.kind || !press.kind.whole() && press.nodes != confirm.nodes {
+            return Err(Asks::Plain);
+        }
         let same = Arc::ptr_eq(&press.session, &confirm.session)
             && press.canvas == confirm.canvas
-            && press.kind == confirm.kind
             && press.revision == confirm.revision
-            && (press.kind.whole() || press.nodes == confirm.nodes)
             && now_ms.saturating_sub(press.at_ms) < PRESS_LASTS_MS;
         if !same {
             return Err(Asks::Changed);

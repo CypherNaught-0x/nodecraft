@@ -146,6 +146,24 @@ fn a_bypass_switched_after_the_press_asks_and_the_price_shown_before_is_not_take
     assert!(mock.requests().is_empty() && idle(h.state()));
 }
 
+/// Another run asked for while a pressed one waits for its provider isn't that one changed: it asks with
+/// its own words only.
+#[test]
+fn a_press_that_still_waits_says_nothing_about_the_next_run() {
+    for kind in [RunKind::FromHere, RunKind::Again] {
+        let (mut h, mock) = chain_with("mock-writer", 20.0, MockModel::new(MockOutput::Image));
+        at_once(&mut h, 200);
+        settled(&mut h);
+        h.state_mut().press_run(vec![WRITER], RunKind::Generate).unwrap();
+        assert!(h.state().runs.as_ref().unwrap().is_waiting());
+        h.state_mut().request_runs(vec![WRITER], kind).unwrap();
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        h.run_steps(4);
+        assert!(!says(&h, "You are asked because"), "{kind:?}");
+        assert!(mock.requests().is_empty() && idle(h.state()));
+    }
+}
+
 /// Leaving a card out and taking it in again settles nothing about its last run, nor about the cards
 /// that waited for it: they are asked about as before.
 #[test]
