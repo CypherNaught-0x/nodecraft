@@ -202,10 +202,10 @@ impl RunHost {
         taken
     }
 
-    /// The keys of `accounts` were replaced or removed, or some key was (`None`). A request whose reply was
+    /// The keys of `accounts` were replaced or removed. A request whose reply was
     /// lost before is asked for under the key it had, and another account doesn't know that: its card's
     /// next run buys a new one, with a charge of its own, and `run.quote` says so.
-    pub fn keys_replaced(&mut self, session: &mut Session, accounts: Option<&[String]>) {
+    pub fn keys_replaced(&mut self, session: &mut Session, accounts: &[String]) {
         let recalled = self.runs.iter_mut().flat_map(|active| active.recalled.values_mut().map(|job| &mut job.entry));
         let followed = self.resumes.live.values_mut().map(|(entry, _)| entry);
         self.journal_changed |= lock(&self.journal).keys_replaced(accounts, recalled.chain(followed).chain(&mut self.parked));

@@ -93,7 +93,7 @@ const OURS: &str = "mock";
 
 /// `provider`'s key is replaced, as by a person who saved another one.
 fn new_key(f: &mut Fixture, provider: &str) {
-    f.host.keys_replaced(&mut f.session, Some(&[provider.to_owned()]));
+    f.host.keys_replaced(&mut f.session, &[provider.to_owned()]);
 }
 
 /// How often each request in the usage log is charged, and how.

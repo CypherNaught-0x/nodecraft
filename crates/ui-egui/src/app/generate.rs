@@ -167,6 +167,8 @@ pub(super) struct RunConfirm {
     estimate_note: Option<String>,
     /// Which providers it needs aren't set up.
     lacks: Option<Missing>,
+    /// A provider's key was saved or removed since: the price was asked for with the keys before that.
+    rekeyed: bool,
 }
 
 impl RunConfirm {
@@ -178,6 +180,11 @@ impl RunConfirm {
     /// What its button and its window are called: a run that leaves finished variations alone goes on.
     fn title(&self) -> &'static str {
         if self.left.is_empty() { self.kind.title() } else { RunKind::Further.title() }
+    }
+
+    /// A key was saved or removed: what the open question says goes for the one before.
+    pub(super) fn keys_changed(&mut self) {
+        self.rekeyed = true;
     }
 
     /// Whether it waits for the person alone, and not for its providers' prices too.
@@ -676,9 +683,7 @@ impl NodeCraftApp {
         if self.runs.is_some() {
             // A synchronous browser key command can finish later in this same UI frame.
             #[cfg(any(test, target_arch = "wasm32"))]
-            if self.key_changes.as_ref().is_some_and(|changed| changed.take()) {
-                self.forget_key_adapters(None);
-            }
+            self.take_key_changes();
             if kind == RunKind::Refresh {
                 self.refresh_stale_badges();
             }
@@ -768,6 +773,7 @@ impl NodeCraftApp {
             estimating,
             estimate_note: None,
             lacks,
+            rekeyed: false,
         });
         Ok(())
     }
@@ -936,7 +942,7 @@ impl NodeCraftApp {
         let setup = confirm.asks_for_setup();
         let stale = !Arc::ptr_eq(&confirm.session, &self.session.view_identity())
             || confirm.canvas != self.canvas
-            || !setup && confirm.revision != self.session.revision();
+            || !setup && (confirm.rekeyed || confirm.revision != self.session.revision());
         let mut close = false;
         let mut start = false;
         let mut requote = false;
@@ -972,7 +978,8 @@ impl NodeCraftApp {
             }
             let quote = &confirm.quote;
             if stale {
-                ui.label("The canvas changed after this price was quoted. Nothing was started.");
+                let what = if confirm.rekeyed { "A provider's key" } else { "The canvas" };
+                ui.label(format!("{what} changed after this price was quoted. Nothing was started."));
             } else if setup || !quote.allowed {
                 // What it lacks is said above, with the way there; this is the rest.
                 let rest: Vec<&String> = reads.iter().chain(&blocks).filter(|_| !quote.allowed).collect();

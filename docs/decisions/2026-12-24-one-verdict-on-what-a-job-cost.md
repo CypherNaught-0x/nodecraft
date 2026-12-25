@@ -81,7 +81,9 @@ charged" of a charge a person had released while the card still said "It may sti
   went on with the adapters it began with, so its later jobs went out with the old key. An adapter's key can
   now change under a run (`crates/engine/src/provider_keys.rs`): what wasn't sent yet waits until the new key is
   read, and a removed or unreadable one ends it before anything is sent, saying what to do. Only runs with a
-  key of that account are touched. Where nobody says whose key changed, as in the browser, all read theirs again.
+  key of that account are touched. The browser says whose key changed as the desktop does, also when a command
+  saved it, so another provider's key changes nothing there either. A question that is open while a key is saved or
+  removed can't be accepted any more, since what it says goes for the old key: it asks for the price again.
 - **A job that was sent is followed with whichever key works.** First with the one it was sent with. If the
   provider refuses that, the others of this session are asked, the newest first. Only one that has the job
   settles anything: another account answers that it knows no such job, and then the job still may have been

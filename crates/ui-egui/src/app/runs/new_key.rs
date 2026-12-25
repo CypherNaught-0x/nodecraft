@@ -50,9 +50,8 @@ impl Runs {
         self.new_keys.built.push(Built { slot: slot.to_owned(), settings, grant: grant_of(&self.plugins, slot), keys: Arc::downgrade(keys) });
     }
 
-    /// Whether `built` has a key of one of `accounts`; `None` when it isn't known whose key changed.
-    fn has_key_of(&self, built: &Built, accounts: Option<&[String]>) -> bool {
-        let Some(accounts) = accounts else { return true };
+    /// Whether `built` has a key of one of `accounts`.
+    fn has_key_of(&self, built: &Built, accounts: &[String]) -> bool {
         if is_plugin(&built.slot) {
             let board = self.plugins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // One whose grant is gone sends nothing any more, whatever its key.
@@ -65,9 +64,9 @@ impl Runs {
         accounts.iter().any(|account| provider_keys::uses_account(&built.slot, &built.settings, account))
     }
 
-    /// The keys of `accounts` were replaced or removed, or some key was (`None`): runs that go on get
-    /// adapters with the keys that hold now.
-    pub(in crate::app) fn keys_changed(&mut self, session: &mut Session, accounts: Option<&[String]>) {
+    /// The keys of `accounts` were replaced or removed: runs that go on get adapters with the keys that
+    /// hold now.
+    pub(in crate::app) fn keys_changed(&mut self, session: &mut Session, accounts: &[String]) {
         self.host.keys_replaced(session, accounts);
         let built = std::mem::take(&mut self.new_keys.built);
         for built in built {

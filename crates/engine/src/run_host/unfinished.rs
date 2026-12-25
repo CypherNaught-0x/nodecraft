@@ -159,7 +159,7 @@ impl Shared {
     /// The keys of `accounts` were replaced ([`crate::provider_keys::concerns`]): marks the requests sent before
     /// with no handle to follow them by, for [`Submitted::is_elsewhere`]. What is sent from now on isn't.
     /// Whether there was one.
-    pub(super) fn keys_replaced<'a>(&'a mut self, accounts: Option<&[String]>, others: impl Iterator<Item = &'a mut Submitted>) -> bool {
+    pub(super) fn keys_replaced<'a>(&'a mut self, accounts: &[String], others: impl Iterator<Item = &'a mut Submitted>) -> bool {
         let mut any = false;
         let kept = self.unfinished.iter_mut().map(|job| &mut job.entry).chain(self.staging.values_mut()).chain(&mut self.submitted);
         for entry in kept.chain(others) {

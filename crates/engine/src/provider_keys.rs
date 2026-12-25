@@ -35,12 +35,11 @@ pub fn uses_account(slot: &str, settings: &ProviderSettings, account: &str) -> b
 }
 
 /// Whether what `adapter` was sent so far may be at an account it has no key of any more, now that the keys
-/// of `accounts` were replaced or removed (`None`: some key was, and nobody said whose). Where that can't
-/// be told apart, for a plugin, it may.
-pub(crate) fn concerns(accounts: Option<&[String]>, adapter: &str) -> bool {
+/// of `accounts` were replaced or removed. Where that can't be told apart, for a plugin, it may.
+pub(crate) fn concerns(accounts: &[String], adapter: &str) -> bool {
     let settings = ProviderSettings::default();
     let uses = |account: &String| if is_plugin(adapter) { account.starts_with(PLUGIN_PREFIX) } else { uses_account(adapter, &settings, account) };
-    accounts.is_none_or(|accounts| accounts.iter().any(uses))
+    accounts.iter().any(uses)
 }
 
 /// Most adapters kept to follow jobs with. A job that is being followed holds its own as well.

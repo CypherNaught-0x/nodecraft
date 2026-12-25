@@ -53,15 +53,24 @@ fn a_run_goes_on_with_the_key_that_was_saved_for_a_listed_account() {
     assert_eq!(node(f.h.state()).history.len(), 1, "the job that was sent before is followed");
 }
 
+/// In the browser a key is saved by the command itself, from the keys panel or not: a run reads its own again,
+/// and another provider's changes nothing for it, as on the desktop.
 #[test]
-fn a_key_changed_in_the_browser_says_not_whose_and_every_run_reads_its_own_again() {
-    let mut f = going();
-    *f.key.lock().unwrap() = Some(true);
-    let changed = Arc::new(key_changes::KeyChanges::default());
-    let store = key_changes::ObservedStore::new(Arc::new(MemoryStore::default()), Arc::clone(&changed));
-    store.set(&account("mock"), &Secret::new(NEW_KEY).unwrap()).unwrap();
-    f.h.state_mut().key_changes = Some(changed);
-    assert_eq!(f.finish(), (1, 1));
+fn a_run_goes_on_with_the_key_that_was_saved_in_the_browser_if_it_is_its_own() {
+    for (name, with_each) in [("mock", (1, 1)), ("replicate", (2, 0))] {
+        for panel in [false, true] {
+            let mut f = going();
+            *f.key.lock().unwrap() = Some(name == "mock");
+            let changed = Arc::new(key_changes::KeyChanges::default());
+            let store = key_changes::ObservedStore::new(Arc::new(MemoryStore::default()), Arc::clone(&changed));
+            store.set(&account(name), &Secret::new(NEW_KEY).unwrap()).unwrap();
+            f.h.state_mut().key_changes = Some(changed);
+            if panel {
+                f.h.state_mut().save_accounts(vec![AccountChange::Remember(account(name))]);
+            }
+            assert_eq!(f.finish(), with_each, "{name}, panel {panel}");
+        }
+    }
 }
 
 #[test]

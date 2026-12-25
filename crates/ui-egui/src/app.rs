@@ -3345,8 +3345,17 @@ impl NodeCraftApp {
     }
 
     /// Stops new quotes and runs using an adapter that captured the previous key, and gives runs that
-    /// go on one with the new key. `accounts` are those whose key changed, where that is known.
-    fn forget_key_adapters(&mut self, accounts: Option<&[String]>) {
+    /// go on one with the new key. `accounts` are those whose key changed. A run that was pressed for and
+    /// still waits for its provider asks now, whoever changed the key.
+    fn forget_key_adapters(&mut self, accounts: &[String]) {
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if let Some(changed) = &self.key_changes {
+            changed.done(accounts);
+        }
+        self.start_at_once.forget_press();
+        if let Some(confirm) = &mut self.run_confirm {
+            confirm.keys_changed();
+        }
         let Some(runs) = &mut self.runs else { return };
         let forgotten = runs.forget_adapters(&mut self.session);
         runs.keys_changed(&mut self.session, accounts);
@@ -3376,7 +3385,7 @@ impl NodeCraftApp {
             // keychain. Never inspect or log a key, only the success and operation kind.
             self.save_accounts(changes);
             if !changed_elsewhere.is_empty() {
-                self.forget_key_adapters(Some(&changed_elsewhere));
+                self.forget_key_adapters(&changed_elsewhere);
             }
             if self.keys.is_waiting() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -3387,8 +3396,15 @@ impl NodeCraftApp {
             }
         }
         #[cfg(any(test, target_arch = "wasm32"))]
-        if self.key_changes.as_ref().is_some_and(|changed| changed.take()) {
-            self.forget_key_adapters(None);
+        self.take_key_changes();
+    }
+
+    /// Deals with keys that a browser command stored or removed, which the keys panel said nothing of.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn take_key_changes(&mut self) {
+        let accounts = self.key_changes.as_ref().map(|changed| changed.take()).unwrap_or_default();
+        if !accounts.is_empty() {
+            self.forget_key_adapters(&accounts);
         }
     }
 
@@ -3411,7 +3427,7 @@ impl NodeCraftApp {
             })
             .collect();
         if !replaced.is_empty() {
-            self.forget_key_adapters(Some(&replaced));
+            self.forget_key_adapters(&replaced);
         }
         // A key found by a check may not take a place held for a new account still being saved.
         let reserved = self.keys.reserved();
