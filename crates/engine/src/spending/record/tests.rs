@@ -261,6 +261,12 @@ fn what_others_sent_last_is_read_from_their_logs_and_the_apps_journal() {
     let log = log.into_iter().find(|path| path.to_str().unwrap().ends_with(LOG)).unwrap();
     std::fs::write(&log, "{").unwrap();
     assert!(mine.last_runs().unwrap_err().message.contains("is damaged"));
+    // The app passes over it and has what the others say.
+    let running = SpendingRecord::app(dir.path(), &journal, &Outside::default(), false).unwrap();
+    let another = SpendingRecord::guest(dir.path(), false).unwrap();
+    publish(&another, &[("cli:3", 10)]);
+    assert_eq!(running.last_runs().unwrap(), LastRuns::of(&log_of(&[("cli:3", 10)]), false));
+    drop((another, running));
     std::fs::remove_file(&log).unwrap();
     std::fs::write(app_journal(dir.path()), "{").unwrap();
     assert!(mine.last_runs().unwrap_err().message.contains("Open the app to repair it"));

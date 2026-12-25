@@ -151,8 +151,14 @@ fn a_lost_item_a_running_window_has_open_is_bought_anew_by_the_app_with_a_warnin
         assert!(sent.len() == 3 && !keys.contains(&sent[2]), "{pricing}: {sent:?}");
         assert_eq!(app.keeper.billed(), 3, "{pricing}");
 
+        // Both end, and the app takes the log over at its next start, whatever pause its last look asked for.
         window.host.shut_down();
-        drop(window);
+        app.host.shut_down();
+        let (keeper, project) = (app.keeper.clone(), app.session.document().clone());
+        drop((window, app));
+        let mut app = fixture_with(&keeper, project, UsageLog::default(), catalog(pricing), 1);
+        app.host.open_journal(Box::new(FileJournal::at(journal.clone()))).unwrap();
+        app.host.share_app_spending(settings.path(), &journal, false).unwrap();
         pump_until(&mut app, &format!("{pricing}: the log was never taken over"), |app| charges(&app.budget.log.lock().unwrap()).0.len() == 3);
         assert_eq!(charges(&app.budget.log.lock().unwrap()), (sent.into_iter().collect(), 1), "{pricing}");
     }
@@ -184,4 +190,30 @@ fn a_charge_taken_over_from_a_window_and_released_is_no_longer_warned_of() {
     decide(&mut app, "released").unwrap();
     app.host.pump(&mut app.session);
     assert_eq!(again(&mut app), json!([]));
+}
+
+/// A damaged log of a program that ended stays in the folder. It doesn't make the app buy a batch that was begun on
+/// another computer again, whose items no log here knows.
+#[test]
+fn a_damaged_log_beside_the_app_doesnt_make_it_pay_twice_for_a_batch_from_another_computer() {
+    let (there, here) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (other, key) = app(there.path(), PER_CALL);
+    let mut ended = fixture_on(&Keeper::default(), "a fox");
+    ended.host.share_spending(Arc::new(SpendingRecord::guest(here.path(), true).unwrap()));
+    run(&mut ended);
+    ended.host.shut_down();
+    drop(ended);
+    let logs = std::fs::read_dir(here.path().join(FOLDER)).unwrap().map(|entry| entry.unwrap().path());
+    let logs: Vec<_> = logs.filter(|path| path.to_str().unwrap().ends_with(".log.json")).collect();
+    let [log] = logs.as_slice() else { panic!("{logs:?}") };
+    std::fs::write(log, b"damaged").unwrap();
+
+    let journal = app_journal(here.path());
+    let mut app = fixture_with(&other.keeper, other.session.document().clone(), UsageLog::default(), catalog(PER_CALL), 1);
+    app.host.open_journal(Box::new(FileJournal::at(journal.clone()))).unwrap();
+    app.host.share_app_spending(here.path(), &journal, false).unwrap();
+    app.host.install(&mut app.session);
+    run(&mut app);
+    assert!(active(&app).incomplete.is_none());
+    assert_eq!((app.keeper.sent().last(), app.keeper.billed()), (Some(&key), 2), "the owl's job is the one already paid for");
 }

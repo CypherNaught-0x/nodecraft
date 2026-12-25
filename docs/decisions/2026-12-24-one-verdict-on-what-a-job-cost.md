@@ -122,7 +122,9 @@ charged" of a charge a person had released while the card still said "It may sti
   nothing says which key it was sent with. That may be the log of another program on this computer: `nodecraft-cli`
   and a second window have logs of their own, and all of them are joined later, where one key would be one charge
   for two bills. The app reads the logs of programs that still run as well, and reads them again when it takes over that
-  of one that ended. If those logs can't be read the item is bought anew too. **Where no log on this computer knows the
+  of one that ended. If such a program can't read those logs it buys the item anew too, and `nodecraft-cli` says why.
+  The app passes over one it can't read, which stays in the folder for good: else every batch begun on another
+  computer would be paid for twice from then on. **Where no log on this computer knows the
   job, it is asked for under its old key:** that is a batch finished on another computer, which must not pay twice
   for it. If such a request is turned away, the card says that its next run looks for the job first and may pay for
   it a second time. Older journals are read as before. 0.6.0 could already not read a
@@ -185,7 +187,10 @@ charged" of a charge a person had released while the card still said "It may sti
 - While another program has a request without a known price out, a quote here counts it as one that may have been
   charged. That warns too often, never too seldom.
 - A program reads the others' logs when it opens a project, not before every run. What one of them loses after that is
-  unknown here until the project is opened again or the app has taken its log over.
+  unknown here until the project is opened again or, in the app, until it has taken that log over; and what one of
+  them has got or had decided since is still warned of for as long.
+- A log of another program that is damaged or from a newer version tells the app nothing. An item that only it knows is
+  asked for as one that no log knows. A second window buys such an item anew without saying that a log couldn't be read.
 - `may_pay_again` speaks of a card's last run. What an earlier one left open is in Spending only.
 - Two keys of one account can't be told from two accounts. After a key is replaced, a lost request is bought again,
   with a warning.

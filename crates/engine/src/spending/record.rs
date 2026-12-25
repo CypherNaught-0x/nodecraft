@@ -355,6 +355,22 @@ impl SpendingRecord {
         Ok(last)
     }
 
+    /// Those of the programs beside the app, for the app. It takes over the logs of programs that ended, but not
+    /// of those that run. One that can't be read stays in the folder for good, so it is passed over: taken for
+    /// a reason to know nothing, it would have the app buy every batch begun on another computer again.
+    fn running_last_runs(&self) -> LastRuns {
+        let _held = self.peek();
+        let mut all = LastRuns::default();
+        for id in self.programs().unwrap_or_default() {
+            match (runs(&self.file(&id, ALIVE)), read_log(&self.file(&id, LOG))) {
+                (Ok(running), Ok(Some(log))) => all.add(LastRuns::of(&log, !running)),
+                (Ok(_), Ok(None)) => {}
+                (Err(why), _) | (_, Err(why)) => log::warn!("spending record: what {id} was charged for isn't known: a file of it {why}"),
+            }
+        }
+        all
+    }
+
     fn file(&self, id: &str, kind: &str) -> PathBuf {
         self.dir.join(format!("{id}{kind}"))
     }
@@ -476,9 +492,11 @@ impl SharedSpending for SpendingRecord {
         }
     }
     fn last_runs(&self) -> Result<LastRuns, Error> {
+        if matches!(self.role, Role::App) {
+            return Ok(self.running_last_runs());
+        }
         let _held = self.peek()?;
-        // The app has its own at hand. It takes over the logs of programs that ended, but not of those that run.
-        let mut all = if matches!(self.role, Role::App) { LastRuns::default() } else { self.app_last_runs()? };
+        let mut all = self.app_last_runs()?;
         for id in self.programs()? {
             let unknown = |name: String, why: String| unreadable(&name, why);
             let running = runs(&self.file(&id, ALIVE)).map_err(|why| unknown(format!("{id}{ALIVE}"), why))?;

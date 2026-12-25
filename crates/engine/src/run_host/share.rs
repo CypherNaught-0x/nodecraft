@@ -100,7 +100,8 @@ impl RunHost {
         true
     }
 
-    /// Tells and hears if there is reason to, without waiting for another program. Returns whether
+    /// Tells and hears if there is reason to, without waiting for another program, unless it took the log of
+    /// one that ended over: then it reads those of the others, which can take a moment. Returns whether
     /// the prices shown may have changed.
     pub(super) fn share(&mut self, changed: bool) -> bool {
         if self.shared().is_none() {
