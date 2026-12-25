@@ -114,11 +114,11 @@ first ones. What has used some of it since:
 | the way to a missing provider, and starting without asking (#1261) | 24,056,895 | 32,797 |
 | why a project is read-only (#1263) | 24,060,836 | 3,941 |
 | bypassed cards and Run from here (#1258) | 24,116,477 | 55,641 |
-| what a job has cost or may still cost (#1264) | 24,259,176 | 142,699 |
+| what a job has cost or may still cost (#1264) | 24,264,546 | 148,069 |
 
 #1258 was cut from 100 kB ([how](2026-12-24-bypassed-cards-and-run-from-here.md#size-in-the-browser)). A rebuild
 of the same commit can differ by a few bytes.
 
-That leaves 740,824 bytes. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
+That leaves 735,454 bytes. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
 the budget. The warning at 90 % of the cap (23,592,960 bytes) now shows on every build. Before the budget
 is raised a third time, take the next saving instead ("What is next" above).
