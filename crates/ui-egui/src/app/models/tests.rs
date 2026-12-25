@@ -555,3 +555,15 @@ fn lost_settings_are_gathered_by_reason() {
     assert_eq!(said[1].1, "image size");
     assert_eq!(said[2].1, "x");
 }
+
+/// Over the model list the wheel scrolls the list, never the canvas behind it.
+#[test]
+fn the_model_picker_keeps_the_scroll_from_the_canvas() {
+    let mut h = harness();
+    h.get_by_label("Change model…").click();
+    h.run();
+    assert!(h.state().model_choice.is_some());
+    let picker = h.ctx.memory(|m| m.areas().visible_layer_ids()).into_iter().filter(|layer| layer.order == crate::floating::PANEL_ORDER);
+    let rect = picker.filter_map(|layer| egui::AreaState::load(&h.ctx, layer.id)).map(|area| area.rect()).max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+    crate::app::panel_scroll_tests::stays(&mut h, rect.center(), "the model picker");
+}

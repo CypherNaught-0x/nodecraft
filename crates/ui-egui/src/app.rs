@@ -2148,7 +2148,7 @@ impl NodeCraftApp {
         let home = if ui.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::Num0)) { self.home() } else { Pos2::ZERO };
         // Menus draw later in the frame. Leave their wheel input untouched and keep their world
         // insertion point fixed, including when the pointer is outside or a zoom modifier is held.
-        let elsewhere = self.palette.is_some() || self.turn_into.is_some() || self.over_viewer(ui.ctx());
+        let elsewhere = self.palette.is_some() || self.turn_into.is_some() || self.pointer_over_panel(ui);
         let scroll_navigation = if elsewhere { canvas::ScrollNavigation::Disabled } else { canvas::ScrollNavigation::Enabled };
         if !canvas_blocks {
             canvas::navigate(ui, &background, &mut self.view, home, &self.canvas_prefs, scroll_navigation, self.marquee.is_none());
@@ -3160,6 +3160,15 @@ impl NodeCraftApp {
         self.techniques_panel(ctx, t);
         self.elements_panel(ctx, t);
         self.shortcuts_panel(ctx, t);
+    }
+
+    /// Whether something that lies over the canvas is under the pointer: a panel, docked or
+    /// floating, a bar, a list or a notice. The wheel, a swipe and a pinch are then its alone, also
+    /// when it has nothing left to scroll. What is drawn on the canvas (cards, the first steps) and
+    /// a card's own toolbar, which moves with it, leave them to the canvas.
+    fn pointer_over_panel(&self, ui: &egui::Ui) -> bool {
+        let Some(layer) = ui.input(|i| i.pointer.hover_pos()).and_then(|pointer| ui.ctx().layer_id_at(pointer)) else { return false };
+        layer.order > ui.layer_id().order && !self.selection.nodes().iter().any(|id| layer.id == card_toolbar::area_id(*id))
     }
 
     /// Hosts embedding floating Windows must lay them out before this app's final admission.
@@ -4394,6 +4403,8 @@ mod marquee_tests;
 mod palette1121_tests;
 #[cfg(test)]
 mod palette_scroll_tests;
+#[cfg(test)]
+mod panel_scroll_tests;
 #[cfg(test)]
 mod reverse_wiring_tests;
 #[cfg(test)]

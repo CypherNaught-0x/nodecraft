@@ -84,6 +84,9 @@ enum Owner {
     Canvas,
     /// A region on a card took its first delta: regions scroll first, the canvas gets the rest.
     Card,
+    /// It started over something that lies on the canvas, such as a panel: what is left of it once
+    /// the pointer has moved off is neither the canvas's nor a card's.
+    Elsewhere,
 }
 
 /// Tracks the scroll gesture in progress across frames, around the pass that draws the cards.
@@ -109,11 +112,14 @@ impl Gesture {
         }
         if !live || !delta.is_finite() {
             self.before = None;
+            if scrolling {
+                self.owner.get_or_insert(Owner::Elsewhere);
+            }
             return;
         }
         self.before = Some(delta);
-        if self.owner == Some(Owner::Canvas) && delta != Vec2::ZERO {
-            // The canvas's swipe: hide it from the regions the pointer crosses.
+        if matches!(self.owner, Some(Owner::Canvas | Owner::Elsewhere)) && delta != Vec2::ZERO {
+            // Not theirs: hide it from the regions the pointer crosses.
             ctx.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
         }
     }
@@ -126,11 +132,11 @@ impl Gesture {
         };
         let after = ctx.input(|i| i.smooth_scroll_delta);
         match self.owner {
-            Some(Owner::Canvas) => {
+            Some(owner @ (Owner::Canvas | Owner::Elsewhere)) => {
                 if before != Vec2::ZERO {
                     ctx.input_mut(|i| i.smooth_scroll_delta = before);
                 }
-                before
+                if owner == Owner::Canvas { before } else { Vec2::ZERO }
             }
             Some(Owner::Card) => after,
             None => {
