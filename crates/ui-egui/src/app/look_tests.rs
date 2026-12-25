@@ -288,6 +288,25 @@ fn pictures_of_the_card_menu_and_the_tags() {
         },
     );
     for_both("tags-none", WINDOW, plain, (Role::Button, "Close tags"), filter);
+    for (name, query, shows) in [("tags-find", "hero", (Role::CheckBox, "Hero shots")), ("tags-find-none", "zebra", (Role::TextInput, "Find a tag"))] {
+        for_both(
+            name,
+            WINDOW,
+            || with_tags(plain()),
+            shows,
+            |h| {
+                filter(h);
+                h.get_by_role_and_label(Role::CheckBox, "Untagged").click();
+                h.run_steps(8);
+                h.get_by_role_and_label(Role::Button, "Next match").click();
+                h.run_steps(8);
+                h.get_by_role_and_label(Role::TextInput, "Find a tag").focus();
+                h.run_steps(2);
+                h.event(egui::Event::Text(query.into()));
+                h.run_steps(20);
+            },
+        );
+    }
     for_both("tags-small", SMALL, || with_tags(plain()), (Role::CheckBox, "Hero shots"), filter);
 }
 

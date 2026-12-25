@@ -1,11 +1,13 @@
 //! Bounded tag-filter view state; no document mutation or recursive node inspection.
-use nodecraft_graph::Project;
+use nodecraft_graph::{Canvas, Project};
 use nodecraft_types::{CanvasId, NodeId, ProjectId, TagId};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Bound::{Excluded, Unbounded},
 };
 pub const FRAME_NODES: usize = 256;
+/// The most characters of a tag's name to look for.
+pub const QUERY_CHARS: usize = 128;
 pub const PALETTE: [(&str, &str); 8] = [
     ("red", "Red"),
     ("orange", "Orange"),
@@ -22,6 +24,14 @@ pub struct TagFilter {
     pub tags: BTreeSet<TagId>,
     pub untagged: bool,
     pub presentation: Vec<TagId>,
+    /// What the person typed to find a tag, before it is folded into `query`.
+    pub query_draft: String,
+    query: String,
+    query_cursor: Option<usize>,
+    query_build: Vec<TagId>,
+    /// The tags `query` found last. They stay until the next pass is complete.
+    query_results: Option<Vec<TagId>>,
+    counts: Counts,
     pub results: Vec<NodeId>,
     pub current: Option<NodeId>,
     pub frame_request: Option<NodeId>,
@@ -38,7 +48,85 @@ pub struct TagFilter {
     cursor: Option<NodeId>,
     pending: Option<bool>,
 }
+/// How many cards each tag has, and `None` how many have no tag.
+#[derive(Default)]
+struct Counts {
+    pending: bool,
+    cursor: Option<NodeId>,
+    build: BTreeMap<Option<TagId>, usize>,
+    /// What the last complete pass found. It stays until the next one is complete.
+    shown: Option<BTreeMap<Option<TagId>, usize>>,
+}
+impl Counts {
+    fn restart(&mut self) {
+        self.pending = true;
+        self.cursor = None;
+        self.build.clear();
+    }
+}
 impl TagFilter {
+    /// Takes over `query_draft`. It narrows the list of tags only, never what is highlighted.
+    pub fn update_query(&mut self) {
+        let query: String = self.query_draft.trim().chars().take(QUERY_CHARS).flat_map(crate::search::fold).collect();
+        if self.query != query {
+            self.query = query;
+            if self.query.is_empty() {
+                self.query_results = None;
+            }
+            self.restart_query();
+        }
+    }
+    fn restart_query(&mut self) {
+        self.query_cursor = (!self.query.is_empty()).then_some(0);
+        self.query_build.clear();
+    }
+    /// Whether the open panel still has tags to look through or cards to count.
+    pub fn listing(&self) -> bool {
+        self.open && (self.query_cursor.is_some() || self.counts.pending)
+    }
+    /// The tags to list, by title. While a pass runs, what the one before it found.
+    pub fn visible_tags(&self) -> &[TagId] {
+        self.query_results.as_deref().unwrap_or(&self.presentation)
+    }
+    /// How many cards have `tag`, or no tag; `None` until they were counted once.
+    pub fn count(&self, tag: Option<TagId>) -> Option<usize> {
+        self.counts.shown.as_ref().map(|shown| shown.get(&tag).copied().unwrap_or(0))
+    }
+    /// Where the match last gone to stands among all of them.
+    pub fn current_index(&self) -> Option<usize> {
+        self.current.and_then(|id| self.results.binary_search(&id).ok())
+    }
+    fn tick_query(&mut self, canvas: &Canvas) {
+        // The list is looked through in its new order, once it has one.
+        let Some(start) = self.query_cursor.filter(|_| !self.indexing) else { return };
+        let end = start.saturating_add(FRAME_NODES).min(self.presentation.len());
+        for id in self.presentation.get(start..end).unwrap_or_default() {
+            let Some(tag) = canvas.tags().get(id) else { continue };
+            let title: String = label(&tag.title).chars().flat_map(crate::search::fold).collect();
+            if title.contains(&self.query) {
+                self.query_build.push(*id);
+            }
+        }
+        if end < self.presentation.len() {
+            self.query_cursor = Some(end);
+        } else {
+            self.query_cursor = None;
+            self.query_results = Some(std::mem::take(&mut self.query_build));
+        }
+    }
+    fn tick_counts(&mut self, canvas: &Canvas) {
+        let start = self.counts.cursor.map_or(Unbounded, Excluded);
+        let mut iter = canvas.nodes().range((start, Unbounded)).peekable();
+        for (id, node) in iter.by_ref().take(FRAME_NODES) {
+            self.counts.cursor = Some(*id);
+            self.last_work += 1;
+            *self.counts.build.entry(node.tag).or_default() += 1;
+        }
+        if iter.peek().is_none() {
+            self.counts.pending = false;
+            self.counts.shown = Some(std::mem::take(&mut self.counts.build));
+        }
+    }
     pub fn active(&self) -> bool {
         !self.tags.is_empty() || self.untagged
     }
@@ -67,7 +155,15 @@ impl TagFilter {
             if self.stamp.is_some_and(|s| s.0 != p.id() || s.1 != c) {
                 self.tags.clear();
                 self.untagged = false;
+                // Nothing found on another canvas belongs here.
+                self.presentation.clear();
+                self.query_draft.clear();
+                self.query.clear();
+                self.query_results = None;
+                self.counts = Counts::default();
             }
+            self.restart_query();
+            self.counts.restart();
             if let Some(canvas) = p.canvases().get(&c) {
                 self.tags.retain(|id| canvas.tags().contains_key(id));
             } else {
@@ -105,7 +201,7 @@ impl TagFilter {
         if len == 0 {
             return;
         }
-        let index = self.current.and_then(|id| self.results.binary_search(&id).ok());
+        let index = self.current_index();
         let next = match (index, previous) {
             (Some(0), true) | (None, true) => len - 1,
             (Some(i), true) => i - 1,
@@ -153,13 +249,21 @@ impl TagFilter {
                 self.indexing = false;
             }
         }
-        if !self.scanning {
-            return;
-        }
         let Some(canvas) = p.canvases().get(&c) else {
             self.scanning = false;
+            self.query_cursor = None;
+            self.counts.pending = false;
             return;
         };
+        if self.open {
+            self.tick_query(canvas);
+        }
+        if !self.scanning {
+            if self.open && self.counts.pending {
+                self.tick_counts(canvas);
+            }
+            return;
+        }
         let start = self.cursor.map_or(Unbounded, Excluded);
         let mut iter = canvas.nodes().range((start, Unbounded)).peekable();
         for _ in 0..FRAME_NODES {
@@ -201,7 +305,7 @@ pub fn label(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodecraft_graph::{Canvas, Change, Changeset, Node, Tag};
+    use nodecraft_graph::{Change, Changeset, Node, Tag};
     fn fixture(count: usize) -> (Project, CanvasId, TagId) {
         let c = CanvasId::from_bytes([1; 16]);
         let t = TagId::from_bytes([2; 16]);
@@ -288,6 +392,56 @@ mod tests {
         }
         assert_eq!(f.results, results);
         assert_eq!(f.current, Some(NodeId::from_bytes(10u128.to_be_bytes())));
+    }
+    #[test]
+    fn finding_a_tag_ignores_case_and_greek_final_sigma() {
+        let (mut p, c, id) = fixture(1);
+        Change::PutTag { canvas: c, tag: Tag { id, title: "ΟΣ".into(), color: None } }.apply(&mut p).unwrap();
+        let mut f = TagFilter { open: true, ..TagFilter::default() };
+        while f.indexing || f.stamp.is_none() || f.listing() {
+            f.tick(&p, c, 1);
+        }
+        for (query, found) in [("ΟΣ", true), (" ος ", true), ("οσ", true), ("x", false)] {
+            f.query_draft = query.into();
+            f.update_query();
+            f.tick(&p, c, 1);
+            assert_eq!(f.visible_tags(), if found { vec![id] } else { vec![] }, "{query}");
+        }
+    }
+    #[test]
+    fn an_edit_keeps_the_found_tags_and_counts_until_new_ones_are_complete() {
+        let (mut p, c, blue) = fixture(1000);
+        let others =
+            (3u128..=600).map(|n| Change::PutTag { canvas: c, tag: Tag { id: TagId::from_bytes(n.to_be_bytes()), title: format!("Other {n}"), color: None } });
+        Changeset::new(others.collect()).apply(&mut p).unwrap();
+        let mut f = TagFilter { open: true, query_draft: "BLUE".into(), ..TagFilter::default() };
+        f.sync(&p, c, 0);
+        f.query_draft = "BLUE".into();
+        f.update_query();
+        assert_eq!(f.count(Some(blue)), None, "nothing was counted yet");
+        while f.indexing || f.listing() {
+            f.tick(&p, c, 0);
+            assert!(f.last_work <= FRAME_NODES && f.index_work <= FRAME_NODES);
+        }
+        assert_eq!((f.visible_tags(), f.count(Some(blue)), f.count(None)), (&[blue][..], Some(500), Some(500)));
+        Change::RemoveNode { canvas: c, id: NodeId::from_bytes(0u128.to_be_bytes()) }.apply(&mut p).unwrap();
+        // Edits that come faster than a pass takes never blank the list either.
+        for revision in 1..=5 {
+            f.tick(&p, c, revision);
+            assert!(f.listing());
+            assert_eq!((f.visible_tags(), f.count(Some(blue))), (&[blue][..], Some(500)));
+        }
+        let mut frames = 0;
+        while f.indexing || f.listing() {
+            f.tick(&p, c, 5);
+            assert_eq!(f.visible_tags(), &[blue]);
+            frames += 1;
+            assert!(frames < 20);
+        }
+        assert_eq!((f.count(Some(blue)), f.count(None)), (Some(499), Some(500)));
+        // Another canvas has neither.
+        f.sync(&p, CanvasId::from_bytes([9; 16]), 5);
+        assert!(f.visible_tags().is_empty() && f.query_draft.is_empty() && f.count(None).is_none());
     }
     #[test]
     fn title_formatting_is_unicode_bounded() {
