@@ -258,7 +258,7 @@ orientation for contributors and coding agents.
 
 ## Downloads
 
-[NodeCraft v0.6.0](../../releases/tag/v0.6.0) provides desktop builds for macOS, Windows
+[NodeCraft v0.7.0](../../releases/tag/v0.7.0) provides desktop builds for macOS, Windows
 and Linux, the CLI with its integrated MCP server, and a browser preview ZIP. The CLI is
 included in the Linux and Windows packages and is a separate download on macOS. The release
 lists per-platform downloads and SHA-256 checksums.
