@@ -26,9 +26,11 @@ once when its price is known and at most **Amount per run**. It is off, and at 0
 - **A guest of a shared project is always asked**, since the cards aren't theirs. Who shares the project isn't, for that alone.
 - **What asks as before:** a price that is unknown, usual, estimated or quoted by a provider; one in another currency than US dollars; a run
   with **Stop at**; continue, repeat and further variations; anything that may have been charged already, is held or still
-  runs; a card whose last run failed or was stopped, if that may have been charged or this one costs something (a free
-  card on a ComfyUI of one's own starts again; so does one whose result live recompute made since, unless that run may have
-  been charged); a run that goes on after a failure or a limit, with the
+  runs; a card whose last run failed or was stopped, if that was charged or may have been (a free card on a ComfyUI of one's own
+  starts again, and so does one that was never sent, that its provider provably refused or whose charge a person released; so
+  does one whose result live recompute made since, unless that run may have been charged; where nothing is left to tell what
+  it cost, a card that costs something asks); a run that may pay again for what the last one may have been charged for, also when it is
+  free itself; a run that goes on after a failure or a limit, with the
   [cards between](2026-12-24-cards-between-go-on-too.md); an outdated result that the run would use as it is; drafts and text that
   isn't saved to the card; a missing input, key or server; and whatever else the question warns about. When in doubt it asks.
 - **Near a cap it asks.** At least a fifth of every cap that adds up (this session, this project, in total) must be
@@ -41,7 +43,8 @@ once when its price is known and at most **Amount per run**. It is off, and at 0
   provider already took may be charged.
 - **The question says why it came** where its own words don't: over the amount, over the hour's limit, near a cap, another currency,
   a card that still runs, whose result waits or whose last run failed or was stopped, an outdated result, a guest, a canvas being
-  published, or something that changed since the press. A form and a run asked for again are always asked about, and say nothing of it.
+  published, or something that changed since the press. A run that may pay again has its own warning, and then no second word on the
+  last run. A form and a run asked for again are always asked about, and say nothing of it.
 - **A person's setting.** Both keys are `PERSON_ONLY`. Anything the file holds that can't be read counts as off, and as 0. A version that doesn't
   know `[runs]` keeps it as it is and asks for every run. Another window's switching it off holds from the next press; its
   switching it on, once this window follows the settings as for any other.

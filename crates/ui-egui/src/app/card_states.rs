@@ -255,10 +255,7 @@ fn ran(runs: &Runs, canvas: CanvasId, node: NodeId, t: &Tokens, status: &mut Sta
             let reason = runs.failure(canvas, node).unwrap_or_default();
             let card = runs.card(canvas, node);
             // The words are what is left to go by where the usage log has no charge of a request.
-            let run = mine().find(|job| !job.skipped).map(|job| job.key.run);
-            let asked = || mine().filter(|job| Some(job.key.run) == run && job.priced && job.sent && job.state != JobState::Done);
-            let known = asked().next().is_some() && asked().all(|job| job.charge.is_some());
-            let charged = card.open_charge || says_may_be_billed(reason) && !known;
+            let charged = card.open_charge || says_may_be_billed(reason) && !runs.charge_is_known(canvas, node);
             let unsent = runs.failed_unsent(canvas, node) || is_skipped(reason);
             let bill = known_of(card, unsent, bill(mine, charged, unsent));
             status.message = Some(failure(reason, runs.left(canvas, node), runs.is_technique(canvas, node), bill, details));

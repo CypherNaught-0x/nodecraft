@@ -1345,12 +1345,37 @@ impl Runs {
     /// Whether the last run of a card may have been charged without a result: as its job or the account of
     /// charges tells, or as its failure says, also where the card has a result that no run made since.
     pub(super) fn may_be_charged(&self, canvas: CanvasId, node: NodeId) -> bool {
-        self.card(canvas, node).maybe_charged || self.said_to_be_billed(canvas, node)
+        let card = self.card(canvas, node);
+        card.maybe_charged || card.open_charge || self.said_to_be_billed(canvas, node)
     }
 
-    /// Whether the failure of a card's last run said that it may be billed, which its job alone doesn't tell.
-    pub(super) fn said_to_be_billed(&self, canvas: CanvasId, node: NodeId) -> bool {
-        self.unsettled.contains(&(canvas, node)) || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed)
+    /// Whether the failure of a card's last run left open that it was billed, where nothing else tells: its
+    /// words count for less than the account of charges ([`nodecraft_engine::run_jobs::JobView::billed`]).
+    fn said_to_be_billed(&self, canvas: CanvasId, node: NodeId) -> bool {
+        let said = || self.unsettled.contains(&(canvas, node)) || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed);
+        !self.card(canvas, node).uncharged && said() && !self.charge_is_known(canvas, node)
+    }
+
+    /// The listed jobs of a card's last run.
+    fn last_run(&self, canvas: CanvasId, node: NodeId) -> impl Iterator<Item = &JobView> + Clone {
+        let mine = self.jobs.iter().rev().filter(move |job| job.canvas == canvas && job.node == node);
+        let run = mine.clone().find(|job| !job.skipped).map(|job| job.key.run);
+        mine.filter(move |job| Some(job.key.run) == run)
+    }
+
+    /// Whether what the requests of a card's last run cost that brought nothing is known without the words of
+    /// its failure: each is free or in the account of charges.
+    pub(super) fn charge_is_known(&self, canvas: CanvasId, node: NodeId) -> bool {
+        let mut asked = self.last_run(canvas, node).filter(|job| job.sent && job.state != JobState::Done).peekable();
+        asked.peek().is_some() && asked.all(|job| !job.priced || job.charge.is_some())
+    }
+
+    /// Whether anything of a card's last run was charged or may have been; `None` where none of its jobs is
+    /// listed to tell.
+    pub(super) fn last_run_billed(&self, canvas: CanvasId, node: NodeId) -> Option<bool> {
+        let mut mine = self.last_run(canvas, node).peekable();
+        mine.peek()?;
+        Some(mine.any(|job| job.billed() != nodecraft_engine::run_jobs::Billed::No))
     }
 
     /// Whether live recompute made what this failed job didn't.

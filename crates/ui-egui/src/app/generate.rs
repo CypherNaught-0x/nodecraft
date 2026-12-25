@@ -248,6 +248,8 @@ pub(super) struct Quote {
     resumable: bool,
     /// Requests of the cards' last runs that may have been charged, brought no result and are bought anew.
     pay_again: u64,
+    /// Cards whose last run's requests may have been charged and are asked for again, not bought again.
+    asked_again: Vec<NodeId>,
     /// Steps priced by their provider before running (#663).
     quoted: usize,
     /// Some step's price is the most it can cost.
@@ -545,6 +547,7 @@ impl Quote {
             listed,
             resumable,
             pay_again,
+            asked_again: nodes("asked_again"),
             quoted,
             up_to,
             alike,

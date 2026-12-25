@@ -2232,6 +2232,7 @@ mod charge_pictures;
 mod going_on;
 mod known_media795;
 mod new_key;
+mod pays_again;
 mod pictures;
 mod put_back;
 mod queue_costs;

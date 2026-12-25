@@ -105,6 +105,10 @@ charged" of a charge a person had released while the card still said "It may sti
   of it and the advice for its cause can as well, and the account of charges does too. `run_jobs::names_a_charge`
   tells whether a text already does; the card, the queue, the notices and the sheet then add only what is new. An
   open charge is still never left unsaid.
+- **One verdict, also for starting without a question.** Why a small run asks although it could
+  [start](2026-12-24-start-without-asking.md) is read off `JobView::billed` as well. `run.quote` lists in
+  `asked_again` the cards whose last run left requests that may have been charged and are asked for again under the
+  key they had: nothing is bought twice there, so it is no warning, but it is a reason to ask, after a restart too.
 - **A job that is cancelled as its key is refused ends as cancelled** if another key stops it. It may have been
   charged until then, and stays open.
 - **The agent's own chat model is in Spending, as a kind of its own.** It is asked outside of any run, so

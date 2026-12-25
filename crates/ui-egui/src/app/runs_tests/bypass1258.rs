@@ -63,29 +63,37 @@ pub(super) fn chain_with(writer: &str, x: f32, dune: MockModel) -> (Harness<'sta
         "mock",
         [("mock-image".to_owned(), dune), other("mock-touch", MockOutput::Image), other("mock-edit", MockOutput::Image), other("mock-text", MockOutput::Text)],
     );
-    let h = scene_in(&format!("{MOCK_IMAGE}{MORE}"), "mock-square", making(mock.clone()), |project, kinds| {
-        let text = |words: &str| Value::Text(words.into());
-        for (id, kind, title, at, values) in [
-            (WRITER, "generation.text", "Writer", x, vec![("model", text(writer)), ("prompt", text("Describe a dune"))]),
-            (GRADE, "generation.image", "Grade", x + 700.0, vec![("model", text("mock-touch")), ("prompt", text("Warmer"))]),
-            (POSTER, "generation.image", "Poster", x + 1050.0, vec![("model", text("mock-edit")), ("prompt", text("A poster of it"))]),
-        ] {
-            let values = values.into_iter().map(|(name, value)| (name.into(), value)).collect();
-            let mut node = kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
-            node.title = title.into();
-            node.pos = nodecraft_graph::Position { x: at, y: 120.0 };
-            Change::AddNode { canvas: C, node }.apply(project).unwrap();
-        }
-        let mut dune = project.canvases()[&C].nodes()[&N].clone();
-        dune.title = "Dune".into();
-        dune.pos.x = x + 350.0;
-        Change::SetNode { canvas: C, node: dune }.apply(project).unwrap();
-        for (n, from, to, port) in [(1, WRITER, N, "prompt"), (2, N, GRADE, "image"), (3, GRADE, POSTER, "image")] {
-            let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": 0});
-            Change::Connect { canvas: C, edge: serde_json::from_value(edge).unwrap() }.apply(project).unwrap();
-        }
-    });
+    let h = scene_in(&models(), "mock-square", making(mock.clone()), |project, kinds| lay(writer, x, project, kinds));
     (h, mock)
+}
+
+/// The catalog of the chain.
+pub(super) fn models() -> String {
+    format!("{MOCK_IMAGE}{MORE}")
+}
+
+/// Lays the chain on the canvas that has Dune.
+pub(super) fn lay(writer: &str, x: f32, project: &mut Project, kinds: &nodecraft_nodes::Registry) {
+    let text = |words: &str| Value::Text(words.into());
+    for (id, kind, title, at, values) in [
+        (WRITER, "generation.text", "Writer", x, vec![("model", text(writer)), ("prompt", text("Describe a dune"))]),
+        (GRADE, "generation.image", "Grade", x + 700.0, vec![("model", text("mock-touch")), ("prompt", text("Warmer"))]),
+        (POSTER, "generation.image", "Poster", x + 1050.0, vec![("model", text("mock-edit")), ("prompt", text("A poster of it"))]),
+    ] {
+        let values = values.into_iter().map(|(name, value)| (name.into(), value)).collect();
+        let mut node = kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), &values).unwrap();
+        node.title = title.into();
+        node.pos = nodecraft_graph::Position { x: at, y: 120.0 };
+        Change::AddNode { canvas: C, node }.apply(project).unwrap();
+    }
+    let mut dune = project.canvases()[&C].nodes()[&N].clone();
+    dune.title = "Dune".into();
+    dune.pos.x = x + 350.0;
+    Change::SetNode { canvas: C, node: dune }.apply(project).unwrap();
+    for (n, from, to, port) in [(1, WRITER, N, "prompt"), (2, N, GRADE, "image"), (3, GRADE, POSTER, "image")] {
+        let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": 0});
+        Change::Connect { canvas: C, edge: serde_json::from_value(edge).unwrap() }.apply(project).unwrap();
+    }
 }
 
 /// The chain with a result on every card, which cost four calls.
