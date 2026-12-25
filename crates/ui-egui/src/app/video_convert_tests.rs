@@ -247,12 +247,25 @@ fn converted(h: &mut Harness<'static, NodeCraftApp>, card: NodeId) {
     app.session.dispatch("run.record", &json!({"canvas": app.canvas, "results": [{"node": card, "generation": result}]})).unwrap();
 }
 
+/// Gives the project a storage of its own, which [`hold`] can keep in use. Its folder comes first, so that it
+/// is dropped after the app that has it open.
+fn stored(mut h: Harness<'static, NodeCraftApp>) -> (tempfile::TempDir, Harness<'static, NodeCraftApp>) {
+    let dir = tempfile::tempdir().unwrap();
+    h.state_mut().session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    (dir, h)
+}
+
+/// While this is held a conversion waits for its clip, so it is still going however fast it would fail.
+fn hold(h: &Harness<'static, NodeCraftApp>) -> super::layer_fonts::busy::Hold {
+    super::layer_fonts::busy::Hold::new(h.state().session.assets())
+}
+
 /// The card that edits several clips offers to convert the one that needs it, and gets it converted, in its
 /// place. A Batch takes only what is there already, so the conversion runs first, and the card after it.
 #[test]
 fn a_card_behind_a_batch_converts_the_clip_that_needs_it_and_then_runs() {
     let [first, second] = clips();
-    let mut h = batched(&first, &second);
+    let (_dir, mut h) = stored(batched(&first, &second));
     assert_eq!(says(&h), None, "nobody knows yet which of the two it is");
     is_foreign(&mut h, OTHER);
     assert_eq!(main_of(&h), Some("Convert for editing"));
@@ -276,10 +289,12 @@ fn a_card_behind_a_batch_converts_the_clip_that_needs_it_and_then_runs() {
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM))), (2, 0));
 
     // Once it has its video, the card that waited runs by itself.
+    let busy = hold(&h);
     h.state_mut().convert_video(id(TRIM));
     let ctx = h.ctx.clone();
     h.state_mut().tick_runs(&ctx);
     assert!(says(&h).unwrap().about.contains("runs when that is done"));
+    drop(busy);
     converted(&mut h, convert);
     until(&mut h, "the card after it ran", |h| h.state().runs.as_ref().unwrap().jobs().iter().any(|job| job.node == id(TRIM)));
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM)), conversions(&h)), (3, 1, 1));
@@ -394,13 +409,14 @@ fn every_clip_that_needs_converting_gets_its_turn() {
 #[test]
 fn a_clip_that_stays_in_its_batch_is_converted_and_the_card_says_what_to_do() {
     let [first, second] = clips();
-    let mut h = batched(&first, &second);
+    let (_dir, mut h) = stored(batched(&first, &second));
     is_foreign(&mut h, OTHER);
     let app = h.state_mut();
     let writes = json!({"canvas": app.canvas, "id": id(9), "kind": nodecraft_nodes::export::ID, "pos": {"x": 900, "y": 0}});
     app.session.dispatch("node.create", &writes).unwrap();
     connect(app, 9, (THROUGH, "item"), (9, "video"), 0);
     failed(&mut h);
+    let busy = hold(&h);
     h.state_mut().convert_video(id(TRIM));
     assert!(still_told(&h), "that card is as it was");
     let convert = conversion_of(&h, OTHER).unwrap();
@@ -412,14 +428,17 @@ fn a_clip_that_stays_in_its_batch_is_converted_and_the_card_says_what_to_do() {
         assert!(told.about.contains("yourself when that is done"), "{told:?}");
     };
     going(&mut h);
+    drop(busy);
     assert_eq!(collected(&h), [(EdgeId::from_bytes([6; 16]), id(VIDEO)), (EdgeId::from_bytes([7; 16]), id(OTHER))]);
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM))), (1, 0));
     // It failed: there is no converted video to connect, and the same press tries again.
     let told = says(&h).unwrap();
     assert!(told.about.contains("no result yet") && !told.about.contains("Connect"), "{told:?}");
     assert_eq!(told.main.map(|(label, ..)| label), Some("Convert for editing"));
+    let busy = hold(&h);
     h.state_mut().convert_video(id(TRIM));
     going(&mut h);
+    drop(busy);
     assert_eq!((ran(&mut h, convert), ran(&mut h, id(TRIM)), conversions(&h)), (2, 0, 1));
     converted(&mut h, convert);
     let told = says(&h).unwrap();
@@ -465,14 +484,11 @@ fn actual_clips_behind_a_batch_are_converted_and_then_edited() {
 #[ignore = "needs installed ffmpeg with libx265, and ffprobe"]
 fn actual_clips_behind_a_batch_wait_for_busy_storage_twice() {
     let tools = Tools::from_env();
-    let mut h = batched(&tools.ordinary(), &tools.phone());
-    let dir = tempfile::tempdir().unwrap();
-    h.state_mut().session.attach_storage(Box::new(nodecraft_format::NativeStorage::new(dir.path().join("recovery")).unwrap())).unwrap();
+    let (_dir, mut h) = stored(batched(&tools.ordinary(), &tools.phone()));
     tools.install(&mut h);
     until(&mut h, "the video is named", |h| h.query_by_label_contains("10-bit HEVC in HDR (HLG)").is_some());
     let job = |h: &Harness<'static, NodeCraftApp>, card: NodeId| h.state().runs.as_ref().unwrap().jobs().iter().rfind(|job| job.node == card).cloned();
     let waits = |h: &Harness<'static, NodeCraftApp>, card: NodeId| job(h, card).is_some_and(|job| job.status() == "Waiting for the project's storage");
-    let hold = |h: &Harness<'static, NodeCraftApp>| super::layer_fonts::busy::Hold::new(h.state().session.assets());
 
     let first = hold(&h);
     h.state_mut().convert_video(id(TRIM));
