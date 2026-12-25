@@ -463,6 +463,10 @@ impl SharedSpending for SpendingRecord {
     fn keeps_log(&self) -> bool {
         !matches!(self.role, Role::App)
     }
+    /// Every write takes the program's own lock first.
+    fn wrote(&self) -> bool {
+        lock(&self.alive).is_some()
+    }
     fn caps(&self, now: &Budgets) -> Result<Budgets, Error> {
         match self.role {
             Role::Guest { caps: true } => crate::settings::budgets_at(&self.settings).map(|caps| Budgets { launch: now.launch, ..caps.budgets() }),

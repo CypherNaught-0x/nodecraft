@@ -90,6 +90,8 @@ pub trait SharedSpending: Send + Sync {
     fn hold(&self, wait: Wait) -> Result<Box<dyn HeldRecord + '_>, Error>;
     /// Whether [`Told::log`] is wanted.
     fn keeps_log(&self) -> bool;
+    /// Whether this program wrote something down already, which others go by until it writes again.
+    fn wrote(&self) -> bool;
     /// The caps that hold now, given those the host was last told; an error refuses paid work.
     fn caps(&self, now: &Budgets) -> Result<Budgets, Error> {
         Ok(now.clone())
@@ -153,6 +155,9 @@ pub(crate) mod tests {
         }
         fn keeps_log(&self) -> bool {
             false
+        }
+        fn wrote(&self) -> bool {
+            !self.told.lock().unwrap().is_empty()
         }
         fn caps(&self, now: &Budgets) -> Result<Budgets, Error> {
             self.caps.lock().unwrap().clone().unwrap_or_else(|| Ok(now.clone()))

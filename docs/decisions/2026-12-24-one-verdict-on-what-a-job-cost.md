@@ -129,7 +129,7 @@ charged" of a charge a person had released while the card still said "It may sti
   journal with the requests this version keeps, and moves it aside.
 - **A request without a known price is noted before it goes out.** No charge is reserved for it, so what is saved
   before the request is sent says that it may have been billed; a program without a journal writes it into the common
-  record. The note is taken back when the provider provably took nothing or an amount is known, and becomes that of
+  record. The note is taken back, there too, when the provider provably took nothing or an amount is known, and becomes that of
   a finished job when it ends well. So a crash leaves the note, and the card's next run warns, whatever its
   provider does with keys. Before, only a request that its adapter had prepared was noted, and by the launch after
   the crash; any other was bought again unwarned. Free work is never noted.

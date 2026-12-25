@@ -156,8 +156,9 @@ impl RunHost {
             let changed = shown.changed || taken || shown.told.as_ref().is_none_or(|told| *told != Outside::of(&log));
             (changed.then(|| shared.told(&log)), log.is_empty())
         };
-        // A program that spent nothing leaves no trace.
-        if let Some(told) = told.filter(|_| !(empty && shared.keeps_log() && shown.told.is_none())) {
+        // A program that spent nothing leaves no trace. What a job wrote down before it was sent is one: if it
+        // was refused, the others must hear that nothing is left of it.
+        if let Some(told) = told.filter(|_| !(empty && shared.keeps_log() && !shared.wrote())) {
             match record.publish(&told) {
                 Ok(()) => (shown.told, shown.changed, shown.failed) = (Some(told.spent), false, 0),
                 Err(error) => {

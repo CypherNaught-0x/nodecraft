@@ -150,3 +150,31 @@ fn another_program_reads_of_it_as_soon_as_it_is_out() {
     wait_for_request(&keeper);
     assert_eq!(again(&mut program()), json!([{"node": PAINTER, "requests": 1}]));
 }
+
+/// One that is refused leaves nothing for the others either, although it was written down for them before it went
+/// out. Nothing is pumped before the refusal is there, so the program hasn't told anything else yet.
+#[test]
+fn a_refused_request_leaves_nothing_in_what_the_programs_share() {
+    for pricing in [BY_USAGE, PER_CALL] {
+        let settings = tempfile::tempdir().unwrap();
+        let keeper = Keeper::default();
+        keeper.set("a fox", Mode::Refuse);
+        let mut f = fixture_priced(&keeper, "a fox", pricing);
+        f.host.share_spending(Arc::new(SpendingRecord::guest(settings.path(), true).unwrap()));
+        start(&mut f);
+        f.host.pump(&mut f.session);
+        let settled = Instant::now() + Duration::from_secs(20);
+        while keeper.sent().is_empty() || pricing == BY_USAGE && !log(&f).is_empty() {
+            assert!(Instant::now() < settled, "{pricing}: it was never refused");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drive(&mut f);
+        assert!(log(&f).is_empty(), "{pricing}");
+        // As others read it while this program still runs, and after it ended.
+        let read = || (SpendingRecord::look(settings.path()).unwrap().is_nothing(), SpendingRecord::look_back(settings.path()).unwrap());
+        assert_eq!(read(), (true, Default::default()), "{pricing}");
+        f.host.shut_down();
+        drop(f);
+        assert_eq!(read(), (true, Default::default()), "{pricing}");
+    }
+}
