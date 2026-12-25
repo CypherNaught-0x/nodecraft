@@ -2,7 +2,7 @@
 use super::*;
 use nodecraft_engine::run_jobs::{JobState, JobView, says_may_be_billed};
 
-fn written(h: &Harness<'static, NodeCraftApp>) -> Vec<String> {
+pub(super) fn written(h: &Harness<'static, NodeCraftApp>) -> Vec<String> {
     super::super::overview_tests::texts(h).into_iter().map(|(text, _)| text).collect()
 }
 
@@ -20,7 +20,7 @@ fn doubtful() -> Harness<'static, NodeCraftApp> {
 }
 
 /// Records what became of the only open charge.
-fn decide(h: &mut Harness<'static, NodeCraftApp>, outcome: &str) {
+pub(super) fn decide(h: &mut Harness<'static, NodeCraftApp>, outcome: &str) {
     let page = h.state_mut().session.dispatch("usage.unresolved", &json!({})).unwrap();
     assert_eq!(page["total"], 1, "{page}");
     let charge = &page["charges"][0];

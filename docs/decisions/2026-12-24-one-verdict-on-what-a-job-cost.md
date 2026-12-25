@@ -137,6 +137,11 @@ charged" of a charge a person had released while the card still said "It may sti
   of it and the advice for its cause can as well, and the account of charges does too. `run_jobs::names_a_charge`
   tells whether a text already does; the card, the queue, the notices and the sheet then add only what is new. An
   open charge is still never left unsaid.
+- **A released charge takes the advice on its result along.** An adapter gives the cause, the doubt and the advice as
+  one text, and the note on what is left adds more advice ("run this card again, unchanged, to get its result
+  without paying twice"), which is wrong once nothing is kept any more. `run_jobs::without_doubt` drops every
+  sentence that leaves a charge open and the advice after it, and keeps the cause, also where that stands beside the
+  doubt in one sentence. A test goes through the adapters' texts with every note.
 - **One verdict, also for starting without a question.** Why a small run asks although it could
   [start](2026-12-24-start-without-asking.md) is read off `JobView::billed` as well. `run.quote` lists in
   `asked_again` the cards whose last run left requests that may have been charged and are asked for again under the

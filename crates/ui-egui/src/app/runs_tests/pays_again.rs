@@ -38,6 +38,8 @@ struct Shop {
     /// Whether it answers a key it knows with the job it has, so that a lost one is asked for again.
     keeps_keys: bool,
     loses: Arc<Mutex<BTreeSet<String>>>,
+    /// What it says of those, unless that the answer was cut off.
+    says: Option<&'static str>,
     /// Model, key and account of each request.
     sent: Arc<Mutex<Vec<(String, String, String)>>>,
     account: String,
@@ -73,7 +75,7 @@ impl Provider for Shop {
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         self.sent.lock().unwrap().push((job.model.clone(), job.idempotency_key.clone(), self.account.clone()));
         let answer = if self.loses.lock().unwrap().contains(&job.model) {
-            Err(ProviderError::new(Fault::Malformed, "the answer was cut off"))
+            Err(ProviderError::new(Fault::Malformed, self.says.unwrap_or("the answer was cut off")))
         } else if job.model.ends_with("text") {
             Ok(Submission::Finished(Completed::new(vec![Output::Text("A dune at dusk".into())])))
         } else {
@@ -578,4 +580,44 @@ fn a_bypassed_card_is_no_reason_to_warn_and_run_from_here_and_going_on_are() {
     let told = desk.h.state().run_confirm.as_ref().unwrap().told();
     assert_eq!((desk.count("1 request of the last run"), desk.count("Runs 2 cards:")), (1, 1), "{told:?}");
     assert!(desk.count("Mock touch") > 0 && desk.count("mock-touch") == 0);
+}
+
+/// Once a person found that nothing was billed, running the card again buys a new one: the card, its hover and
+/// the queue say why it failed, and no longer that it gets the result without paying twice.
+#[test]
+fn a_released_charge_takes_the_advice_on_its_result_along() {
+    let texts = [
+        (
+            "Higgsfield already took a request under this run's key with other inputs, most likely an earlier attempt whose reply was lost. It may have been billed; check Higgsfield before running again",
+            "most likely an earlier attempt whose reply was lost",
+        ),
+        ("the job has finished and may have been billed, but it saved no files NodeCraft can use", "it saved no files NodeCraft can use"),
+    ];
+    let stale = ["paying twice", "may have been", "may still", "check Higgsfield", "unchanged"];
+    for (says, cause) in texts {
+        let mut desk = Desk::new(Shop { says: Some(says), ..Shop::new(true, &["mock-image"]) }, false);
+        desk.press(&[N], RunKind::Generate);
+        let hover = |desk: &Desk| {
+            let app = desk.h.state();
+            crate::app::queue_panel::card_status(app.runs.as_ref().unwrap(), C, N, app.theme.tokens()).unwrap().why.unwrap()
+        };
+        let before = hover(&desk);
+        assert!(before.contains(cause) && before.contains("Run this card again, unchanged, to get its result without paying twice"), "{before}");
+        super::what_it_cost::decide(&mut desk.h, "released");
+        let after = hover(&desk);
+        assert!(after.contains(cause), "{after}");
+        let ctx = desk.h.ctx.clone();
+        let app = desk.h.state_mut();
+        // The notice of the failure is of that moment, and gone after some seconds.
+        app.notices.retract_where(|_| true, &mut app.notice);
+        app.show_failure(&ctx, N);
+        desk.h.run_steps(4);
+        for text in super::what_it_cost::written(&desk.h).into_iter().chain([after]) {
+            assert!(!stale.iter().any(|words| text.contains(words)), "{text}");
+        }
+        // And it is so: it buys a new one, without a warning.
+        desk.shop.lose(&[]);
+        desk.press(&[N], RunKind::Generate);
+        assert_eq!((desk.shop.billed(), desk.h.state().run_confirm.is_none()), (2, true), "{says}");
+    }
 }

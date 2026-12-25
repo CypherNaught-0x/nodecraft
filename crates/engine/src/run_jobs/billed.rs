@@ -109,13 +109,77 @@ pub(crate) fn with_note(reason: &str, note: &str) -> String {
     }
 }
 
-/// `text` without what it says about a charge that is still open and about getting its result, for a job
-/// whose charge was settled since. A text that says nothing else stays as it is.
-pub fn without_doubt(text: &str) -> String {
-    without(text, says_may_be_billed)
+/// Whether `text` leaves open that something was or will be paid for, in whatever words its adapter has for
+/// it: "may still run and spend credits", "billing may be uncertain". Wider than [`says_may_be_billed`], as it
+/// only takes words back.
+fn leaves_it_open(text: &str) -> bool {
+    const TAKEN: [&str; 8] = ["billed", "charged", "spent", "spend", "running", "created", "processed", "unresolved"];
+    let soon = |rest: &str| rest.split_whitespace().take(6).any(|word| TAKEN.contains(&word.trim_matches(|c: char| !c.is_alphanumeric())));
+    says_may_be_billed(text) || text.contains("billing may ") || text.match_indices("may ").any(|(at, _)| text.get(at..).is_some_and(soon))
 }
 
-/// `text` without the sentences that `open` picks and the advice after a note that begins with one.
+/// What a sentence starts with that says what to do about a job whose charge is open.
+const ADVICE: [&str; 4] = ["check ", "look for ", "run this card again", "running this card again"];
+
+/// `text` without what it says about a charge that is still open and about getting its result, for a job
+/// whose charge was settled since. A text that says nothing else stays as it is.
+///
+/// What an adapter says of the cause, the doubt and the advice comes as one text, to which [`with_note`] adds
+/// more advice. Every sentence that leaves the charge open goes, and all advice after the first of them:
+/// what a text says to do before that is about the cause.
+pub fn without_doubt(text: &str) -> String {
+    let mut doubted = false;
+    let mut said = String::new();
+    for part in text.split("; ") {
+        let mut new_part = true;
+        let mut only_doubt = false;
+        for (at, sentence) in part.split(". ").enumerate() {
+            let kept = if leaves_it_open(sentence) {
+                doubted = true;
+                let cause = cause_beside(sentence);
+                // What follows a note on the charge alone is advice on it.
+                only_doubt = at == 0 && cause.is_none();
+                cause
+            } else {
+                let start = sentence.to_lowercase();
+                (!only_doubt && !(doubted && ADVICE.iter().any(|advice| start.starts_with(advice)))).then(|| sentence.to_owned())
+            };
+            if let Some(kept) = kept {
+                if !said.is_empty() {
+                    said.push_str(if new_part { "; " } else { ". " });
+                }
+                said.push_str(&kept);
+                new_part = false;
+            }
+        }
+    }
+    if said.is_empty() {
+        return text.to_owned();
+    }
+    // The doubt may have been the last thing in brackets.
+    let open = |text: &str| text.matches('(').count().saturating_sub(text.matches(')').count());
+    if open(&said) > open(text) {
+        said.push(')');
+    }
+    if text.ends_with('.') && !said.ends_with('.') {
+        said.push('.');
+    }
+    said
+}
+
+/// What a sentence that leaves a charge open says besides: "it has finished and may have been billed, but its
+/// file is gone", "it hasn't ended, so it may still be billed".
+fn cause_beside(sentence: &str) -> Option<String> {
+    if let Some((doubt, cause)) = sentence.split_once(", but ").filter(|(doubt, cause)| leaves_it_open(doubt) && !leaves_it_open(cause)) {
+        // The kind of failure stands before both.
+        let kind = doubt.rsplit_once(": ").map(|(kind, _)| kind).filter(|kind| !leaves_it_open(kind));
+        return Some(kind.map_or_else(|| cause.to_owned(), |kind| format!("{kind}: {cause}")));
+    }
+    let cause = |link| sentence.split_once(link).map(|(cause, _)| cause).filter(|cause| !leaves_it_open(cause));
+    [", so ", ", because "].into_iter().find_map(cause).map(str::to_owned)
+}
+
+/// `text` without the sentences that `open` picks and the advice after a note that begins with one, for [`with_note`].
 fn without(text: &str, open: impl Fn(&str) -> bool) -> String {
     let mut parts = Vec::new();
     for (at, part) in text.split("; ").enumerate() {
@@ -243,6 +307,15 @@ mod tests {
         let kept = "couldn't get its result from the provider (no route); run its card again to try now, or it is followed when NodeCraft next starts";
         assert!(says_may_be_billed(kept));
         assert_eq!(without_doubt(kept), "couldn't get its result from the provider (no route)");
+        let closed = "couldn't get its result from the provider (no route; it may have been billed); run its card again to try now, or it is followed when NodeCraft next starts";
+        assert_eq!(without_doubt(closed), "couldn't get its result from the provider (no route)");
         assert!(says_may_be_billed("it may already have been charged") && !says_may_be_billed("rate limited"));
+        // Without a doubt nothing goes, advice neither.
+        for whole in [
+            "no such model. Check the settings; check your account. Run this card again.",
+            "it was refused: links may expire (after an hour), so upload it again; look for it there",
+        ] {
+            assert_eq!(without_doubt(whole), whole);
+        }
     }
 }

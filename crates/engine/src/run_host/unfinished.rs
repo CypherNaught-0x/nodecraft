@@ -338,16 +338,110 @@ pub(super) fn let_go(active: &mut Active, job: JobId) -> Option<Left> {
 #[cfg(test)]
 mod tests {
     use super::Left;
-    use crate::run_jobs::says_may_be_billed;
+    use crate::run_jobs::{cause_of, says_may_be_billed, with_note, without_doubt};
+
+    const NOTES: [Left; 7] = [Left::Accepted, Left::Again, Left::Unusable, Left::Lost, Left::LostUnlessKnown, Left::LostForGood, Left::GivenUp];
 
     /// A card reads from the reason whether it may claim that nothing was charged.
     #[test]
     fn every_note_about_an_unfinished_job_reads_as_maybe_billed() {
-        for left in [Left::Accepted, Left::Again, Left::Unusable, Left::Lost, Left::LostUnlessKnown, Left::LostForGood, Left::GivenUp] {
+        for left in NOTES {
             for headless in [false, true] {
                 assert!(says_may_be_billed(&format!("network error: no answer; {}", left.note(headless))), "{}", left.note(headless));
             }
         }
         assert!(!says_may_be_billed("rate limited: the provider asked to wait"));
+    }
+
+    /// What the adapters say of a job whose charge is open, and what is left of it once a person found that
+    /// nothing was billed: why it failed, and neither the doubt nor advice on a result there isn't.
+    #[test]
+    fn a_failure_keeps_its_cause_and_loses_doubt_and_advice_once_its_charge_is_released() {
+        let texts = [
+            // The adapter's own advice, before the note's.
+            (
+                "Higgsfield already took a request under this run's key with other inputs, most likely an earlier attempt whose reply was lost. It may have been billed; check Higgsfield before running again",
+                "Higgsfield already took a request under this run's key with other inputs, most likely an earlier attempt whose reply was lost",
+            ),
+            (
+                "the Higgsfield request saved before NodeCraft closed is damaged, so it wasn't sent again; it may have been billed, so check Higgsfield before running it again",
+                "the Higgsfield request saved before NodeCraft closed is damaged, so it wasn't sent again",
+            ),
+            (
+                "Comfy Cloud already took a submission of this run, whose reply was lost; it may be running there. NodeCraft won't submit it twice: check your Comfy Cloud queue, or run the node again.",
+                "Comfy Cloud already took a submission of this run, whose reply was lost.",
+            ),
+            (
+                "the server doesn't have this prompt (was it restarted?). Its partner nodes may have spent comfy.org credits: check your Comfy account before you run it again",
+                "the server doesn't have this prompt (was it restarted?)",
+            ),
+            (
+                "the workflow was sent, but the server's answer was lost (no route). Its partner nodes may still run and spend comfy.org credits: look at the server's queue before you run it again",
+                "the workflow was sent, but the server's answer was lost (no route)",
+            ),
+            (
+                "the server closed the connection. It wasn't run again by itself, because its partner nodes may have spent comfy.org credits",
+                "the server closed the connection. It wasn't run again by itself",
+            ),
+            // The cause after the doubt.
+            (
+                "the job has finished and may have been billed, but the workflow saved no files NodeCraft can use (skipped: a.exr)",
+                "the workflow saved no files NodeCraft can use (skipped: a.exr)",
+            ),
+            // Advice on the cause stands before the doubt and stays.
+            (
+                "fal's safety checker withheld the image; change the prompt and run again. It may have been billed",
+                "fal's safety checker withheld the image; change the prompt and run again",
+            ),
+            (
+                "Stability AI's content filter withheld the result; change the prompt and run again. It may have been billed",
+                "Stability AI's content filter withheld the result; change the prompt and run again",
+            ),
+            (
+                "OpenAI audio refused or failed (HTTP 500); check the model, input and account; it may have been billed",
+                "OpenAI audio refused or failed (HTTP 500); check the model, input and account",
+            ),
+            (
+                "the provider was asked to stop the job, but it hasn't ended, so it may still run and be billed",
+                "the provider was asked to stop the job, but it hasn't ended",
+            ),
+        ];
+        // The rest say why, then one of these.
+        let doubts = [
+            "it may have been billed",
+            "it may still have been billed",
+            "it may still be billed",
+            "the request may have been billed",
+            "the images may have been billed",
+            "sent requests may have been billed",
+            "the accepted prediction may have been billed",
+            "the job has finished and may have been billed",
+            "the job may still run and be billed",
+            "the job may have been created",
+            "a submitted generation may still run and be billed",
+            "an accepted request may still be running or billed",
+            "the original operation may have been processed",
+            "prior processing or billing may be uncertain",
+            "processing or billing may have occurred",
+            "billing may be unresolved",
+        ];
+        let rest = doubts.map(|doubt| (format!("the request failed (HTTP 500): out of memory; {doubt}"), "the request failed (HTTP 500): out of memory"));
+        let texts = texts.into_iter().map(|(said, cause)| (said.to_owned(), cause)).chain(rest);
+        for (said, cause) in texts {
+            // On its own, as the job list has it, and with the kind of failure and each note, as a card has it.
+            assert_eq!(without_doubt(&said), cause);
+            for (left, headless) in NOTES.into_iter().flat_map(|left| [(left, false), (left, true)]) {
+                let reason = with_note(&format!("job failed: {said}"), left.note(headless));
+                assert!(says_may_be_billed(&reason), "{reason}");
+                let released = without_doubt(&reason);
+                let known = format!("job failed: {}", cause.trim_end_matches('.'));
+                let stopped = "; asking for it again didn't bring its result, so NodeCraft stopped asking";
+                let after = released.strip_prefix(&known).unwrap_or_else(|| panic!("{reason}\n{released}"));
+                let after = after.strip_prefix(". A").map_or_else(|| after.to_owned(), |after| format!("; a{after}"));
+                assert!(after.trim_end_matches('.').is_empty() || left == Left::GivenUp && after.trim_end_matches('.') == stopped, "{reason}\n{released}");
+                assert_eq!(cause_of(&released), cause_of("job failed: x"), "{released}");
+                assert_eq!(without_doubt(&released), released, "said again");
+            }
+        }
     }
 }

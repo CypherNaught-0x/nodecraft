@@ -1323,9 +1323,7 @@ impl Runs {
         // What a failure said about a charge is past once a person found that nothing was billed.
         for card in self.host.found_uncharged() {
             cards.entry(*card).or_default().uncharged = true;
-            if let Some(failure) = self.failed.get_mut(card)
-                && nodecraft_engine::run_jobs::says_may_be_billed(&failure.reason)
-            {
+            if let Some(failure) = self.failed.get_mut(card) {
                 failure.reason = nodecraft_engine::run_jobs::without_doubt(&failure.reason);
             }
         }
