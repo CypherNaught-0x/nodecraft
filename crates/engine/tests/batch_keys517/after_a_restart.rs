@@ -50,6 +50,23 @@ fn a_job_that_cant_be_followed_any_more_says_that_it_may_have_been_charged() {
     }
 }
 
+/// It came back at so many launches without its project or its provider that NodeCraft stops asking.
+#[test]
+fn a_job_given_up_on_after_many_launches_says_that_it_may_have_been_charged() {
+    for (pricing, costs) in [(PER_CALL, true), (r#"type = "by_usage", currency = "USD""#, true), (FREE, false)] {
+        let (keeper, journal) = left_behind(pricing);
+        let mut saved = journal.saved().unwrap();
+        saved.submitted[0].launches = nodecraft_engine::run_journal::MAX_PARKED_LAUNCHES;
+        journal.save(&saved).unwrap();
+        let mut f = relaunched(&keeper, &journal, pricing);
+        let reason = told(&mut f);
+        assert!(reason.contains("its project wasn't opened again"), "{pricing}: {reason}");
+        assert_eq!(reason.ends_with("; it may have been charged"), costs, "{pricing}: {reason}");
+        assert_eq!(doubted(&mut f), (costs, costs), "{pricing}");
+        assert!(keeper.sent().len() == 1 && journal.saved().unwrap().submitted.is_empty(), "{pricing}");
+    }
+}
+
 /// NodeCraft stopped in the middle of a run, and meanwhile the provider's job failed.
 #[test]
 fn a_job_that_failed_at_its_provider_meanwhile_says_that_it_may_have_been_charged() {

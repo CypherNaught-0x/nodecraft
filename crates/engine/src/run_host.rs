@@ -684,6 +684,7 @@ impl RunHost {
             let _ = settled;
         }
         *lock(&self.budget.log) = log;
+        let mut given_up = Vec::new();
         for mut entry in journal.submitted {
             self.makings.restored((entry.project, entry.canvas), &entry.key, entry.recipe.as_ref());
             entry.launches = entry.launches.saturating_add(1);
@@ -700,20 +701,17 @@ impl RunHost {
                 continue;
             }
             // Its project hasn't been open for many launches: stop holding its estimate open.
-            settle_unresolved(&self.budget, &entry);
-            self.held.push(RunNotice::Failed {
-                canvas: entry.canvas,
-                node: entry.node,
-                reason: format!(
-                    "it was given up on after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached{}",
-                    give_up::charge_note(&self.budget, &entry)
-                ),
-                unsent: false,
-            });
+            given_up.push(entry);
         }
         // What the journal follows until the next save: a decision kept before then saves these
         // runs again rather than dropping them.
         lock(&self.journal).submitted = self.parked.clone();
+        for entry in given_up {
+            self.give_up(
+                entry,
+                &format!("NodeCraft gave up after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached"),
+            );
+        }
         self.journal_changed = true;
         self.publish_following();
         Ok(())
