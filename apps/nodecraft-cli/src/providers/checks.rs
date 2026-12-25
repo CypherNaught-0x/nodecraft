@@ -2,6 +2,7 @@
 use super::*;
 use nodecraft_engine::{
     commands::Services,
+    key_test::ProviderSettingsSource,
     secrets::{KeyResults, KeyWorker, SecretStore, register_key_worker},
 };
 use nodecraft_providers::Http;
@@ -34,6 +35,7 @@ fn run(
     mut maker: impl FnMut(&str) -> Result<Arc<dyn Provider>, Readiness>,
     store: Arc<dyn SecretStore>,
     http: Arc<dyn Http>,
+    settings: ProviderSettingsSource,
 ) -> Result<Value, Error> {
     let mut ids = crate::random_bytes();
     let mut session = nodecraft_automation::blank_session(nodecraft_types::ProjectId::from_bytes(ids()), nodecraft_types::CanvasId::from_bytes(ids()))?;
@@ -44,7 +46,7 @@ fn run(
     }
     let mut services = Services::default();
     let runner = crate::run::Runner::new(&mut services, "cli-provider-checks".into())?;
-    let (worker, results) = KeyWorker::spawn_with_tests(store, Some(runner.key_test_host(http)?))?;
+    let (worker, results) = KeyWorker::spawn_with_tests(store, Some(runner.key_test_host(http, settings)?))?;
     register_key_worker(&mut services, worker)?;
     session = session.with_services(services);
     let mut verified: BTreeMap<String, Value> = BTreeMap::new();
@@ -85,7 +87,7 @@ pub(super) fn command(arguments: &[String]) -> ExitCode {
         };
         let maker = keychain_maker(nodecraft_engine::settings::peek().providers)?;
         let http = Arc::new(nodecraft_providers::http::ReqwestHttp::new().map_err(|e| Error::new(ErrorKind::Unsupported, e.message))?);
-        let report = run(selected, maker, Arc::new(KeyringStore), http)?;
+        let report = run(selected, maker, Arc::new(KeyringStore), http, Arc::new(|| vec![nodecraft_engine::settings::peek().providers]))?;
         let failed = report.as_array().into_iter().flatten().any(|r| matches!(r["state"].as_str(), Some("failed" | "not_ready")));
         let printed = crate::print(options.json, &report, |report| {
             report
