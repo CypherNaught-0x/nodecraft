@@ -181,16 +181,21 @@ struct Held {
     polls: usize,
 }
 
+/// A submit: the key it was sent under and its seed, if any.
+#[derive(Clone)]
+struct Sent {
+    key: String,
+    seed: Option<u64>,
+}
+
 /// Keeps every job by its idempotency key, as providers that honour keys do: a key it has seen
 /// answers with the job it holds, and only a new key is billed.
 #[derive(Clone, Default)]
 struct Keeper {
     modes: Arc<Mutex<BTreeMap<String, Mode>>>,
     jobs: Arc<Mutex<BTreeMap<String, Held>>>,
-    /// Every key a submit was sent under, in order.
-    sent: Arc<Mutex<Vec<String>>>,
-    /// The seed each submit was sent with, if any, in the same order.
-    seeds: Arc<Mutex<Vec<Option<u64>>>>,
+    /// Every submit, in order. Its key and seed are noted at once, as jobs are sent side by side.
+    submits: Arc<Mutex<Vec<Sent>>>,
     /// Says sending a job again under its key isn't safe, as providers that ignore keys do.
     ignores_keys: Arc<std::sync::atomic::AtomicBool>,
     /// Takes one job at a time: the others wait for their turn.
@@ -238,16 +243,24 @@ impl Keeper {
         Self {
             modes: Arc::new(Mutex::new(self.modes.lock().unwrap().clone())),
             jobs: Arc::new(Mutex::new(jobs)),
-            sent: Arc::new(Mutex::new(self.sent())),
-            seeds: Arc::new(Mutex::new(self.seeds.lock().unwrap().clone())),
+            submits: Arc::new(Mutex::new(self.submits.lock().unwrap().clone())),
             ignores_keys: Arc::clone(&self.ignores_keys),
             one_at_a_time: Arc::clone(&self.one_at_a_time),
             says_cost: Arc::clone(&self.says_cost),
             account: self.account,
         }
     }
+    fn note(&self, job: &ProviderJob) {
+        let seed = job.params.get("seed").and_then(serde_json::Value::as_u64);
+        self.submits.lock().unwrap().push(Sent { key: job.idempotency_key.clone(), seed });
+    }
+    /// Every key a submit was sent under, in order.
     fn sent(&self) -> Vec<String> {
-        self.sent.lock().unwrap().clone()
+        self.submits.lock().unwrap().iter().map(|sent| sent.key.clone()).collect()
+    }
+    /// The seed each submit was sent with, in the same order.
+    fn seeds(&self) -> Vec<Option<u64>> {
+        self.submits.lock().unwrap().iter().map(|sent| sent.seed).collect()
     }
     fn hold(&self, key: &str, prompt: &str, failed: bool) {
         self.jobs.lock().unwrap().insert(key.into(), Held { prompt: prompt.into(), failed, stopped: false, polls: 0 });
@@ -308,7 +321,7 @@ impl Provider for Keeper {
         if mode != Mode::Refuse && !(known && mode == Mode::LoseThenRefuse) {
             return self.submit(job);
         }
-        self.sent.lock().unwrap().push(job.idempotency_key.clone());
+        self.note(job);
         // Only NodeCraft's own adapters can prove a refusal, so one of them reads it.
         Box::pin(async move {
             let key = nodecraft_providers::secrets::Secret::new("fixture-key-not-real").unwrap();
@@ -319,10 +332,8 @@ impl Provider for Keeper {
         })
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        let key = job.idempotency_key.clone();
-        self.sent.lock().unwrap().push(key.clone());
-        let key = self.job_of(&key);
-        self.seeds.lock().unwrap().push(job.params.get("seed").and_then(serde_json::Value::as_u64));
+        self.note(job);
+        let key = self.job_of(&job.idempotency_key);
         let prompt = prompt_of(job);
         if self.mode(&prompt) == Mode::Mute {
             return Box::pin(futures::future::pending());
@@ -617,7 +628,7 @@ fn a_job_sent_again_under_its_old_key_keeps_its_seed() {
         assert_eq!(f.host.jobs().iter().filter(|job| job.may_have_been_charged()).count(), 1, "{mode:?}: the owl's job may be billed");
         let (_, keys) = missing_owl(&f);
         let at = f.keeper.sent().iter().position(|key| *key == keys[0]).unwrap();
-        let first = f.keeper.seeds.lock().unwrap()[at].expect("a seed is drawn");
+        let first = f.keeper.seeds()[at].expect("a seed is drawn");
 
         f.keeper.set("an owl", Mode::Answer);
         run(&mut f);
@@ -626,7 +637,7 @@ fn a_job_sent_again_under_its_old_key_keeps_its_seed() {
         assert!(generation.incomplete.is_none());
         let owl = generation.settings.iter().find(|job| job.item == Some(1)).unwrap();
         assert_eq!(owl.params.get("seed"), Some(&Value::Unsigned(Unsigned(first))), "{mode:?}");
-        let seeds = f.keeper.seeds.lock().unwrap();
+        let seeds = f.keeper.seeds();
         assert!(seeds.iter().skip(2).all(|seed| *seed == Some(first)), "{mode:?}: sent again as it was: {seeds:?}");
     }
 }
@@ -659,7 +670,7 @@ fn a_result_knows_its_drawn_seeds_and_what_it_cost() {
     let sent = f.keeper.sent().len();
     assert!(!f.host.is_busy() && f.keeper.billed() == 2, "putting a seed back runs nothing");
     run(&mut f);
-    let seeds = f.keeper.seeds.lock().unwrap().clone();
+    let seeds = f.keeper.seeds();
     assert!(seeds.iter().skip(sent).all(|seed| seed.map(|seed| seed.to_string()) == Some(owl.settings[0].value.clone())), "{seeds:?}");
     assert_eq!(active(&f).settings[0].drawn, Some(vec![]), "the card chose this one");
     let now = details(&mut f, 0);
