@@ -114,6 +114,8 @@ pub enum Intent {
     /// The person pressed for a run of this card (#83): it is quoted, and asked about unless their settings
     /// let one that small start at once.
     Generate,
+    /// Quote a run of this card and what follows it (#1258).
+    FromHere,
     /// Record the answer a cancelled or failed run left on this text card (#504).
     KeepPartial,
     /// Let that answer go.
@@ -450,6 +452,7 @@ pub fn show(
             price,
             selected,
             going: status.going.as_ref(),
+            bypassed,
             live: run_button,
         };
         composer::Block::new(&ui, composer, t)
@@ -547,7 +550,9 @@ pub fn show(
         chip_row = at;
         port_row = free.get(&0).copied();
         if bypassed {
-            bypass::through(ui.painter(), rect, inputs, &node.outputs, &free, solid);
+            // Without a canvas nothing says what is wired.
+            let wired = |port: &str| links.is_none_or(|links| !links.wires.at(node.id, Side::Input, port).is_empty());
+            bypass::through(ui.painter(), rect, node, inputs, wired, &free, solid);
         }
     } else {
         let picture = images.0.first().and_then(|row| row.first());

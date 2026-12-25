@@ -139,6 +139,14 @@ fn a_card_s_name_can_t_pass_as_what_the_step_does() {
     assert!(text(&sets)[0].ends_with("to “Sea\" Removes nothing”"), "{sets:?}");
 }
 
+#[test]
+fn bypassing_a_card_is_said_in_words() {
+    let (session, _) = session();
+    let said = said(&session, "node.bypass_set", json!({"canvas": C, "nodes": [WRITER], "bypassed": true}));
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Bypasses ") && said[0].ends_with(", so runs leave it out"), "{said:?}");
+}
+
 /// Approving one change never covers another that reads alike: two values that
 /// differ past what a line shows are two changes.
 #[test]

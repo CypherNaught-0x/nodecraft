@@ -35,6 +35,9 @@ pub const PROMPT: &str = "prompt";
 /// Longest typed prompt a generation card holds, in bytes.
 pub const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_PROMPTS: usize = 1024;
+/// How the error of a card ends whose provider isn't there. A window that says which key or server is
+/// missing leaves it out.
+pub const NO_ROUTE: &str = "provider route is not configured";
 
 mod known;
 
@@ -744,7 +747,7 @@ impl NodeKind for GenerationKind {
         let target = ctx
             .targets
             .get(ctx.node.id, &definition.model.provider)
-            .ok_or_else(|| said(ErrorKind::Unsupported, self.output, "{noun} provider route is not configured"))?;
+            .ok_or_else(|| said(ErrorKind::Unsupported, self.output, &format!("{{noun}} {NO_ROUTE}")))?;
         // A mode that doesn't take a setting (an audio-driven clip has no duration) never sends
         // it, whatever the card holds; the card keeps it for the modes that do.
         let mut params = definition.model.parameters.resolve_selected(&ctx.node.params, true)?.submission()?;

@@ -6,7 +6,9 @@
 use super::{CONFIG, EXPAND, ID, Margins, Painted, Stroke, Strokes, margins, not_found, strokes};
 use crate::commands::{CommandSpec, Context, Effect, Phase, invalid, params};
 use nodecraft_actions::mask::MIN_SIZE;
+use nodecraft_exec::routing::ValueSources;
 use nodecraft_graph::{Canvas, Change, Changeset, Node};
+use nodecraft_nodes::Registry;
 use nodecraft_types::{AssetRef, Blake3, CanvasId, Error, ErrorKind, NodeId};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -15,23 +17,68 @@ use std::sync::{Mutex, PoisonError};
 
 /// What a mask is painted over: the Expand canvas feeding it, if any, and the image under that
 /// (an Expand's margins don't change what was painted on).
-pub struct Source<'a> {
+#[derive(Clone, Copy, Default)]
+pub struct Under<'a> {
     pub expand: Option<&'a Node>,
     pub image: Option<&'a AssetRef>,
 }
 
-fn input<'a>(canvas: &'a Canvas, node: NodeId, port: &str) -> Option<&'a Node> {
-    let edge = canvas.edges().values().find(|e| e.to.node == node && e.to.port == port)?;
-    canvas.nodes().get(&edge.from.node)
+impl Under<'_> {
+    pub fn margins(&self) -> Margins {
+        self.expand.map(margins).unwrap_or_default()
+    }
 }
 
-/// The image `mask` is painted over.
-pub fn source(canvas: &Canvas, mask: NodeId) -> Source<'_> {
-    match input(canvas, mask, "image") {
-        Some(n) if n.kind == EXPAND => Source { expand: Some(n), image: input(canvas, n.id, "image").and_then(crate::split::image_of) },
-        Some(n) => Source { expand: None, image: crate::split::image_of(n) },
-        None => Source { expand: None, image: None },
+/// What is under a mask as a run reads it, past routers and bypassed cards (#1258), and what would be
+/// there with nothing bypassed: what the strokes were painted over, unless they say otherwise.
+#[derive(Clone, Copy, Default)]
+pub struct Source<'a> {
+    pub now: Under<'a>,
+    pub whole: Under<'a>,
+}
+
+impl Source<'_> {
+    /// The margins `strokes` are placed in.
+    fn placed(&self, strokes: &Strokes) -> Margins {
+        strokes.margins.unwrap_or_else(|| self.whole.margins())
     }
+
+    /// What strokes placed in the margins there are now have to say about it.
+    pub(super) fn recorded(&self) -> Option<Margins> {
+        let now = self.now.margins();
+        (now != self.whole.margins()).then_some(now)
+    }
+
+    /// The image `strokes` were painted over. Those that don't say were painted over what is there with
+    /// nothing bypassed, which only tells something while the run reads another image.
+    pub(super) fn painted_over(&self, strokes: &Strokes) -> Option<Painted> {
+        let (whole, now) = (self.whole.image, self.now.image);
+        strokes.over.clone().or_else(|| whole.filter(|whole| now.is_some_and(|now| now.hash != whole.hash)).and_then(painted))
+    }
+}
+
+/// Whether strokes painted over `old`, with the margins `placed` around it, would stretch or shift over
+/// `now` with `margins`. With other margins only a frame of the very same size keeps them in place: an
+/// expanded image that another card had taken in already.
+fn moves(old: &Painted, placed: Margins, now: &Painted, margins: Margins) -> bool {
+    if placed == margins {
+        return old.hash != now.hash && old.reshaped(now.width, now.height);
+    }
+    let frame = |image: &Painted, m: Margins| {
+        let side = |length: u32, a: u32, b: u32| u64::from(length).saturating_add(a.into()).saturating_add(b.into());
+        (side(image.width, m.left, m.right), side(image.height, m.top, m.bottom))
+    };
+    old.hash == now.hash || frame(old, placed) != frame(now, margins)
+}
+
+/// What `mask` is painted over.
+pub fn source<'a>(wires: &mut ValueSources<'a, '_>, mask: NodeId) -> Source<'a> {
+    let mut under = |bypassing: bool| match wires.first(mask, "image", bypassing) {
+        Some(n) if n.kind == EXPAND => Under { expand: Some(n), image: wires.first(n.id, "image", bypassing).and_then(crate::split::image_of) },
+        Some(n) => Under { expand: None, image: crate::split::image_of(n) },
+        None => Under::default(),
+    };
+    Source { now: under(true), whole: under(false) }
 }
 
 /// `asset` as a mask records it, once its size is known.
@@ -68,31 +115,40 @@ impl Binding {
 
 /// How `mask`'s strokes relate to the image under it now. A mask that can't be read is
 /// unbound: running it reports that error.
-pub fn binding(canvas: &Canvas, mask: &Node) -> Binding {
-    let Ok(stored) = strokes(mask) else { return Binding::Unbound };
-    let (Some(over), false) = (stored.over, stored.strokes.is_empty()) else { return Binding::Unbound };
-    let Some(image) = source(canvas, mask.id).image else { return Binding::Unbound };
-    if image.hash.to_string() == over.hash {
-        return Binding::Current;
-    }
-    match (image.meta.width, image.meta.height) {
-        (Some(w), Some(h)) if w > 0 && h > 0 && over.reshaped(w, h) => Binding::Reshaped,
-        _ => Binding::Changed,
+pub fn binding(wires: &mut ValueSources<'_, '_>, mask: &Node) -> Binding {
+    let Some(stored) = strokes(mask).ok().filter(|stored| !stored.strokes.is_empty()) else { return Binding::Unbound };
+    let source = source(wires, mask.id);
+    let (placed, margins) = (source.placed(&stored), source.now.margins());
+    let (over, now) = (source.painted_over(&stored), source.now.image.and_then(painted));
+    match (over, now) {
+        (Some(over), Some(now)) if moves(&over, placed, &now, margins) => Binding::Reshaped,
+        (Some(over), Some(now)) if over.hash == now.hash => Binding::Current,
+        (Some(_), Some(_)) => Binding::Changed,
+        // Other margins, as when the Expand card is bypassed, move every stroke whatever the image is.
+        _ if placed != margins => Binding::Reshaped,
+        // An image of unknown size can still be another one.
+        (Some(over), None) => match source.now.image {
+            Some(image) if image.hash.to_string() == over.hash => Binding::Current,
+            Some(_) => Binding::Changed,
+            None => Binding::Unbound,
+        },
+        (None, _) => Binding::Unbound,
     }
 }
 
 /// `strokes` painted over a `from` image, fitted onto a `to` image of another shape: the old
-/// image is scaled to fit inside the new one and centred, the brush scaling with it. The Expand
-/// margins `m` keep their size in pixels on both.
-pub fn fit(strokes: &[Stroke], from: (u32, u32), to: (u32, u32), m: Margins) -> Vec<Stroke> {
+/// image is scaled to fit inside the new one and centred, the brush scaling with it. Each comes with
+/// the Expand margins around it, which keep their size in pixels.
+pub fn fit(strokes: &[Stroke], (from, before): ((u32, u32), Margins), (to, after): ((u32, u32), Margins)) -> Vec<Stroke> {
     let (w0, h0) = (f64::from(from.0.max(1)), f64::from(from.1.max(1)));
     let (w1, h1) = (f64::from(to.0.max(1)), f64::from(to.1.max(1)));
-    let (left, top) = (f64::from(m.left), f64::from(m.top));
-    let frame = |w: f64, h: f64| (w + left + f64::from(m.right), h + top + f64::from(m.bottom));
-    let (old, new) = (frame(w0, h0), frame(w1, h1));
+    let frame = |w: f64, h: f64, m: Margins| (w + f64::from(m.left) + f64::from(m.right), h + f64::from(m.top) + f64::from(m.bottom));
+    let (old, new) = (frame(w0, h0, before), frame(w1, h1, after));
     let scale = (w1 / w0).min(h1 / h0);
     let offset = ((w1 - scale * w0) / 2.0, (h1 - scale * h0) / 2.0);
-    let axis = |v: f64, old: f64, before: f64, offset: f64, new: f64| (((v * old - before) * scale + offset + before) / new).clamp(-1.0, 2.0);
+    let axis = |v: f64, old: f64, before: u32, offset: f64, after: u32, new: f64| {
+        (((v * old - f64::from(before)) * scale + offset + f64::from(after)) / new).clamp(-1.0, 2.0)
+    };
     let brush = old.0.max(old.1) * scale / new.0.max(new.1);
     strokes
         .iter()
@@ -100,7 +156,11 @@ pub fn fit(strokes: &[Stroke], from: (u32, u32), to: (u32, u32), m: Margins) -> 
             size: (s.size * brush).clamp(MIN_SIZE, 1.0),
             hardness: s.hardness,
             erase: s.erase,
-            points: s.points.iter().map(|[x, y]| [axis(*x, old.0, left, offset.0, new.0), axis(*y, old.1, top, offset.1, new.1)]).collect(),
+            points: s
+                .points
+                .iter()
+                .map(|[x, y]| [axis(*x, old.0, before.left, offset.0, after.left, new.0), axis(*y, old.1, before.top, offset.1, after.top, new.1)])
+                .collect(),
         })
         .collect()
 }
@@ -161,16 +221,21 @@ fn refit(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if stored.strokes.is_empty() {
         return Err(invalid("nothing is painted on this mask"));
     }
-    let under = source(canvas, p.id);
-    let image = under.image.ok_or_else(|| invalid("run the image under the mask first"))?;
+    let source = source(&mut ValueSources::new(canvas, c.kinds), p.id);
+    let image = source.now.image.ok_or_else(|| invalid("run the image under the mask first"))?;
     let now = painted(image).ok_or_else(|| invalid("the image's size isn't known: run it again"))?;
-    let moved = match (p.fit, &stored.over) {
+    let (placed, margins) = (source.placed(&stored), source.now.margins());
+    // Strokes in other margins that don't say what they are over: the image there is.
+    let over = source.painted_over(&stored).or_else(|| (placed != margins).then(|| now.clone()));
+    let moved = match (p.fit, over) {
         (false, _) => stored.strokes,
-        (true, Some(old)) if !old.reshaped(now.width, now.height) => stored.strokes,
-        (true, Some(old)) => fit(&stored.strokes, (old.width, old.height), (now.width, now.height), under.expand.map(margins).unwrap_or_default()),
+        (true, Some(old)) if !moves(&old, placed, &now, margins) => stored.strokes,
+        (true, Some(old)) => fit(&stored.strokes, ((old.width, old.height), placed), ((now.width, now.height), margins)),
         (true, None) => return Err(invalid("this mask doesn't record the image it was painted on, so it can't be fitted; keep the strokes instead")),
     };
-    let json = Strokes { strokes: moved, over: Some(now) }.encode().map_err(|e| Error::new(ErrorKind::InvalidInput, format!("the mask isn't valid: {e}")))?;
+    let json = Strokes { strokes: moved, over: Some(now), margins: source.recorded() }
+        .encode()
+        .map_err(|e| Error::new(ErrorKind::InvalidInput, format!("the mask isn't valid: {e}")))?;
     let mut changed = mask.clone();
     changed.config.insert(CONFIG.into(), nodecraft_types::Value::Text(json));
     if changed == *mask {
@@ -198,11 +263,12 @@ fn status(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if c.phase == Phase::Preview {
         return Ok(Effect::None { result: Json::Null });
     }
+    let mut wires = ValueSources::new(canvas, c.kinds);
     let masks: Vec<Json> = canvas
         .nodes()
         .values()
         .filter(|n| n.kind == ID)
-        .filter_map(|n| match binding(canvas, n) {
+        .filter_map(|n| match binding(&mut wires, n) {
             b @ (Binding::Changed | Binding::Reshaped) => Some(json!({"id": n.id, "binding": b.name()})),
             Binding::Unbound | Binding::Current => None,
         })
@@ -218,24 +284,23 @@ fn enabled_status(c: &Context<'_>, value: &Json) -> Result<(), Error> {
 }
 
 /// The masks a run of `nodes` on `canvas` would use while their image has changed shape: each
-/// mask among them, and each feeding one of them directly. Masks in `inlined` (inside a
+/// mask among them, and each feeding one of them, past routers and bypassed cards. Masks in `inlined` (inside a
 /// technique's version, keyed by inlined id) are skipped: the canvas can't refit them, and the
 /// technique's author saw them over the image it was published with.
-pub fn reshaped(canvas: &Canvas, nodes: impl IntoIterator<Item = NodeId>, inlined: &BTreeMap<NodeId, NodeId>) -> Vec<NodeId> {
-    let mut seen = BTreeSet::new();
-    let mut found = BTreeSet::new();
-    for node in nodes {
-        let fed = canvas.edges().values().filter(|e| e.to.node == node).map(|e| e.from.node);
-        for id in std::iter::once(node).chain(fed) {
-            if inlined.contains_key(&id) || !seen.insert(id) {
-                continue;
-            }
-            if let Some(mask) = canvas.nodes().get(&id).filter(|n| n.kind == ID)
-                && binding(canvas, mask) == Binding::Reshaped
-            {
-                found.insert(id);
-            }
+pub fn reshaped(canvas: &Canvas, kinds: &Registry, nodes: impl IntoIterator<Item = NodeId>, inlined: &BTreeMap<NodeId, NodeId>) -> Vec<NodeId> {
+    // Most canvases have no mask, and pay for nothing else.
+    let mut wires = ValueSources::new(canvas, kinds);
+    let masks = canvas.nodes().values().filter(|n| n.kind == ID && !inlined.contains_key(&n.id));
+    let mut found: BTreeSet<NodeId> = BTreeSet::new();
+    found.extend(masks.filter(|mask| binding(&mut wires, mask) == Binding::Reshaped).map(|mask| mask.id));
+    if !found.is_empty() {
+        let reads = nodecraft_exec::routing::reads(canvas, kinds);
+        let mut used = BTreeSet::new();
+        for node in nodes {
+            used.insert(node);
+            used.extend(reads.get(&node).into_iter().flatten());
         }
+        found.retain(|mask| used.contains(mask));
     }
     found.into_iter().collect()
 }
@@ -275,7 +340,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": ["canvas"],
                     "properties": {"canvas": uuid()}})
             },
-            params_doc: "{canvas} -> {masks: [{id, binding: \"changed\"|\"reshaped\"}]}; the painted masks whose image changed since they were painted. A reshaped one blocks runs that use it until mask.refit. Masks saved before images were recorded are not listed. Read-only.",
+            params_doc: "{canvas} -> {masks: [{id, binding: \"changed\"|\"reshaped\"}]}; the painted masks whose image, or the margins a bypassed Expand card adds, changed since they were painted. A reshaped one blocks runs that use it until mask.refit. Masks saved before images were recorded are not listed. Read-only.",
             enabled: enabled_status,
             run: status,
         },

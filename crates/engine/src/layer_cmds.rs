@@ -55,9 +55,8 @@ const MAX_INPUTS: usize = 4 * layers::MAX_LAYERS;
 pub fn inputs(c: &Context<'_>, canvas: CanvasId, id: NodeId) -> Result<Vec<(String, Option<AssetRef>)>, Error> {
     let canvas = c.document.canvases().get(&canvas).ok_or_else(|| not_found("canvas"))?;
     let incoming = nodecraft_exec::routing::incoming(canvas, c.kinds)?;
-    let mut out = wired_media(canvas, c.kinds, incoming.feeds.get(&id), INPUT, MAX_INPUTS, &crate::split::image);
-    out.truncate(MAX_INPUTS);
-    Ok(out)
+    let wired = wired_media(canvas, c.kinds, (&incoming, id), INPUT, MAX_INPUTS, &crate::split::image);
+    Ok(wired.into_iter().take(MAX_INPUTS).map(|(origin, image, _)| (origin, image)).collect())
 }
 
 /// Every layer the node shows, stored and automatic, bottom first.

@@ -136,6 +136,9 @@ impl NodeCraftApp {
         if let Some(params) = self.canvas_command_params(id) {
             return params;
         }
+        if let Some(params) = self.selected_run_params(id) {
+            return params;
+        }
         if matches!(id, "canvas.stale" | "run.changed" | "run.workflow" | super::publish_technique::COMMAND) {
             json!({"canvas": self.canvas})
         } else {
@@ -147,6 +150,9 @@ impl NodeCraftApp {
         // Chosen by the person: it asks with its price, or starts at once if their settings allow it.
         if matches!(id, "run.changed" | "run.workflow") {
             return self.run_whole_command(id);
+        }
+        if let Some(done) = self.selected_run_command(id) {
+            return done;
         }
         if let Some(done) = self.canvas_command(id) {
             return done;

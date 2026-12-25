@@ -7,8 +7,9 @@ use crate::card::states::{Act, Message};
 use crate::video::{Videos, video_of};
 use egui::Vec2;
 use nodecraft_engine::{Session, action_exec, convert_cmds};
+use nodecraft_exec::routing::{ValueSources, onward};
 use nodecraft_graph::{Canvas, Edge};
-use nodecraft_nodes::{batch, router, video_convert};
+use nodecraft_nodes::{Registry, batch, bypass, video_convert};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -32,7 +33,8 @@ pub(super) fn foreign_video(session: &Session, videos: &Videos, canvas: CanvasId
     })
 }
 
-/// The cards whose videos a card is given, also through batches and routers, in the order they are wired.
+/// The cards whose videos a card is given, also through batches, routers and bypassed cards, in the order
+/// they are wired.
 #[derive(Default)]
 struct Given {
     /// Those with one known to need converting.
@@ -47,11 +49,12 @@ struct Given {
 }
 
 impl Given {
-    fn to(canvas: &Canvas, videos: &Videos, node: NodeId) -> Self {
+    fn to(canvas: &Canvas, kinds: &Registry, videos: &Videos, node: NodeId) -> Self {
         let (mut open, mut seen, mut given) = (vec![node], BTreeSet::from([node]), Self::default());
+        let mut sources = ValueSources::new(canvas, kinds);
         while let Some(id) = open.pop() {
             let Some(card) = canvas.nodes().get(&id) else { continue };
-            if id != node && card.kind != batch::ID && card.kind != router::ID {
+            if id != node && card.kind != batch::ID {
                 let video = video_of(card);
                 let kind = match video {
                     _ if card.kind == video_convert::ID => {
@@ -72,7 +75,10 @@ impl Given {
             let mut wires: Vec<&Edge> = canvas.edges().values().filter(|edge| edge.to.node == id).collect();
             // The first is looked at first, so it goes on last.
             wires.sort_by(|a, b| (&b.to.port, b.order, b.id).cmp(&(&a.to.port, a.order, a.id)));
-            open.extend(wires.iter().map(|wire| wire.from.node).filter(|from| seen.insert(*from)));
+            for wire in wires {
+                let from = sources.of(&wire.from, true).unwrap_or_default();
+                open.extend(from.iter().rev().map(|source| source.node.id).filter(|from| seen.insert(*from)));
+            }
         }
         given
     }
@@ -95,11 +101,16 @@ pub(super) fn message(session: &Session, videos: &Videos, runs: Option<&Runs>, c
         return None;
     }
     let cards = session.document().canvases().get(&canvas)?;
-    let given = Given::to(cards, videos, node);
+    let given = Given::to(cards, session.kinds(), videos, node);
     let to_convert = given.to_convert();
     let says = |title: &str, about: String, main| Some(Message { title: title.into(), about, main, more: None });
-    if to_convert.iter().any(|video| !convert_cmds::keeps_original(cards, *video)) {
+    if to_convert.iter().any(|video| !convert_cmds::keeps_original(cards, session.kinds(), *video)) {
         return says(NEEDS, sentence(reason), Some(CONVERT));
+    }
+    // Its conversion is there, and what it made is left out for now.
+    let off = |card: NodeId| cards.nodes().get(&card).is_some_and(|card| bypass::is_on(cards, session.kinds(), card));
+    if to_convert.iter().filter_map(|video| convert_cmds::conversion(cards, *video)).any(off) {
+        return says(NEEDS, "Its Convert for editing card is bypassed. Switch bypass off there.".into(), None);
     }
     let running = |card: &NodeId| runs.is_some_and(|runs| runs.is_running(canvas, *card));
     if !to_convert.is_empty() {
@@ -141,7 +152,7 @@ pub(super) fn message(session: &Session, videos: &Videos, runs: Option<&Runs>, c
 
 const NEEDS: &str = "A video needs converting";
 /// Why a converted video didn't take the original's place: `video.convert` leaves such a Batch as it is.
-const ORIGINAL_STAYS: &str = "what comes through this Batch or router also goes to a card that takes the original.";
+const ORIGINAL_STAYS: &str = "what comes through this Batch, router or bypassed card also goes to a card that takes the original.";
 
 /// The Convert for editing cards of `videos` that have no result yet.
 fn unmade_beside(canvas: &Canvas, videos: &[NodeId]) -> Vec<NodeId> {
@@ -149,18 +160,10 @@ fn unmade_beside(canvas: &Canvas, videos: &[NodeId]) -> Vec<NodeId> {
     videos.iter().filter_map(|video| convert_cmds::conversion(canvas, *video)).filter(unmade).collect()
 }
 
-/// The cards that take what `from` makes, also through batches and routers.
-fn takers(canvas: &Canvas, from: NodeId) -> Vec<NodeId> {
-    let (mut open, mut seen, mut takers) = (vec![from], BTreeSet::from([from]), Vec::new());
-    while let Some(id) = open.pop() {
-        for to in canvas.edges().values().filter(|edge| edge.from.node == id).map(|edge| edge.to.node) {
-            if seen.insert(to) {
-                let passes = canvas.nodes().get(&to).is_some_and(|card| card.kind == batch::ID || card.kind == router::ID);
-                if passes { &mut open } else { &mut takers }.push(to);
-            }
-        }
-    }
-    takers
+/// The cards that take what `from` makes, also through batches, routers and bypassed cards.
+fn takers(canvas: &Canvas, kinds: &Registry, from: NodeId) -> BTreeSet<NodeId> {
+    let wires = canvas.edges().values().filter(|edge| edge.from.node == from).map(|edge| (edge.to.node, edge.to.port.as_str()));
+    onward(canvas, kinds, wires.collect(), true).inputs.iter().map(|(id, _)| *id).collect()
 }
 
 impl NodeCraftApp {
@@ -173,7 +176,7 @@ impl NodeCraftApp {
 
     fn convert_and_run(&mut self, node: NodeId) -> Result<(), Error> {
         let missing = || Error::new(ErrorKind::NotFound, "that video isn't on this canvas any more");
-        let given = |app: &Self| Some(Given::to(app.session.document().canvases().get(&app.canvas)?, &app.videos, node));
+        let given = |app: &Self| Some(Given::to(app.session.document().canvases().get(&app.canvas)?, app.session.kinds(), &app.videos, node));
         let holds = |app: &Self| {
             let video = video_of(app.session.document().canvases().get(&app.canvas)?.nodes().get(&node)?)?;
             app.videos.foreign(&video.hash).map(|_| ())
@@ -189,7 +192,8 @@ impl NodeCraftApp {
         let now = given(self).ok_or_else(missing)?;
         // One that keeps its place in a Batch, which feeds more than cards that edit, is converted all the same.
         let canvas = self.session.document().canvases().get(&self.canvas).ok_or_else(missing)?;
-        let kept: Vec<NodeId> = before.to_convert().iter().filter(|video| convert_cmds::keeps_original(canvas, **video)).copied().collect();
+        let kept: Vec<NodeId> =
+            before.to_convert().iter().filter(|video| convert_cmds::keeps_original(canvas, self.session.kinds(), **video)).copied().collect();
         let kept_out = kept.iter().any(|video| now.foreign.contains(video) || now.other.contains(video));
         let mut first = now.unmade.clone();
         first.extend(unmade_beside(canvas, &kept).into_iter().filter(|card| !now.unmade.contains(card)));
@@ -272,8 +276,8 @@ impl NodeCraftApp {
         let canvas = self.session.document().canvases().get(&self.canvas).ok_or_else(missing)?;
         let run = |card: NodeId| self.runs.as_ref().and_then(|runs| runs.failure(self.canvas, card));
         let another = |card: NodeId| [run(card), self.live.failure(self.canvas, card)].into_iter().flatten().any(|why| !action_exec::needs_conversion(why));
-        let put_right = |card: &NodeId| Given::to(canvas, &self.videos, *card).to_convert().is_empty() && !another(*card);
-        let right: Vec<_> = takers(canvas, convert).into_iter().filter(put_right).map(|card| (self.canvas, card)).collect();
+        let put_right = |card: &NodeId| Given::to(canvas, self.session.kinds(), &self.videos, *card).to_convert().is_empty() && !another(*card);
+        let right: Vec<_> = takers(canvas, self.session.kinds(), convert).into_iter().filter(put_right).map(|card| (self.canvas, card)).collect();
         self.notices.settled(&right, &mut self.notice);
         // Both, and where there isn't room for both, the one that was added.
         self.bring_into_view(&[video, convert]);

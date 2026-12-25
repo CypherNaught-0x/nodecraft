@@ -118,3 +118,40 @@ fn a_project_open_in_another_window_is_said_to_be_open_there() {
     h.get_by_label("dune.ncraft couldn't be opened: project is already open in another session. The new project is open instead and can be saved.");
     assert!(!said(&h));
 }
+
+/// Bypassing a card is an edit like any other: a project that can't be saved over takes it, keeps saying why
+/// it is read-only, and takes back only what was said about the cards that are left out (#1258).
+#[test]
+fn a_card_is_bypassed_in_a_read_only_project_and_the_reason_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, card) = (dir.path().join("dune.ncraft"), NodeId::from_bytes([7; 16]));
+    let mut app = window(dir.path(), "first", "locks", None);
+    let layers = app.session.kinds().get(nodecraft_nodes::layers::ID).unwrap().instantiate_instance(card, Default::default(), &Default::default()).unwrap();
+    app.session.dispatch("node.add", &json!({"canvas": app.canvas, "node": layers})).unwrap();
+    app.session.dispatch("file.save_as", &json!({"location": path.to_str().unwrap()})).unwrap();
+    app.close_storage();
+    std::fs::write(dir.path().join("blocked"), b"").unwrap();
+    let mut h = harness(window(dir.path(), "journal", "blocked", Some(path.clone())));
+    settle(&mut h);
+    let on = |h: &Harness<'static, NodeCraftApp>| h.state().session.document().canvases()[&h.state().canvas].nodes()[&card].bypass_switch();
+    assert!(said(&h) && !on(&h));
+    let app = h.state_mut();
+    let failure = notices::Work::Run;
+    app.notice = app.notices.failure(NoticeKind::Error, "Layers went wrong.", [((app.canvas, card), failure)], None);
+    app.selection.only(card);
+    h.run_steps(4);
+    for bypassed in [true, false] {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+        h.run_steps(4);
+        assert_eq!((on(&h), said(&h)), (bypassed, true), "{:?}", h.state().notice);
+        assert!(h.query_by_label("Layers went wrong.").is_none());
+        assert_eq!(bar(&h), "dune, read-only, not saved");
+    }
+    // Nothing reached the file, whose number a bypassed card would raise.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    h.run_steps(4);
+    let before = std::fs::read(&path).unwrap();
+    assert!(h.state_mut().session.dispatch("file.save", &json!({})).is_err());
+    settle(&mut h);
+    assert!(on(&h) && said(&h) && std::fs::read(&path).unwrap() == before);
+}

@@ -12,6 +12,13 @@ once when its price is known and at most **Amount per run**. It is off, and at 0
   always asks. Agents, MCP, the control channel, the command line and scripts never pass here: they accept a price as before.
   Nor does a run the app begins by itself, the one asked for again when a key was saved, or one whose button promises a look first
   (**Review and run**).
+- **Run from here always asks,** whatever it costs. It takes in cards the person may not have in view, uses what is before
+  them as it is even where that is out of date, and its button promises the price first
+  ([how it works](2026-12-24-bypassed-cards-and-run-from-here.md#run-from-here)). Its question says so in its own words and adds no reason.
+- **Past a bypassed card** a run is one like any other, at the price of the cards it runs. An outdated result is one the
+  run would read as it is, also past routers and bypassed cards, out of a batch or by a mention. A bypass switched between the press and
+  the price asks, as any change does; one switched after the price was taken makes its token worth nothing. How a card's last run
+  ended is asked about whatever its bypass was since, and not for a run that leaves the card out.
 - **App mode always asks.** Its form hides the canvas, the cards and their models, and may come from someone else's Technique. NodeCraft
   keeps no record of a Technique that was approved, so there is none to go by.
   A card with a Technique that stands on the canvas is a card like any other, and its whole price is in the quote. While

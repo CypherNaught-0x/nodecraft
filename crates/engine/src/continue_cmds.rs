@@ -19,8 +19,9 @@ use crate::library_browse_cmds::{kind_of, short_label};
 pub use crate::results_export::ResultSelector as Chosen;
 use crate::source_grid::{Card, Grid, result_value_schema, schema as grid_schema};
 use nodecraft_exec::node_mentions;
+use nodecraft_exec::routing::{Onward, incoming, onward};
 use nodecraft_graph::{Canvas, CanvasKind, Change, Changeset, Edge, Endpoint, Generation, Node, Position};
-use nodecraft_nodes::{Registry, batch, router};
+use nodecraft_nodes::{Registry, batch, generation, mention};
 use nodecraft_types::{AssetRef, CanvasId, ColorProfile, ColorSpace, EdgeId, Error, ErrorKind, Modality, NodeId, ParamValues, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -243,25 +244,8 @@ fn takes(kinds: &Registry, node: &Node, port: &str) -> &'static str {
     if each { "each" } else { "together" }
 }
 
-/// The inputs of other cards that what is wired into `open` reaches, looking through routers and other
-/// batches, which only pass it on; and those routers and batches.
-pub(crate) fn reached<'a>(canvas: &'a Canvas, mut open: Vec<(NodeId, &'a str)>) -> (BTreeSet<(NodeId, &'a str)>, BTreeSet<NodeId>) {
-    let mut found = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    let mut onward: BTreeMap<NodeId, Vec<(NodeId, &str)>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        onward.entry(edge.from.node).or_default().push((edge.to.node, &edge.to.port));
-    }
-    while let Some((id, port)) = open.pop() {
-        let Some(node) = canvas.nodes().get(&id) else { continue };
-        if node.kind != router::ID && node.kind != batch::ID {
-            found.insert((id, port));
-        } else if seen.insert(id) {
-            open.extend(onward.get(&id).into_iter().flatten().copied());
-        }
-    }
-    (found, seen)
-}
+/// Why a prompt that names a chosen card doesn't go on with the others.
+const NAMED: &str = "its prompt names the card, which gives it the result in use";
 
 /// An input, and one more word about it.
 fn about(node: NodeId, port: &str, what: &str, word: &str) -> Json {
@@ -345,18 +329,30 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
         replaced.push(edge.id);
         inputs.entry((edge.to.node, edge.to.port.as_str())).and_modify(|order| *order = edge.order.min(*order)).or_insert(edge.order);
     }
-    let (feeds, passed) = reached(canvas, inputs.keys().copied().collect());
-    // A card fed by another output too goes on taking that from the result in use.
-    let rest = canvas.edges().values().filter(|edge| cards.contains(&edge.from.node) && !outputs.contains(&(edge.from.node, edge.from.port.as_str())));
-    for edge in rest.filter(|edge| feeds.iter().any(|(node, _)| *node == edge.to.node)) {
-        kept.push(about(edge.to.node, &edge.to.port, "reason", "another output of the card feeds it, from the result in use"));
+    let Onward { inputs: mut feeds, passed } = onward(canvas, c.kinds, inputs.keys().copied().collect(), true);
+    let incoming = incoming(canvas, c.kinds)?;
+    let mut named = Vec::new();
+    for (node, (port, at, from, output)) in incoming.feeds.iter().flat_map(|(node, feeds)| feeds.iter().map(|feed| (*node, *feed))) {
+        let chosen = outputs.contains(&(from, output));
+        if port == mention::PORT {
+            // A prompt that names a bypassed card on the way gets the text that one is given.
+            if chosen && incoming.passed_by(node, port, at).is_some_and(|card| passed.contains(card)) {
+                named.push((node, generation::PROMPT));
+            }
+        } else if !chosen && cards.contains(&from) && feeds.iter().any(|(fed, _)| *fed == node) {
+            // A card fed by another output too goes on taking that from the result in use.
+            kept.push(about(node, port, "reason", "another output of the card feeds it, from the result in use"));
+        }
     }
+    feeds.extend(named);
     // A prompt that names the card (`@mention`) takes one text, so it has no wire to take over.
     if modality == Modality::Text {
         for node in canvas.nodes().values() {
             let named = node_mentions::of(canvas, node, &BTreeSet::new());
             if named.iter().any(|mention| mention.resolved.is_ok_and(|port| outputs.contains(&(mention.id, port)))) {
-                kept.push(about(node.id, nodecraft_nodes::generation::PROMPT, "reason", "its prompt names the card, which gives it the result in use"));
+                let bypassed = named.iter().any(|mention| incoming.bypassed.contains(&mention.id));
+                let why = if bypassed { "its prompt names the card, which is bypassed and gives it what comes in" } else { NAMED };
+                kept.push(about(node.id, generation::PROMPT, "reason", why));
             }
         }
     }
@@ -367,7 +363,7 @@ fn plan(c: &Context<'_>, value: &Json) -> Result<(Vec<Change>, Json), Error> {
         wired.push(json!(to));
         changes.push(connect(giver.clone(), to, order));
     }
-    let edits = edits::carry(c, canvas, (&feeds, &passed), &pieces, &mut changes)?;
+    let edits = edits::carry(c, canvas, &|id| passed.contains(id) || feeds.iter().any(|(fed, _)| fed == id), &pieces, &mut changes)?;
     let feeds: Vec<Json> = feeds.into_iter().filter_map(|(id, port)| Some(about(id, port, "takes", takes(c.kinds, canvas.nodes().get(&id)?, port)))).collect();
     let answer =
         json!({"batch": (!one).then_some(p.id), "sources": sources, "wired": wired, "feeds": feeds, "replaced": replaced, "kept": kept, "edits": edits});
@@ -402,7 +398,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, results: [{node, generation, port?: output (the one that feeds other cards, else the first), item?: list index as history.extract (every item when absent)}] (1-32 values of one kind), id: new NodeId, at: {x, y}, step?: grid spacing (320)} -> {batch: id | null, sources: [{id, kind, from}], wired: [{node, port}], feeds: [{node, port, takes: \"each\" | \"together\"}], replaced: [EdgeId], kept: [{node, port, reason}], edits: [{node, port, edits: \"moved\" | \"left\" | \"unfollowed\"}]}; goes on with several results at once: each becomes a source card, a Batch (`id`) collects them in the order given and takes over the wires that left those outputs (`replaced`), so the cards behind run once per result. The results' own cards stay as they are, and nothing runs: price it with run.quote {canvas, mode: \"selected\", nodes: the `feeds` nodes} first. `feeds` looks through routers and batches; a card that `takes` them \"together\" gets all in one job. `kept`: wires left alone, and why. `edits`: Timeline and Layer Editor inputs whose clips or layers used the result in use; `moved`, they show a chosen one now, with their trims and place; `left`, some show nothing; `unfollowed`, they are behind a Batch that can't be read now (a card in it has no result), so they may show another file once it can: check them with timeline.list or layers.list. One value needs no Batch: its source card (`id`) is wired in directly. Cards that feed nothing yet give the cards and the Batch without wires. One undo step; refused whole if a result is gone, its file is missing or the kinds differ.",
+        params_doc: "{canvas, results: [{node, generation, port?: output (the one that feeds other cards, else the first), item?: list index as history.extract (every item when absent)}] (1-32 values of one kind), id: new NodeId, at: {x, y}, step?: grid spacing (320)} -> {batch: id | null, sources: [{id, kind, from}], wired: [{node, port}], feeds: [{node, port, takes: \"each\" | \"together\"}], replaced: [EdgeId], kept: [{node, port, reason}], edits: [{node, port, edits: \"moved\" | \"left\" | \"unfollowed\"}]}; goes on with several results at once: each becomes a source card, a Batch (`id`) collects them in the order given and takes over the wires that left those outputs (`replaced`), so the cards behind run once per result. The results' own cards stay as they are, and nothing runs: price it with run.quote {canvas, mode: \"selected\", nodes: the `feeds` nodes} first. `feeds` looks through routers, batches and bypassed cards; a card that `takes` them \"together\" gets all in one job. `kept`: wires left alone, and why. `edits`: Timeline and Layer Editor inputs whose clips or layers used the result in use; `moved`, they show a chosen one now, with their trims and place; `left`, some show nothing; `unfollowed`, they are behind a Batch that can't be read now (a card in it has no result), so they may show another file once it can: check them with timeline.list or layers.list. One value needs no Batch: its source card (`id`) is wired in directly. Cards that feed nothing yet give the cards and the Batch without wires. One undo step; refused whole if a result is gone, its file is missing or the kinds differ.",
         enabled,
         run,
     }]

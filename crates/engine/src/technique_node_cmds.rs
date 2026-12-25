@@ -99,6 +99,10 @@ fn upgraded(c: &Context<'_>, p: &UpgradeParams) -> Result<(Vec<Change>, Json), E
     let kept: ParamValues = node.params.iter().filter(|(name, value)| fits_param(name, value)).map(|(n, v)| (n.clone(), v.clone())).collect();
     let dropped: Vec<String> = node.params.keys().filter(|name| !kept.contains_key(*name)).cloned().collect();
     let mut upgraded = c.kinds.get(technique::ID)?.instantiate_instance(node.id, interface.config()?, &kept)?;
+    // Bypassed stays bypassed: another version is no reason to run it.
+    if node.bypass_switch() {
+        upgraded.config.insert(nodecraft_graph::BYPASS_CONFIG.into(), nodecraft_types::Value::Bool(true));
+    }
     upgraded.title = node.title.clone();
     upgraded.pos = node.pos;
     upgraded.history = node.history.clone();
@@ -193,6 +197,10 @@ struct DetachParams {
 fn detach(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: DetachParams = params(value)?;
     let (canvas, node, pinned) = instance(c, p.canvas, p.node)?;
+    // Its cards would come out switched on.
+    if nodecraft_nodes::bypass::is_on(canvas, c.kinds, node) {
+        return Err(Error::new(ErrorKind::Conflict, "this Technique is bypassed; switch bypass off first, then take it apart"));
+    }
     let (version, info, now) = placeable(c, pinned.canvas)?;
     if info.id != pinned.technique || info.version != pinned.version {
         return Err(invalid("this node's technique version isn't in this project"));

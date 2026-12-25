@@ -87,24 +87,24 @@ the time to look for the next saving.
 
 ### The budget is 25,000,000 bytes
 
-The second budget lasted until 24 December 2026. With #1249 merged the module had 23,686,166 bytes, and
-seven changes took the rest. Each was measured as it was added to the ones before:
+The second budget lasted until 24 December 2026. With #1249 merged the module had 23,686,164 bytes, and
+seven changes took the rest. Each was built and measured on top of the ones before:
 
 | With | Module, bytes | More |
 |---|---|---|
-| the features up to the new look (#1249) | 23,686,166 | |
-| more media formats (#1252) | 23,744,718 | 58,552 |
-| App mode results (#1253) | 23,763,074 | 18,356 |
-| spreadsheet rows (#1255) | 23,873,465 | 110,391 |
-| spending limits (#1257) | 23,955,539 | 82,074 |
-| chosen variations (#1259) | 23,996,237 | 40,698 |
-| small rough edges (#1260) | 23,997,441 | 1,204 |
+| the features up to the new look (#1249) | 23,686,164 | |
+| more media formats (#1252) | 23,744,719 | 58,555 |
+| results in App mode (#1253) | 23,763,072 | 18,353 |
+| rows from a spreadsheet (#1255) | 23,873,466 | 110,394 |
+| spending limits (#1257) | 23,955,538 | 82,072 |
+| going on with chosen variations (#1259) | 23,996,236 | 40,698 |
+| small rough edges (#1260) | 23,997,441 | 1,205 |
 | steps that wait for storage, and the cards between (#1256) | 24,024,098 | 26,657 |
 
-The last one was looked through for savings first, function by function. It brought no crate, no second
-copy of anything and no single large piece. Waiting is already left out of the browser app, which has one
-thread. What remains is spread over planning, prices and the texts that explain them; the function that
-grew most, which runs a local step, mostly took in others that were separate before.
+These are features people asked for, and no crate came in that wasn't there. The last one was looked through
+for savings first, function by function. It brought no second copy of anything and no single large piece, and
+waiting is left out of the browser app, which has one thread; what remains is spread over planning, prices and
+the texts that explain them.
 
 The new budget had room for 975,902 bytes, about twenty changes like these seven or ten as large as the
 first ones. What has used some of it since:
@@ -112,7 +112,12 @@ first ones. What has used some of it since:
 | With | Module, bytes | More |
 |---|---|---|
 | the way to a missing provider, and starting without asking (#1261) | 24,056,895 | 32,797 |
+| why a project is read-only (#1263) | 24,060,836 | 3,941 |
+| bypassed cards and Run from here (#1258) | 24,116,477 | 55,641 |
 
-That leaves 943,105 bytes. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
+#1258 was cut from 100 kB ([how](2026-12-24-bypassed-cards-and-run-from-here.md#size-in-the-browser)). A rebuild
+of the same commit can differ by a few bytes.
+
+That leaves 883,523 bytes. The cap stays the limit that counts: hosts take 26,214,400 bytes per file, 1,214,400 more than
 the budget. The warning at 90 % of the cap (23,592,960 bytes) now shows on every build. Before the budget
 is raised a third time, take the next saving instead ("What is next" above).

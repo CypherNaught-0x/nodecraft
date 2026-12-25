@@ -123,7 +123,12 @@ fn edit_and_run(f: &mut Fixture, prompt: &str) {
     let edit = json!({"canvas": C, "mask": MASK, "id": EDIT, "edges": [EdgeId::from_bytes([12; 16]), EdgeId::from_bytes([13; 16])],
         "pos": {"x": 1200, "y": 0}, "prompt": prompt, "model": MODEL});
     f.session.dispatch("mask.edit", &edit).unwrap();
-    let request = json!({"canvas": C, "mode": "selected", "nodes": [IMAGE, EXPAND, MASK, EDIT]});
+    run(f, &[IMAGE, EXPAND, MASK, EDIT]);
+}
+
+/// Quotes `nodes` with the edit among them and runs them until idle.
+fn run(f: &mut Fixture, nodes: &[NodeId]) {
+    let request = json!({"canvas": C, "mode": "selected", "nodes": nodes});
     let q = f.session.dispatch("run.quote", &request).unwrap();
     assert_eq!(q["allowed"], true, "{q}");
     assert_eq!(q["totals"]["USD"]["micros"], 20_000, "{q}");
@@ -186,4 +191,47 @@ fn margins_alone_outpaint_the_expanded_canvas() {
     assert_eq!(pixel(&image, 10, 15)[3], 255, "the original is placed at the left");
     assert_eq!(pixel(&mask, 50, 15), [255, 255, 255, 0], "the margin is to fill");
     assert_eq!(pixel(&mask, 10, 15), [0, 0, 0, 255], "the original stays");
+}
+
+/// Bypassing the Expand card (#1258) leaves the strokes where they were in its larger frame: the paid
+/// edit waits until they are moved, and is then sent the mask the picture alone goes with.
+#[test]
+fn a_paid_edit_waits_while_a_bypassed_card_puts_its_mask_somewhere_else() {
+    let mut f = fixture();
+    let strokes = json!([{"size": 0.3, "hardness": 1.0, "points": [[0.25, 0.5]]}]);
+    f.session.dispatch("node.mask_set", &json!({"canvas": C, "id": MASK, "strokes": strokes})).unwrap();
+    f.session.dispatch("mask.margins_set", &json!({"canvas": C, "id": EXPAND, "margins": {"left": 0, "top": 0, "right": 20, "bottom": 0}})).unwrap();
+    edit_and_run(&mut f, "a red door");
+    let mask = sent(&f).1;
+    assert_eq!((mask.width(), pixel(&mask, 10, 15)), (60, [255, 255, 255, 0]), "10 px into the picture");
+
+    f.session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [EXPAND], "bypassed": true})).unwrap();
+    for nodes in [vec![EDIT], vec![MASK, EDIT]] {
+        let mut request = json!({"canvas": C, "mode": "selected", "nodes": nodes});
+        let q = f.session.dispatch("run.quote", &request).unwrap();
+        assert_eq!(q["allowed"], false, "{q}");
+        assert_eq!(q["blocked"].as_array().unwrap().iter().filter(|reason| reason.as_str().unwrap().contains("[mask_reshaped]")).count(), 1, "{q}");
+        request["accept"] = json!({"token": q["token"], "partial": true, "unpriced_jobs": 0, "amounts": {"USD": 20_000}});
+        assert!(f.session.dispatch("run.start", &request).unwrap_err().message.contains("[mask_reshaped]"));
+    }
+    assert_eq!((f.mock.requests().len(), f.host.is_busy()), (1, false), "nothing was sent for it");
+
+    f.session.dispatch("mask.refit", &json!({"canvas": C, "id": MASK, "fit": true})).unwrap();
+    run(&mut f, &[MASK, EDIT]);
+    let requests = f.mock.requests();
+    assert_eq!(requests.len(), 2);
+    let sizes: Vec<(String, u32, u32, [u8; 4])> = requests[1]
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            JobInput::Media { role, bytes, .. } => {
+                let image = nodecraft_media::decode_image(bytes, &nodecraft_media::Limits::default()).unwrap().1.to_rgba8();
+                Some((role.clone(), image.width(), image.height(), pixel(&image, 10, 15)))
+            }
+            _ => None,
+        })
+        .collect();
+    let mask = sizes.iter().find(|(role, ..)| role == "mask").unwrap();
+    assert!(sizes.iter().all(|(_, width, height, _)| (*width, *height) == (40, 30)), "{sizes:?}");
+    assert_eq!(mask.3, [255, 255, 255, 0], "the same spot of the picture");
 }

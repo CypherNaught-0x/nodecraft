@@ -60,33 +60,37 @@ pub(super) fn outline(painter: &egui::Painter, object: Rect, zoom: f32, t: &Toke
     painter.extend(egui::Shape::dashed_line(&path, Stroke::new(width * grow, t.control_stroke), dash * grow, gap * grow));
 }
 
-/// The wire that goes on through the card: from the first input to the first output of its type, along
-/// their rows, in what each leaves `free` between the names of its ports.
+/// The wires that go on through the card: each from the input an output passes on to that output, along
+/// their rows, in what each leaves `free` between the names of its ports. These are the pairs a run
+/// uses ([`nodecraft_nodes::bypass::passages`]); an output without one passes nothing on.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn through(
     painter: &egui::Painter,
     card: Rect,
+    node: &Node,
     inputs: &[nodecraft_graph::Port],
-    outputs: &[nodecraft_graph::Port],
+    wired: impl Fn(&str) -> bool,
     free: &BTreeMap<usize, egui::Rangef>,
     t: &Tokens,
 ) {
-    let Some((output, input, modality)) = outputs.iter().enumerate().find_map(|(n, out)| {
-        let modality = out.port_type.modality;
-        inputs.iter().position(|port| port.port_type.modality == modality).map(|input| (n, input, modality))
-    }) else {
-        return;
-    };
-    let (Some(from), Some(to)) = (free.get(&input), free.get(&output)) else { return };
-    let enter = noodle::anchor(card, Side::Input, input, inputs.len()).y;
-    let leave = noodle::anchor(card, Side::Output, output, outputs.len()).y;
-    // Between two rows it goes before the names of the outputs there.
-    let turn = free.range(input.min(output)..=input.max(output)).map(|(_, row)| row.max).fold(f32::INFINITY, f32::min);
-    let mut path = vec![Pos2::new(from.min, enter), Pos2::new(turn, enter)];
-    if input != output {
-        path.extend([Pos2::new(turn, leave), Pos2::new(to.max, leave)]);
-    }
-    if from.min < turn {
-        let [size, apart] = t.bypass_dots;
-        painter.extend(egui::Shape::dotted_line(&path, t.wire(modality), apart, size / 2.0));
+    let [size, apart] = t.bypass_dots;
+    let mut turns = 0.0;
+    for (output, passage) in nodecraft_nodes::bypass::passages(node, wired).into_iter().enumerate() {
+        let Some(input) = passage.input.and_then(|taken| inputs.iter().position(|port| port.name == taken.name)) else { continue };
+        let (Some(from), Some(to)) = (free.get(&input), free.get(&output)) else { continue };
+        let enter = noodle::anchor(card, Side::Input, input, inputs.len()).y;
+        let leave = noodle::anchor(card, Side::Output, output, node.outputs.len()).y;
+        // Between two rows it goes before the names of the outputs there, and each beside the last.
+        let turn = free.range(input.min(output)..=input.max(output)).map(|(_, row)| row.max).fold(f32::INFINITY, f32::min) - apart * turns;
+        let mut path = vec![Pos2::new(from.min, enter), Pos2::new(turn, enter)];
+        if input != output {
+            path.extend([Pos2::new(turn, leave), Pos2::new(to.max, leave)]);
+            turns += 1.0;
+        } else {
+            path = vec![Pos2::new(from.min, enter), Pos2::new(to.max, enter)];
+        }
+        if from.min < turn {
+            painter.extend(egui::Shape::dotted_line(&path, t.wire(passage.output.port_type.modality), apart, size / 2.0));
+        }
     }
 }

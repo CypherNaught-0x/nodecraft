@@ -19,6 +19,9 @@ use std::rc::Rc;
 pub const LIBRARY_SERVICE: &str = "library.store";
 /// The library file's format version.
 pub const LIBRARY_VERSION: u32 = 1;
+/// That of a file with a version holding a bypassed card (#1258). NodeCraft 0.6.0 would run and bill the
+/// card, so the file gets a number it refuses; any other library stays one it reads.
+pub const BYPASS_LIBRARY_VERSION: u32 = 2;
 /// Largest library file read back or written.
 pub const MAX_LIBRARY_BYTES: usize = 64 * 1024 * 1024;
 /// Most versions the library holds.
@@ -53,7 +56,7 @@ impl Library {
             return Err(invalid("the technique library file is too large"));
         }
         let file: LibraryFile = serde_json::from_slice(bytes).map_err(|_| invalid("the technique library file is damaged"))?;
-        if file.version != LIBRARY_VERSION {
+        if !matches!(file.version, LIBRARY_VERSION | BYPASS_LIBRARY_VERSION) {
             return Err(Error::new(ErrorKind::Unsupported, "the technique library was written by a newer NodeCraft"));
         }
         if file.techniques.len() > MAX_LIBRARY_VERSIONS {
@@ -69,7 +72,9 @@ impl Library {
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, Error> {
-        let file = LibraryFile { version: LIBRARY_VERSION, techniques: self.versions.values().cloned().collect() };
+        let bypassed = self.versions.values().flat_map(|canvas| canvas.nodes().values()).any(nodecraft_graph::Node::bypass_switch);
+        let version = if bypassed { BYPASS_LIBRARY_VERSION } else { LIBRARY_VERSION };
+        let file = LibraryFile { version, techniques: self.versions.values().cloned().collect() };
         let bytes = serde_json::to_vec(&file).map_err(|_| Error::new(ErrorKind::Internal, "the technique library couldn't be written"))?;
         if bytes.len() > MAX_LIBRARY_BYTES {
             return Err(Error::new(ErrorKind::InvalidInput, "the technique library would be too large; remove versions you no longer use"));

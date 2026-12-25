@@ -507,6 +507,56 @@ fn a_batch_that_feeds_nothing_yet_is_named_and_not_to_be_connected_again() {
     assert_eq!(told(&h), "2 texts go on into “Lines to read”. No card is connected behind that yet.");
 }
 
+/// Into a bypassed card that nothing goes on from: that it is bypassed is said, and shown with one press.
+#[test]
+fn a_bypassed_card_that_leads_nowhere_is_named_as_such() {
+    let (mut h, _) = window();
+    let through = NodeId::from_bytes([0xa7; 16]);
+    let make = json!({"canvas": C, "id": through, "kind": "text.replace", "pos": {"x": 900, "y": 900}});
+    h.state_mut().session.dispatch("node.create", &make).unwrap();
+    let from = Endpoint { node: WORDS, port: canvas(&h).nodes()[&WORDS].outputs[0].name.clone() };
+    let edge = Edge { id: EdgeId::from_bytes([9; 16]), from, to: Endpoint { node: through, port: "text".into() }, order: 0 };
+    h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    h.state_mut().session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [through], "bypassed": true})).unwrap();
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(WORDS, g(8)), (WORDS, g(9))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    assert_eq!(told(&h), "2 texts go on into “Replace text”. No card takes them now, as “Replace text” is bypassed.");
+    press(&mut h, Access::Button, "Show card");
+    assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [through]);
+}
+
+/// The same with a router or a Batch before the bypassed card: it is still that card that takes nothing. One
+/// that is on takes them.
+#[test]
+fn a_bypassed_card_behind_a_router_or_a_batch_is_named_too() {
+    for kind in [nodecraft_nodes::router::ID, nodecraft_nodes::batch::ID] {
+        let (mut h, _) = window();
+        let [between, swap] = [0xa7, 0xa9].map(|n| NodeId::from_bytes([n; 16]));
+        let config =
+            if kind == nodecraft_nodes::batch::ID { nodecraft_nodes::batch::config(Modality::Text) } else { nodecraft_nodes::router::config(Modality::Text) };
+        let mut through = h.state().session.kinds().get(kind).unwrap().instantiate_instance(between, config, &Default::default()).unwrap();
+        through.title = "Lines to read".into();
+        h.state_mut().session.dispatch("node.add", &json!({"canvas": C, "node": through})).unwrap();
+        let make = json!({"canvas": C, "id": swap, "kind": "text.replace", "pos": {"x": 900, "y": 900}});
+        h.state_mut().session.dispatch("node.create", &make).unwrap();
+        for (n, from, (to, port)) in [(9, WORDS, (between, "in")), (10, between, (swap, "text"))] {
+            let from = Endpoint { node: from, port: canvas(&h).nodes()[&from].outputs[0].name.clone() };
+            let edge = Edge { id: EdgeId::from_bytes([n; 16]), from, to: Endpoint { node: to, port: port.into() }, order: 0 };
+            h.state_mut().session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        }
+        h.state_mut().session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [swap], "bypassed": true})).unwrap();
+        let t = *h.state().theme.tokens();
+        let results = values_of_all(canvas(&h), &[(WORDS, g(8)), (WORDS, g(9))]);
+        assert!(h.state_mut().continue_with(&results, &t));
+        settle(&mut h);
+        assert_eq!(told(&h), "2 texts go on into “Lines to read”. No card takes them now, as “Replace text” is bypassed.", "{kind}");
+        press(&mut h, Access::Button, "Show card");
+        assert_eq!(h.state().selection.nodes().iter().copied().collect::<Vec<_>>(), [swap]);
+    }
+}
+
 /// A Layer Editor behind the snow, with a layer placed for its result in use.
 fn poster(h: &mut Window) -> NodeId {
     let editor = NodeId::from_bytes([0xa8; 16]);
@@ -575,13 +625,30 @@ fn layers_that_cant_be_followed_are_named_in_the_notice() {
     assert!(h.state_mut().continue_with(&results, &t));
     settle(&mut h);
     let said = told(&h);
-    assert!(said.contains("run its upstream node first. “Poster” takes all 2 together"), "{said}");
+    assert!(
+        said.contains("but that can’t run yet: “Poster” needs the results in “Batch”, and a card in there has none. Run that card first. “Poster” takes all 2"),
+        "{said}"
+    );
     assert!(said.contains("A Batch before “Poster” has no result for one of its cards") && said.contains("Check it before you run it."), "{said}");
     // Nothing else says so: it waits for the person, but not for longer than there is something to check.
     h.run_steps((notices::TIMEOUT_SECS * 60.0) as usize + 60);
     assert_eq!(told(&h), said);
     run(&mut h, "edit.undo");
     assert!(h.state().notices.kind_of(&said).is_none());
+}
+
+/// The card in the way is bypassed and has nothing to pass on: running it would not help, so that is what is said.
+#[test]
+fn a_bypassed_card_that_stops_the_next_run_is_named_in_the_notice() {
+    let (mut h, _) = window();
+    poster_behind_a_batch(&mut h);
+    h.state_mut().session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [NodeId::from_bytes([0xaa; 16])], "bypassed": true})).unwrap();
+    let t = *h.state().theme.tokens();
+    let results = values_of_all(canvas(&h), &[(SNOW, g(20)), (SNOW, g(21))]);
+    assert!(h.state_mut().continue_with(&results, &t));
+    settle(&mut h);
+    let said = told(&h);
+    assert!(said.contains("but that can’t run yet: Resize is bypassed and has nothing to pass on to Batch; switch bypass off or remove the wire."), "{said}");
 }
 
 /// A result file is looked at with its own colours, and so is the card it goes on in, whose menu offers the

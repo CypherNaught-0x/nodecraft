@@ -111,6 +111,11 @@ impl Canvas {
     /// plans once its technique nodes are inlined (#94). It is never stored.
     pub fn inlined(&self, nodes: Vec<Node>, edges: Vec<Edge>) -> Result<Self, Error> {
         let mut canvas = self.clone();
+        // A bypass switch means nothing on a sheet's rows (#1258), but does in the versions they use.
+        if canvas.kind == CanvasKind::Sheet {
+            canvas.kind = CanvasKind::Canvas;
+            canvas.nodes.values_mut().for_each(|row| drop(row.config.remove(crate::BYPASS_CONFIG)));
+        }
         for node in nodes {
             if canvas.nodes.insert(node.id, node).is_some() {
                 return Err(invalid("an inlined node's id is already taken"));

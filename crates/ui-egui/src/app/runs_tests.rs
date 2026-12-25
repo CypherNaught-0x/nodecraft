@@ -219,7 +219,8 @@ fn press(h: &mut Harness<'static, NodeCraftApp>, role: Role, label: &str) {
         clear_generate_response(h);
         h.ctx.data_mut(|data| data.remove::<bool>(egui::Id::new("nodecraft-test-generate-clicked")));
     }
-    h.run();
+    // One frame: held for as long as something moves, a notice that leaves say, it isn't a click any more.
+    h.step();
     let clicked_on_down = label == "Generate" && h.ctx.data(|data| data.get_temp::<bool>(egui::Id::new("nodecraft-test-generate-clicked"))).unwrap_or(false);
     h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     if label == "Generate" {
@@ -2204,6 +2205,9 @@ fn budgets201_visual() {
 
 mod app_mode;
 mod batch_back;
+mod bypass1258;
+mod bypass_and_setup;
+mod bypass_at_once;
 mod card_says;
 mod going_on;
 mod known_media795;

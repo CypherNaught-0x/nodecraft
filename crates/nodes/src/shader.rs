@@ -51,8 +51,8 @@ impl Default for StoredShader {
 pub fn stored(node: &Node) -> Result<StoredShader, Error> {
     match node.config.get(CONFIG) {
         None => Ok(StoredShader::default()),
-        Some(Value::Text(json)) if json.len() <= MAX_CONFIG_BYTES => serde_json::from_str(json).map_err(|_| invalid("the node's shader can't be read")),
-        Some(_) => Err(invalid("the node's shader can't be read")),
+        Some(Value::Text(json)) if json.len() <= MAX_CONFIG_BYTES => serde_json::from_str(json).map_err(|_| invalid("the card's shader can't be read")),
+        Some(_) => Err(invalid("the card's shader can't be read")),
     }
 }
 

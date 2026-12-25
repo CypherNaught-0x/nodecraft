@@ -85,7 +85,10 @@ struct FormParams {
 }
 
 /// Why the node can't run its version now, as the planner would say it; `None` when it can.
-fn blocked(c: &Context<'_>, interface: &Interface) -> Option<&'static str> {
+fn blocked(c: &Context<'_>, canvas: &Canvas, node: &Node, interface: &Interface) -> Option<&'static str> {
+    if nodecraft_nodes::bypass::is_on(canvas, c.kinds, node) {
+        return Some("it is bypassed on its canvas; switch bypass off there to run it");
+    }
     let Some((version, info)) = c.document.canvases().get(&interface.canvas).and_then(|version| Some((version, version.technique_info()?))) else {
         return Some("its technique version isn't in this project");
     };
@@ -154,7 +157,7 @@ fn form(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
             json!({"spec": spec, "value": value})
         })
         .collect();
-    let blocked = blocked(c, &interface);
+    let blocked = blocked(c, canvas, node, &interface);
     let issues: Vec<&str> = resolution.issues.iter().map(|issue| issue.message.as_str()).collect();
     let result = json!({
         "node": node.id, "title": node.title, "technique": interface.technique, "version": interface.version, "name": interface.name,

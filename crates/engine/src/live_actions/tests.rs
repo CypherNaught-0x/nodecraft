@@ -372,6 +372,7 @@ mod techniques {
     const VERSION: CanvasId = CanvasId::from_bytes([42; 16]);
     const PLACED: NodeId = NodeId::from_bytes([43; 16]);
     const FEED: NodeId = NodeId::from_bytes([44; 16]);
+    const AFTER: NodeId = NodeId::from_bytes([50; 16]);
 
     fn create(s: &mut Session, id: NodeId, kind: &str, x: f32) {
         s.dispatch("node.create", &json!({"canvas": CANVAS, "id": id, "kind": kind, "pos": {"x": x, "y": 600}})).unwrap();
@@ -391,6 +392,11 @@ mod techniques {
     /// Brief → a text model, as a version put straight into a project that knows the builtin
     /// catalog's models (publishing would want a provider route), placed and fed.
     fn placed_with_model() -> Session {
+        placed_with(false)
+    }
+
+    /// [`placed_with_model`], with the model `bypassed` and a card after it that replaces words.
+    fn placed_with(bypassed: bool) -> Session {
         use nodecraft_graph::{Canvas, Change, Edge, Endpoint, Technique, TechniquePort};
         let catalog = crate::generation_catalog::GenerationCatalog::builtin().unwrap();
         let kinds = catalog.registry().unwrap();
@@ -399,9 +405,22 @@ mod techniques {
         let brief =
             kinds.get("source.text").unwrap().instantiate_instance(BRIEF, Default::default(), &[("text".into(), Value::Text("a cat".into()))].into()).unwrap();
         let model = [("model".into(), Value::Text("anthropic.claude-opus-5-5".into()))].into();
-        let writer = kinds.get(nodecraft_nodes::generation::TEXT_KIND).unwrap().instantiate_instance(INNER, Default::default(), &model).unwrap();
+        let mut writer = kinds.get(nodecraft_nodes::generation::TEXT_KIND).unwrap().instantiate_instance(INNER, Default::default(), &model).unwrap();
+        let words = [("find".into(), Value::Text("a ".into())), ("replacement".into(), Value::Text("one ".into()))].into();
+        let after = kinds.get("text.replace").unwrap().instantiate_instance(AFTER, Default::default(), &words).unwrap();
+        if bypassed {
+            writer.config.insert(nodecraft_graph::BYPASS_CONFIG.into(), Value::Bool(true));
+        }
         let port = |node: &nodecraft_graph::Node| node.outputs.first().map(|p| (p.name.clone(), p.port_type)).unwrap();
-        let ((brief_out, brief_type), (writer_out, writer_type)) = (port(&brief), port(&writer));
+        let ((brief_out, brief_type), (writer_out, _)) = (port(&brief), port(&writer));
+        let last = if bypassed { &after } else { &writer };
+        let (last_out, last_type) = port(last);
+        let read = Edge {
+            id: nodecraft_types::EdgeId::from_bytes([49; 16]),
+            from: Endpoint { node: INNER, port: writer_out },
+            to: Endpoint { node: AFTER, port: "text".into() },
+            order: 0,
+        };
         let edge = Edge {
             id: nodecraft_types::EdgeId::from_bytes([45; 16]),
             from: Endpoint { node: BRIEF, port: brief_out.clone() },
@@ -416,19 +435,13 @@ mod techniques {
             category: String::new(),
             tags: Vec::new(),
             inputs: vec![TechniquePort { name: "Brief".into(), description: String::new(), node: BRIEF, port: brief_out, port_type: brief_type, key: None }],
-            outputs: vec![TechniquePort {
-                name: "Answer".into(),
-                description: String::new(),
-                node: INNER,
-                port: writer_out,
-                port_type: writer_type,
-                key: None,
-            }],
+            outputs: vec![TechniquePort { name: "Answer".into(), description: String::new(), node: last.id, port: last_out, port_type: last_type, key: None }],
             params: Vec::new(),
             source: None,
             retired: false,
         };
-        let version = Canvas::technique(VERSION, "Write v1", technique, vec![brief, writer], vec![edge]).unwrap();
+        let (nodes, edges) = if bypassed { (vec![brief, writer, after], vec![edge, read]) } else { (vec![brief, writer], vec![edge]) };
+        let version = Canvas::technique(VERSION, "Write v1", technique, nodes, edges).unwrap();
         Change::AddCanvas { canvas: version }.apply(&mut project).unwrap();
         let mut resources = crate::commands::Resources::default();
         resources.insert(catalog.clone());
@@ -501,6 +514,17 @@ mod techniques {
         text(&mut s, FEED, "a cow");
         settle_all(&mut s);
         assert_eq!(output(&s, PLACED), None);
+    }
+
+    /// A bypass is part of the version: its model is never called, so what is left is local work.
+    #[test]
+    fn a_technique_whose_only_model_is_bypassed_updates_live() {
+        let mut s = placed_with(true);
+        settle_all(&mut s);
+        assert_eq!(output(&s, PLACED), Some(Value::Text("one dog".into())), "the text went past the model");
+        text(&mut s, FEED, "a cow");
+        settle_all(&mut s);
+        assert_eq!(output(&s, PLACED), Some(Value::Text("one cow".into())));
     }
 
     #[test]

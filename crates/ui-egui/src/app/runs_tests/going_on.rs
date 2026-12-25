@@ -212,6 +212,83 @@ fn a_higher_limit_goes_on_with_a_card_between_that_was_worked_out_live() {
     assert_eq!(out_of_date(&mut h), json!([]));
 }
 
+fn bypass(h: &mut Harness<'static, NodeCraftApp>, card: NodeId, on: bool) {
+    assert!(h.state_mut().set_bypass(vec![card], on));
+    frames_until(h, |app| idle(app) && app.live.settled());
+}
+
+/// The button that goes on, beside the job that failed first.
+fn go_on(h: &mut Harness<'static, NodeCraftApp>, label: &str) {
+    let queued = h.query_all_by_role_and_label(Role::Button, label).max_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap();
+    queued.click();
+    h.run_steps(4);
+    asked(h);
+}
+
+/// The run goes on with what is on the canvas now: a card between that was bypassed since is out of it, and one
+/// that is back since is in it, though the run that failed had none.
+#[test]
+fn going_on_leaves_out_a_card_bypassed_since_and_takes_one_that_is_back() {
+    for (pricing, label) in [(PRICED, CONTINUE), (METERED, CONTINUE_HIGHER)] {
+        for off_since in [true, false] {
+            let (mut h, painter) = row(pricing, false);
+            bypass(&mut h, MIDDLE, !off_since);
+            painter.refuse.store(pricing == PRICED, Ordering::SeqCst);
+            let cards = if off_since { CARDS.to_vec() } else { vec![N, EDITED] };
+            ask(&mut h, &cards);
+            consent(&mut h, "0.01");
+            go(&mut h);
+            frames_until(&mut h, |app| idle(app) && failed(app, N) && failed(app, EDITED));
+            assert_eq!(painter.painted.load(Ordering::SeqCst), 2, "nothing was bought");
+            painter.refuse.store(false, Ordering::SeqCst);
+            bypass(&mut h, MIDDLE, off_since);
+            open_queue(&mut h);
+            go_on(&mut h, label);
+            let wanted = if off_since { vec![N, EDITED] } else { CARDS.to_vec() };
+            assert_eq!(quoted(&h), wanted, "{label}, bypassed since: {off_since}");
+            let middle = results(h.state(), MIDDLE);
+            let last = results(h.state(), EDITED);
+            consent(&mut h, "1");
+            go(&mut h);
+            frames_until(&mut h, |app| idle(app) && results(app, EDITED) == last + 1);
+            assert_eq!(painter.painted.load(Ordering::SeqCst), 4, "each paid card once");
+            assert_eq!(results(h.state(), MIDDLE) > middle, !off_since);
+            assert_eq!(out_of_date(&mut h), json!([]), "{label}, bypassed since: {off_since}");
+        }
+    }
+}
+
+/// The card that failed is bypassed itself: what waited for it reads past it now, and can go on without it.
+#[test]
+fn what_waited_for_a_failed_card_goes_on_past_it_once_it_is_bypassed() {
+    let (mut h, painter) = row(PRICED, true);
+    painter.refuse.store(true, Ordering::SeqCst);
+    ask(&mut h, &[MIDDLE, EDITED]);
+    go(&mut h);
+    frames_until(&mut h, |app| idle(app) && failed(app, MIDDLE) && failed(app, EDITED));
+    painter.refuse.store(false, Ordering::SeqCst);
+    bypass(&mut h, MIDDLE, true);
+    open_queue(&mut h);
+    shoot(&mut h, "queue-failed-card-bypassed.png");
+    go_on(&mut h, CONTINUE);
+    assert_eq!((quoted(&h), h.state().run_confirm.as_ref().unwrap().nodes()), (vec![EDITED], &[EDITED][..]));
+    let start = start(&h);
+    assert!(start.contains("0.04 USD"), "one paid card: {start}");
+    click(&mut h, &start);
+    frames_until(&mut h, |app| idle(app) && results(app, EDITED) == 2);
+    assert_eq!((painter.painted.load(Ordering::SeqCst), results(h.state(), MIDDLE)), (4, 1));
+    assert_eq!(out_of_date(&mut h), json!([]));
+
+    // Asked for by name, as after a wait for a provider, it is left out all the same.
+    h.state_mut().request_runs(vec![MIDDLE, EDITED], RunKind::Continue).unwrap();
+    asked(&mut h);
+    assert_eq!(h.state().run_confirm.as_ref().unwrap().nodes(), [EDITED]);
+    click(&mut h, "Cancel");
+    // Nobody waited for it: there is nothing to go on with, and running the card itself says why not.
+    let error = h.state_mut().request_runs(vec![MIDDLE], RunKind::Continue).unwrap_err();
+    assert!(error.message.contains("Switch bypass off to run it"), "{}", error.message);
+}
+
 /// The card between was run by hand meanwhile. It is bought again only when the one before it runs:
 /// here that one reuses the result it has.
 #[test]
@@ -292,6 +369,19 @@ fn a_card_between_that_is_behind_a_batch_is_left_for_the_next_run() {
     asked(&mut h);
     assert!(quoted(&h) == [N] && told(&h));
     shoot(&mut h, "continue-before-a-batch.png");
+    // Where the first card's result is used as it is, nothing comes that the others could wait for.
+    click(&mut h, "Cancel");
+    let reuse = |h: &mut Harness<'static, NodeCraftApp>, on: bool| {
+        h.state_mut().session.dispatch("node.cache_set", &json!({"canvas": C, "id": N, "enabled": on})).unwrap();
+        h.state_mut().request_runs(vec![N, EDITED], RunKind::Continue).unwrap();
+        asked(h);
+    };
+    reuse(&mut h, true);
+    assert!(quoted(&h).is_empty() && !told(&h));
+    h.get_by_label_contains("2 cards after a batch aren't part of this: press");
+    click(&mut h, "Cancel");
+    reuse(&mut h, false);
+    assert!(told(&h));
     go(&mut h);
     frames_until(&mut h, |app| idle(app) && results(app, N) == 2);
     assert_eq!(painter.painted.load(Ordering::SeqCst), 3, "only the first card was bought");

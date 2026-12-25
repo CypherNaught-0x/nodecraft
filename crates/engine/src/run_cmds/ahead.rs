@@ -11,25 +11,28 @@ use crate::settings::ProviderSettings;
 use nodecraft_providers::{BoxFuture, ErrorKind as Failure, JobHandle, JobProgress, Provider, ProviderError, ProviderJob, Submission};
 use nodecraft_types::{Error, ErrorKind, NodeId, Value as Param};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// The response of `run.quote` for `request`, in mode `selected` or `pending` (what `run.changed`
-/// quotes), priced as if the providers of its nodes were set up as `settings` say. Nodes that are
+/// The response of `run.quote` for `request`, in mode `selected`, `from_here` or `pending` (what
+/// `run.changed` quotes), priced as if the providers of its nodes were set up as `settings` say. Nodes that are
 /// routed already are quoted as they are. The `token` is empty.
 pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &ProviderSettings) -> Result<Value, Error> {
     crate::session::guard(|| {
         crate::commands::validate_json(request)?;
         check_requested(request)?;
         let p: super::RunParams = params(request)?;
-        if !matches!(mode_of(&p)?, RunMode::Selected | RunMode::Pending) {
-            return Err(Error::new(ErrorKind::Unsupported, "only a run of named nodes, or of what changed, can be priced before its providers are set up"));
+        if !matches!(mode_of(&p)?, RunMode::Selected | RunMode::FromHere | RunMode::Pending) {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "only a run of named nodes, from named nodes on, or of what changed, can be priced before its providers are set up",
+            ));
         }
         let c = session.context(Phase::Preview);
         let canvas = run_canvas(c.document, p.canvas)?;
         let expanded = nodecraft_exec::technique::expand(c.document.canvases(), canvas, c.kinds)?;
-        // A run of what changed may reach any node: only its plan says which.
-        let whole = matches!(mode_of(&p)?, RunMode::Pending);
+        // A run of what changed, or from a card on, may reach any node: only its plan says which.
+        let whole = matches!(mode_of(&p)?, RunMode::Pending | RunMode::FromHere);
         let assumed = assumed(&c, &expanded, |id| whole || p.nodes.contains(&id), settings)?;
         let mut priced = match &assumed {
             Some(routing) => priced_in(&Context { routing, ..session.context(Phase::Preview) }, &p)?,
@@ -40,6 +43,27 @@ pub fn quote_ahead(session: &crate::Session, request: &Value, settings: &Provide
         }
         Ok(priced.response)
     })
+}
+
+/// The nodes a run from `nodes` on (#1258) would run on `canvas`, for setting up their providers: the
+/// steps of its price. A blocked run has none, so for that one they are what it would take in: only with
+/// their providers there does its quote say what else is in the way, and nothing that isn't.
+pub fn from_here_steps(
+    session: &crate::Session,
+    canvas: nodecraft_types::CanvasId,
+    nodes: &[NodeId],
+    settings: &ProviderSettings,
+) -> Result<BTreeSet<NodeId>, Error> {
+    let quote = quote_ahead(session, &json!({"canvas": canvas, "mode": super::FROM_HERE_MODE, "nodes": nodes}), settings)?;
+    let steps = quote.get("steps").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let total = quote.get("steps_total").and_then(Value::as_u64);
+    let blocked = quote.get("blocked").is_some_and(|blocked| !blocked.is_null());
+    if blocked || total.is_some_and(|total| u64::try_from(steps.len()).is_ok_and(|listed| listed < total)) {
+        let canvas = run_canvas(session.document(), canvas)?;
+        let stale = nodecraft_exec::staleness::stale(canvas, session.kinds())?;
+        return nodecraft_exec::planner::taken_in_from(canvas, session.kinds(), &nodes.iter().copied().collect(), &stale);
+    }
+    Ok(steps.iter().filter_map(|step| serde_json::from_value(step.get("node")?.clone()).ok()).collect())
 }
 
 /// Routes for every node run for one that `runs`, unless each has one. A provider that can't be set
@@ -55,6 +79,9 @@ pub(crate) fn assumed(
     let mut routed = true;
     for (id, node) in expanded.canvas.nodes() {
         let Some(Param::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL) else { continue };
+        if nodecraft_nodes::bypass::is_on(&expanded.canvas, c.kinds, node) {
+            continue;
+        }
         let Some(model) = catalog.catalog().get(model).filter(|_| runs(expanded.owner(*id))) else { continue };
         routed &= c.routing.routing.targets().get(*id, &model.provider).is_some();
         slots.insert(*id, slot_for(&model.provider, node, settings));

@@ -17,7 +17,7 @@
 #
 # Every file must fit the per-file cap of common static hosts (MAX_FILE_BYTES, 25 MiB:
 # Cloudflare Pages; GitHub Pages and Netlify allow more). The script fails if one does not, and
-# warns from 90% of the cap. The .wasm also has a budget well below it (WASM_BUDGET_BYTES), so that
+# warns from 90% of the cap. The .wasm also has a budget below it (WASM_BUDGET_BYTES), so that
 # growth is noticed while there is time to look into it: over it the script warns, and with
 # --check-budget it fails (the nightly workflow). packaging/web/package-test.sh checks all three.
 
@@ -34,13 +34,15 @@ export CARGO_TARGET_DIR DIST
 MAX_FILE_BYTES="${MAX_FILE_BYTES:-26214400}"
 # What the .wasm may grow to before somebody looks at why, 1,214,400 bytes below the cap above. Raising
 # it is fine when the growth is worth it: change it in a commit that says what the room went to. It was
-# 24,000,000 until 24 December 2026, when the module had gone from 23,686,166 to 24,024,098 bytes:
-#   media formats               +58,552    chosen variations           +40,698
-#   App mode results            +18,356    small rough edges            +1,204
-#   spreadsheet rows           +110,391    steps that wait for storage,
-#   spending limits             +82,074    and cards between           +26,657
-# Of the room this gave, these have used some (24,056,895 bytes now):
+# 24,000,000 until 24 December 2026, when the module had gone from 23,686,164 to 24,024,098 bytes:
+#   media formats               +58,555    chosen variations           +40,698
+#   App mode results            +18,353    small rough edges            +1,205
+#   spreadsheet rows           +110,394    steps that wait for storage,
+#   spending limits             +82,072    and cards between           +26,657
+# Of the room this gave, these have used some (24,116,477 bytes now):
 #   the way to a provider, and starting without asking   +32,797
+#   why a project is read-only                            +3,941
+#   bypassed cards, Run from here                        +55,641
 WASM_BUDGET_BYTES="${WASM_BUDGET_BYTES:-25000000}"
 
 SKIP_BUILD=0

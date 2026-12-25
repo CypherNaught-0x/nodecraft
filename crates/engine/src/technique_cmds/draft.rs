@@ -372,11 +372,17 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
         scope = made_from(canvas, scope);
     }
     let gives = |id: NodeId| canvas.nodes().get(&id).is_some_and(|node| !node.outputs.is_empty());
+    // Bypassed cards with nothing after them but others like them make nothing: what goes into them
+    // is what ends here.
+    let off = |id: &NodeId| canvas.nodes().get(id).is_some_and(|node| nodecraft_nodes::bypass::is_on(canvas, c.kinds, node));
+    let live = scope.iter().copied().filter(|id| gives(*id) && !off(id));
+    let used = upstream_of(canvas, live);
+    let idle = |id: &NodeId| off(id) && !used.contains(id);
     // Cards that only take something in, such as an export, don't use a result up.
     let goes_on: BTreeSet<NodeId> = canvas
         .edges()
         .values()
-        .filter(|edge| scope.contains(&edge.from.node) && scope.contains(&edge.to.node) && gives(edge.to.node))
+        .filter(|edge| scope.contains(&edge.from.node) && scope.contains(&edge.to.node) && gives(edge.to.node) && !idle(&edge.to.node))
         .map(|edge| edge.from.node)
         .collect();
     let fed: BTreeSet<NodeId> = canvas.edges().values().map(|edge| edge.to.node).collect();
@@ -387,7 +393,7 @@ fn suggest(c: &Context<'_>, p: &DraftParams, last: Option<&Last<'_>>) -> Result<
 
     // A version published before shows every card, as its output may have moved to a new one.
     let offered = in_order(canvas, if last.is_some() { canvas.nodes().keys().copied().collect() } else { scope.clone() });
-    let ends = |node: &Node| scope.contains(&node.id) && !goes_on.contains(&node.id) && !node.outputs.is_empty() && !is_source(c, node);
+    let ends = |node: &Node| scope.contains(&node.id) && !goes_on.contains(&node.id) && !node.outputs.is_empty() && !is_source(c, node) && !off(&node.id);
     // What ends here is offered first.
     let (first, rest): (Vec<&Node>, Vec<&Node>) = offered.iter().copied().partition(|node| ends(node));
     let ending: BTreeSet<NodeId> = first.iter().map(|node| node.id).collect();

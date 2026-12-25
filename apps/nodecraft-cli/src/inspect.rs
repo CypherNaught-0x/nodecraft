@@ -48,26 +48,27 @@ pub fn has_result(node: &Node) -> bool {
     node.active.is_some_and(|active| node.history.iter().any(|generation| generation.id == active))
 }
 
-fn canvas_json(canvas: &Canvas, stale: &BTreeSet<NodeId>) -> Value {
+fn canvas_json(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, stale: &BTreeSet<NodeId>) -> Value {
     let nodes: Vec<Value> = canvas
         .nodes()
         .values()
         .map(|node| {
             json!({"id": node.id, "kind": node.kind, "title": node.title, "model": model_of(node),
-                "result": has_result(node), "stale": stale.contains(&node.id)})
+                "result": has_result(node), "stale": stale.contains(&node.id),
+                "bypassed": nodecraft_nodes::bypass::is_on(canvas, kinds, node)})
         })
         .collect();
     json!({"id": canvas.id(), "title": canvas.title(), "kind": canvas.kind(), "nodes": nodes, "edges": canvas.edges().len()})
 }
 
-/// The project's canvases and their nodes: kind, title, model, whether each has a result and is
-/// stale.
+/// The project's canvases and their nodes: kind, title, model, whether each has a result, is stale and
+/// is bypassed.
 pub fn inspect(session: &Session) -> Result<Value, Error> {
     let project = session.document();
     let mut canvases = Vec::new();
     for canvas in project.canvases().values() {
         let stale = nodecraft_exec::staleness::stale(canvas, session.kinds())?;
-        canvases.push(canvas_json(canvas, &stale));
+        canvases.push(canvas_json(canvas, session.kinds(), &stale));
     }
     Ok(json!({"project": {"id": project.id(), "title": project.title()}, "canvases": canvases}))
 }
@@ -89,6 +90,9 @@ pub fn inspect_text(report: &Value) -> String {
             let mut line = format!("  {}  {:<12} {}", text(&node["id"]), text(&node["kind"]), text(&node["title"]));
             if let Some(model) = node["model"].as_str() {
                 line.push_str(&format!("  [{model}]"));
+            }
+            if node["bypassed"] == true {
+                line.push_str("  bypassed");
             }
             if node["stale"] == true {
                 line.push_str("  stale");

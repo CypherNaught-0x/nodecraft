@@ -220,13 +220,20 @@ impl Namer<'_> {
         for (name, before) in was.params.iter().filter(|(name, _)| !now.params.contains_key(*name)) {
             said.line(format!("Clears {} on {card}, which was {}", self.setting(was, name), shown(before)), true);
         }
-        if was.config != now.config || was.inputs != now.inputs || was.outputs != now.outputs {
+        // What a bypassed card remembers of the cards after it is no setting of its own.
+        let apart = |key: &String| key == nodecraft_nodes::bypass::BYPASS_CONFIG || key == nodecraft_nodes::bypass::SHOWN_CONFIG;
+        if was.bypass_switch() != now.bypass_switch() {
+            said.line(if now.bypass_switch() { format!("Bypasses {card}, so runs leave it out") } else { format!("Switches bypass off on {card}") }, false);
+        }
+        let rest = |node: &Node| node.config.iter().filter(|(key, _)| !apart(key)).map(|(key, value)| (key.clone(), value.clone())).collect::<Vec<_>>();
+        if rest(was) != rest(now) || was.inputs != now.inputs || was.outputs != now.outputs {
             let keys: Vec<String> = now
                 .config
                 .iter()
                 .filter(|(key, value)| was.config.get(*key) != Some(value))
                 .map(|(key, _)| key)
                 .chain(was.config.keys().filter(|key| !now.config.contains_key(*key)))
+                .filter(|key| !apart(key))
                 .map(|key| clip(key, MAX_NAME_CHARS))
                 .collect();
             let what = if keys.is_empty() { "its inputs and outputs".to_owned() } else { list(&keys) };

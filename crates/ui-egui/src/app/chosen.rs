@@ -275,10 +275,25 @@ impl NodeCraftApp {
         // Batches and routers with nothing behind them yet.
         let wired = once(cards(answer, "wired", "node", "port").into_iter().map(|(node, _)| node));
         let (mut kind, mut action) = (NoticeKind::Success, None);
+        let them = if count == 1 { "it" } else { "them" };
         let mut text = if nodes.is_empty() && !wired.is_empty() {
-            format!("{what} {goes} on into {}. No card is connected behind that yet.", names(&wired))
+            // The way goes on through routers and Batches to the card that takes them: one that is bypassed there
+            // is why nothing does.
+            let into = answer.get("wired").and_then(serde_json::Value::as_array).into_iter().flatten();
+            let into = into.filter_map(|wire| Some((serde_json::from_value(wire.get("node")?.clone()).ok()?, wire.get("port")?.as_str()?)));
+            let off: Vec<NodeId> = canvas.map_or_else(Vec::new, |canvas| {
+                let on_the_way = nodecraft_exec::routing::onward(canvas, self.session.kinds(), into.collect(), true).passed;
+                on_the_way.into_iter().filter(|id| canvas.nodes().get(id).is_some_and(|node| node.bypass_switch())).collect()
+            });
+            if off.is_empty() {
+                format!("{what} {goes} on into {}. No card is connected behind that yet.", names(&wired))
+            } else {
+                kind = NoticeKind::Warning;
+                action = off.first().map(|node| ("Show card", Target::Card(self.canvas, *node)));
+                let is = if off.len() == 1 { "is" } else { "are" };
+                format!("{what} {goes} on into {}. No card takes {them} now, as {} {is} bypassed.", names(&wired), names(&off))
+            }
         } else if nodes.is_empty() {
-            let them = if count == 1 { "it" } else { "them" };
             let are = if count == 1 { "is on a card of its own" } else { "are in a Batch" };
             format!("{what} {are} now. Connect it to the card that should go on with {them}.")
         } else {
@@ -299,13 +314,14 @@ impl NodeCraftApp {
                     let rest = if free { "" } else { " Nothing has run yet." };
                     format!("{what} {goes} on into {into}: {jobs}{price}.{rest}")
                 }
-                Some(quote) if quote.refusal().is_some() => {
-                    kind = NoticeKind::Warning;
-                    action = nodes.first().map(|node| ("Show card", Target::Card(self.canvas, *node)));
-                    let why = quote.refusal().unwrap_or_default();
-                    format!("{what} {goes} on into {into}, but that can’t run yet: {}", super::card_states::sentence(why))
-                }
-                _ => format!("{what} {goes} on into {into}."),
+                quote => match quote.and_then(|quote| self.refusal(&quote)) {
+                    Some(why) => {
+                        kind = NoticeKind::Warning;
+                        action = nodes.first().map(|node| ("Show card", Target::Card(self.canvas, *node)));
+                        format!("{what} {goes} on into {into}, but that can’t run yet: {}", super::card_states::sentence(&why))
+                    }
+                    None => format!("{what} {goes} on into {into}."),
+                },
             }
         };
         let together = once(feeds.iter().filter(|(_, takes)| takes == "together").map(|(node, _)| *node));

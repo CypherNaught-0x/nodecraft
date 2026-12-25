@@ -33,6 +33,9 @@ this the editors list a Batch's items as a run receives them, not one empty plac
 such a Batch has no result, its places can't be told. The edit is left untouched then, `edits`
 says `unfollowed`, and the notice says to check it; guessing could put a trim on the wrong take.
 
+**A bypassed card on the way** is looked through as a router is; the rules are in the
+[decision on those](2026-12-24-bypassed-cards-and-run-from-here.md).
+
 **What a file's header says is recorded with its card.** A model's result records how its colors are read and nothing
 else, while an added file records its size and embedded profile, which the offers for a large photo and a color profile
 go by. The step fills in what is missing for pictures, and keeps how the colors were read, so the card looks as the result

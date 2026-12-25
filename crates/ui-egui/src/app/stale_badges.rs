@@ -19,6 +19,8 @@ pub(super) struct StaleBadges {
     changed: BTreeMap<NodeId, &'static str>,
     /// The first checked card whose inputs couldn't be hashed, and the hover text naming why.
     pub(super) unchecked: Option<(NodeId, String)>,
+    /// What can't get past a bypassed card (#1258).
+    pub(super) stuck: bypass::Stuck,
 }
 
 /// At most this many bytes of the failing card's name are shown.
@@ -95,7 +97,8 @@ impl NodeCraftApp {
             Err(_) => (BTreeSet::new(), None),
         };
         let changed = self.session.document().canvases().get(&self.canvas).map(|canvas| changes(canvas, &nodes)).unwrap_or_default();
-        self.stale_badges = Some(StaleBadges { session, canvas: self.canvas, revision, nodes, changed, unchecked });
+        let stuck = self.session.document().canvases().get(&self.canvas).map(|canvas| bypass::Stuck::of(canvas, self.session.kinds())).unwrap_or_default();
+        self.stale_badges = Some(StaleBadges { session, canvas: self.canvas, revision, nodes, changed, unchecked, stuck });
     }
 }
 

@@ -70,7 +70,7 @@ impl NodeKind for SourceKind {
     }
     fn plan(&self, ctx: &PlanCtx<'_>) -> Result<Vec<JobSpec>, nodecraft_types::Error> {
         if !ctx.inputs.is_empty() {
-            return Err(invalid("source nodes do not accept connected inputs"));
+            return Err(invalid("source cards do not accept connected inputs"));
         }
         let mut params = self.validate_instance(ctx.node, true)?.into_visible_values();
         let value = params.remove(self.parameter).ok_or_else(|| invalid("source value is missing"))?;

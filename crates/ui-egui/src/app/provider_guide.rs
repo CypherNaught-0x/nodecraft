@@ -137,10 +137,16 @@ impl Missing {
 impl NodeCraftApp {
     /// What the run of `nodes` quoted as `quote` lacks, as far as the settings and the names of the
     /// accounts tell. A run that asks no provider lacks nothing.
-    pub(super) fn run_lacks(&self, nodes: &[NodeId], quote: &Quote) -> Option<Missing> {
+    pub(super) fn run_lacks(&self, nodes: &[NodeId], kind: RunKind, quote: &Quote) -> Option<Missing> {
         if self.providers_ready() {
             return None;
         }
+        // The card a run starts from may be one that never runs itself, as a bypassed one.
+        let nodes = if kind == RunKind::FromHere {
+            nodecraft_engine::run_cmds::from_here_steps(&self.session, self.canvas, nodes, &self.provider_settings()).unwrap_or_default()
+        } else {
+            nodes.iter().copied().collect()
+        };
         let snapshot = self.session.generation_catalog().ok().map(|snapshot| snapshot.run_catalog());
         let provider = |model: &str| snapshot.as_ref()?.catalog().get(model).map(|model| model.provider.as_str());
         let canvas = self.session.document().canvases().get(&self.canvas);
@@ -238,11 +244,13 @@ impl NodeCraftApp {
         let canvas = self.session.document().canvases().get(&waiting.canvas)?;
         let (who, wait) = match waiting.nodes.as_slice() {
             _ if waiting.kind.whole() => ("The canvas's run".to_owned(), "waits"),
+            // Those named may have nothing to run themselves.
+            cards if waiting.kind == RunKind::FromHere && cards.len() > 1 => (format!("The run from {} cards", cards.len()), "waits"),
             [card] => {
                 let card = canvas.nodes().get(card)?;
                 let kind = self.session.kinds().get(&card.kind).ok();
                 let title: String = crate::card::title(card, kind.map(|kind| kind.descriptor())).chars().filter(|c| !c.is_control()).take(80).collect();
-                (format!("“{title}”"), "waits")
+                (if waiting.kind == RunKind::FromHere { format!("The run from “{title}”") } else { format!("“{title}”") }, "waits")
             }
             cards => (format!("{} cards", cards.len()), "wait"),
         };
