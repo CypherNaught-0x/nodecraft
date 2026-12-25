@@ -173,7 +173,7 @@ impl LastRuns {
 
     /// Has `run.quote` say what a run in `session` buys again of them, for a program that runs nothing.
     pub fn show(&self, session: &mut crate::Session) {
-        let again = MayPayAgain::of(&UsageLog::default(), session.document().id(), std::iter::empty(), self);
+        let again = MayPayAgain::of(&UsageLog::default(), session.document().id(), std::iter::empty(), &BTreeSet::new(), self);
         session.swap_resource(Some(again));
     }
 }
@@ -205,12 +205,15 @@ impl Again {
 
 impl MayPayAgain {
     /// What `log`, and the logs of other programs, say of the open project's steps, `kept` being the saved
-    /// jobs that may still be asked for here. What another program could still ask for, this one can't.
-    pub(super) fn of<'a>(log: &UsageLog, project: ProjectId, kept: impl Iterator<Item = &'a Submitted>, elsewhere: &LastRuns) -> Self {
+    /// jobs that may still be asked for here. What another program could still ask for, this one can't. The jobs
+    /// `going` on here, by their scheduler keys, haven't come to nothing yet.
+    pub(super) fn of<'a>(log: &UsageLog, project: ProjectId, kept: impl Iterator<Item = &'a Submitted>, going: &BTreeSet<&str>, elsewhere: &LastRuns) -> Self {
         let kept: Vec<_> = kept.map(|entry| (entry, entry.sent_key())).collect();
         let of = |entry: &Submitted| Kept { target: entry.target.clone(), lost: entry.is_lost(), sent_with: entry.sent_with, elsewhere: entry.elsewhere };
         let kept = kept.iter().map(|(entry, key)| ((entry.target.adapter(), entry.target.instance(), key.as_str()), of(entry))).collect();
         let mut last = LastRuns::read(log, Some(project), false, &kept);
+        let goes = |key: &str| going.contains(key.split_once('#').map_or(key, |(base, _)| base));
+        last.steps.values_mut().for_each(|run| run.open.retain(|(_, _, key)| !goes(key)));
         let steps = elsewhere.steps.iter().filter(|((of, _), _)| *of == project).map(|(step, run)| (*step, run.clone())).collect();
         last.add(LastRuns { steps, left: BTreeSet::new() });
         let left = |run: LastRun| Left { at_ms: run.at_ms, open: u32::try_from(run.open.len()).unwrap_or(u32::MAX), kept: run.kept };
@@ -307,7 +310,7 @@ mod tests {
 
     fn open(own: &UsageLog, elsewhere: &LastRuns) -> u32 {
         let routing = ProviderRouting::new();
-        MayPayAgain::of(own, PROJECT, std::iter::empty(), elsewhere).count([(CARD, CARD), (CARD, CARD)].into_iter(), &routing).requests
+        MayPayAgain::of(own, PROJECT, std::iter::empty(), &BTreeSet::new(), elsewhere).count([(CARD, CARD), (CARD, CARD)].into_iter(), &routing).requests
     }
 
     #[test]
@@ -316,7 +319,7 @@ mod tests {
         let lost = log(&[(5, "cli-1", "a:1", Unresolved), (5, "cli-1", "a:2", Actual)]);
         let theirs = LastRuns::of(&lost, true);
         assert_eq!(open(&UsageLog::default(), &theirs), 1);
-        let another = MayPayAgain::of(&UsageLog::default(), ProjectId::from_bytes([4; 16]), std::iter::empty(), &theirs);
+        let another = MayPayAgain::of(&UsageLog::default(), ProjectId::from_bytes([4; 16]), std::iter::empty(), &BTreeSet::new(), &theirs);
         assert_eq!(another.count([(CARD, CARD)].into_iter(), &ProviderRouting::new()), Again::default());
         // The same log taken into this program's own counts once.
         assert_eq!(open(&lost, &theirs), 1);

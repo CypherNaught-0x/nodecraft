@@ -219,7 +219,9 @@ impl RunHost {
             let shared = lock(&self.journal);
             let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
             let kept = shared.unfinished.iter().map(|job| &job.entry).chain(followed);
-            MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept, &elsewhere)
+            let live = self.runs.iter().flat_map(|active| active.jobs.live.values());
+            let going = live.filter_map(|view| view.charged_as.as_ref()).map(|(_, key)| key.as_str()).collect();
+            MayPayAgain::of(&lock(&self.budget.log), session.document().id(), kept, &going, &elsewhere)
         };
         session.swap_resource(Some(again));
     }

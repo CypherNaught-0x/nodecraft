@@ -185,6 +185,31 @@ fn note_sent(budget: Option<&JobBudget>, permit: Option<&MetadataPermit>) {
     }
 }
 
+/// The same before it is sent, so that what is saved then says so if this program ends without a word (#1264).
+/// A program that keeps no journal writes it down for the others. Returns whether that is new: then
+/// [`note_not_sent`] takes it back once it is proven that the provider took nothing.
+fn note_out(budget: Option<&JobBudget>, permit: Option<&MetadataPermit>, shared: Option<&dyn SharedSpending>) -> bool {
+    let (Some(budget), Some(permit)) = (budget, permit) else { return false };
+    let new = lock_log(budget).note_out(permit);
+    if let Some(shared) = crate::run_journal::on_disk(shared).filter(|shared| new && shared.keeps_log()) {
+        let told = shared.hold(Wait::Long).and_then(|record| {
+            let told = shared.told(&lock_log(budget));
+            record.publish(&told)
+        });
+        // No cap counts it, so it is sent all the same.
+        if let Err(e) = told {
+            shared.trouble(&e.message);
+        }
+    }
+    new
+}
+
+fn note_not_sent(budget: Option<&JobBudget>, permit: Option<&MetadataPermit>) {
+    if let (Some(budget), Some(permit)) = (budget, permit) {
+        lock_log(budget).take_back(permit);
+    }
+}
+
 impl JobPrice {
     /// A price for work outside an authorized run, so with no run ceiling: only the budgets
     /// apply. Like the estimate itself, this is the trusted host's statement; prices for an
@@ -1397,10 +1422,14 @@ impl JobRunner for ProviderRunner {
                     let sent = Sent { key: &key, base: &start.idempotency_key, generation, target: &provider_id, attempt: start.attempt, with };
                     on_update(job_id, sent, update);
                 };
+                let noted = handle.is_none() && note_out(budget.as_ref(), guard.metadata.as_ref(), shared.as_deref());
                 if handle.is_none()
                     && let Some(write_ahead) = &write_ahead
                     && let Err(reason) = write_ahead(queued.charged_price().is_some())
                 {
+                    if noted {
+                        note_not_sent(budget.as_ref(), guard.metadata.as_ref());
+                    }
                     // Nothing was sent: any estimate is released.
                     let reserved = lock().take_reserved(job_id, &attempt);
                     if let (Some(budget), Some(r)) = (&budget, reserved) {
@@ -1562,6 +1591,8 @@ impl JobRunner for ProviderRunner {
                         }
                         if failure.handle.is_some() || lost {
                             note_sent(budget.as_ref(), guard.metadata.as_ref());
+                        } else if noted {
+                            note_not_sent(budget.as_ref(), guard.metadata.as_ref());
                         }
                         guard.retry = will_retry;
                         if will_retry && let Some(permit) = guard.metadata.take() {

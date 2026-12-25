@@ -81,7 +81,7 @@ pub(super) struct Notes {
 }
 
 impl Notes {
-    /// An amount was recorded for this job after all. Frees memory, never allocates.
+    /// An amount was recorded for this job after all, or it was never sent. Frees memory, never allocates.
     pub(super) fn priced(&mut self, provider: &str, instance: Option<ProviderInstanceId>, key: &str) {
         if let Some(index) = self.unpriced.iter().rposition(|job| job.is(provider, instance, key)) {
             self.unpriced.remove(index);
@@ -134,6 +134,21 @@ impl UsageLog {
     /// used, notes nothing.
     pub fn note_unpriced(&mut self, permit: &MetadataPermit, outcome: UnpricedOutcome) -> bool {
         self.held_job(permit, outcome).is_some_and(|job| self.note_job(job))
+    }
+
+    /// [`Self::note_unpriced`] for a job that is about to be sent: from then on it may be billed, whatever
+    /// becomes of this program. Returns whether that is new, so that [`Self::take_back`] takes nothing from an
+    /// earlier attempt or run that was sent under the same key.
+    pub fn note_out(&mut self, permit: &MetadataPermit) -> bool {
+        let Some(job) = self.held_job(permit, UnpricedOutcome::Unknown) else { return false };
+        !self.notes.unpriced.iter().any(|known| known.is(&job.provider, job.instance, &job.idempotency_key)) && self.note_job(job)
+    }
+
+    /// Takes back what [`Self::note_out`] noted anew: it is proven that the provider didn't take the job.
+    pub fn take_back(&mut self, permit: &MetadataPermit) {
+        if let Some(job) = self.held_job(permit, UnpricedOutcome::Unknown) {
+            self.notes.priced(&job.provider, job.instance, &job.idempotency_key);
+        }
     }
 
     /// Notes a job whose price isn't known and that nobody follows any more, of a session that ended while it

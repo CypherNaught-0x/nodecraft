@@ -163,6 +163,8 @@ enum Mode {
     /// Runs it and loses the reply, then turns away whatever is sent under its key as one request
     /// too many: a proven refusal, which says nothing about the job it already has.
     LoseThenRefuse,
+    /// Turns it away at once as one request too many: a proven refusal, and nothing is billed.
+    Refuse,
     /// Queues it; the provider made it but can't hand it over, as with a download link that
     /// expired: every poll fails on its side.
     Gone,
@@ -302,7 +304,8 @@ impl Provider for Keeper {
         context: &'a nodecraft_providers::SubmitContext,
     ) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         let known = self.jobs.lock().unwrap().contains_key(&self.job_of(&job.idempotency_key));
-        if !known || self.mode(&prompt_of(job)) != Mode::LoseThenRefuse {
+        let mode = self.mode(&prompt_of(job));
+        if mode != Mode::Refuse && !(known && mode == Mode::LoseThenRefuse) {
             return self.submit(job);
         }
         self.sent.lock().unwrap().push(job.idempotency_key.clone());
@@ -335,7 +338,7 @@ impl Provider for Keeper {
                     done.usage.cost = self.says_cost.lock().unwrap().map(|micros| nodecraft_types::Money::new(nodecraft_types::Currency::USD, micros));
                     Ok(Submission::Finished(done))
                 }
-                Mode::LoseReply | Mode::LoseThenRefuse => {
+                Mode::LoseReply | Mode::LoseThenRefuse | Mode::Refuse => {
                     self.hold(&key, &prompt, false);
                     Err(ProviderError::new(ErrorKind::Network, "the connection dropped"))
                 }
@@ -1491,10 +1494,10 @@ fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
     }
 }
 
-#[path = "batch_keys517/another_program.rs"]
-mod another_program;
 #[path = "batch_keys517/after_a_restart.rs"]
 mod after_a_restart;
+#[path = "batch_keys517/another_program.rs"]
+mod another_program;
 #[path = "batch_keys517/every_item_failed.rs"]
 mod every_item_failed;
 #[path = "batch_keys517/exact_quotes.rs"]
@@ -1504,6 +1507,9 @@ mod free_jobs;
 
 #[path = "batch_keys517/stop_at.rs"]
 mod stop_at;
+
+#[path = "batch_keys517/without_a_price.rs"]
+mod without_a_price;
 
 #[path = "batch_keys517/variations_left.rs"]
 mod variations_left;

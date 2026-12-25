@@ -104,6 +104,24 @@ fn a_job_without_a_price_is_noted_and_never_counted_as_money() {
     assert!(!log.note_unpriced(&other, UnpricedOutcome::Unknown), "nor does another log's");
 }
 
+/// A job is noted before it is sent, and only that note is taken back when it wasn't.
+#[test]
+fn a_note_made_before_sending_is_taken_back_alone() {
+    let mut log = UsageLog::default();
+    let permit = log.reserve_metadata(shell("a", 5)).unwrap();
+    assert!(log.note_out(&permit) && !log.note_out(&permit), "new only once");
+    assert_eq!(serde_json::from_value::<UsageLog>(saved(&log)).unwrap().unpriced().map(|job| job.outcome).collect::<Vec<_>>(), [UnpricedOutcome::Unknown]);
+    log.take_back(&permit);
+    assert_eq!(log.unpriced().count(), 0);
+    // One an earlier run left under the same key stays as it is.
+    log.note_unpriced(&permit, UnpricedOutcome::Finished);
+    assert!(!log.note_out(&permit));
+    assert_eq!(log.unpriced().map(|job| job.outcome).collect::<Vec<_>>(), [UnpricedOutcome::Finished]);
+    let mut other = UsageLog::default();
+    assert!(!other.note_out(&permit), "another log's reservation notes nothing");
+    other.take_back(&permit);
+}
+
 /// What a session that ended left out is noted by the next one, without a reservation.
 #[test]
 fn a_lost_job_is_noted_once_and_only_while_nothing_else_is_known_of_it() {
