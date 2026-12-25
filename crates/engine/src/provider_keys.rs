@@ -163,7 +163,9 @@ impl Keyed {
 
     /// Goes on with a job the provider has, after it `refused` the key it was sent with and asked with:
     /// that key was replaced since. The others there are are asked, the newest first; `refused` is the
-    /// answer where none of them knows the job, for then nothing is learned about it.
+    /// answer where none of them knows the job, for then nothing is learned about it. One that was asked to
+    /// stop it, and says that it ended, is believed that far: the job counts as cancelled, and may have
+    /// been charged all the same.
     pub(crate) async fn follow(
         &self,
         asked: &Arc<dyn Provider>,
@@ -176,6 +178,7 @@ impl Keyed {
         let Some(handle) = refused.unfinished().filter(|_| refused.error.kind == ErrorKind::Auth).cloned() else { return Err(refused) };
         let _ = self.to_send(cancel).await;
         let others: Vec<_> = self.lock().adapters.iter().rev().filter(|adapter| !Arc::ptr_eq(adapter, asked)).cloned().collect();
+        let mut stopped = None;
         for adapter in others {
             // Whether this one said that the job waits or runs: another account may call it failed or
             // stopped, only because it never had it.
@@ -185,11 +188,15 @@ impl Keyed {
                 on_update(update);
             };
             match nodecraft_providers::resume(adapter.as_ref(), &handle, cancel, clock, limits, watch).await {
-                Err(failure) if !known && !failure.is_transient() => {}
+                Err(failure) if !known && !failure.is_transient() => {
+                    if failure.stopped && failure.error.kind == ErrorKind::Cancelled {
+                        stopped.get_or_insert(failure);
+                    }
+                }
                 followed => return followed,
             }
         }
-        Err(refused)
+        Err(stopped.unwrap_or(refused))
     }
 }
 

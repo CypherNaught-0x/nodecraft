@@ -15,6 +15,10 @@ struct Accounts {
     open: AtomicBool,
     /// The next request's reply comes only once this is unset, and is lost then.
     lose: AtomicBool,
+    /// The first key is revoked as soon as a job is to be stopped with it.
+    revoke_on_cancel: AtomicBool,
+    /// The jobs that were stopped.
+    stopped: Mutex<BTreeSet<String>>,
 }
 
 /// It with one key, to one account.
@@ -57,6 +61,9 @@ impl Provider for Door {
             if !handle.remote_id.starts_with(self.1) {
                 return Err(ProviderError::new(ErrorKind::NotFound, "no such job"));
             }
+            if self.2.stopped.lock().unwrap().contains(&handle.remote_id) {
+                return Ok(JobProgress::Failed(ProviderError::new(ErrorKind::Cancelled, "it was stopped")));
+            }
             if !self.2.open.load(Ordering::SeqCst) {
                 return Ok(JobProgress::Queued { position: None });
             }
@@ -66,8 +73,17 @@ impl Provider for Door {
             Ok(JobProgress::Done(made))
         })
     }
-    fn cancel<'a>(&'a self, _: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
-        Box::pin(async { self.let_in() })
+    fn cancel<'a>(&'a self, handle: &'a JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async {
+            if self.2.revoke_on_cancel.load(Ordering::SeqCst) {
+                self.2.revoked.lock().unwrap().insert("first");
+            }
+            self.let_in()?;
+            if handle.remote_id.starts_with(self.1) {
+                self.2.stopped.lock().unwrap().insert(handle.remote_id.clone());
+            }
+            Ok(())
+        })
     }
 }
 
@@ -153,6 +169,33 @@ fn a_job_no_key_can_ask_about_any_more_may_still_have_been_charged() {
     assert!(job.may_have_been_charged(), "{job:?}");
     assert!(f.why(FIRST).contains("the key was revoked"), "{}", f.why(FIRST));
     assert_eq!(f.budget.log.lock().unwrap().entries().filter(|entry| entry.status == Charge::Unresolved).count(), 1);
+}
+
+/// The old key is refused as the job is cancelled, and the new one stops it: it was cancelled, whichever
+/// account the new key is of, what it cost until then stays open, and the next run doesn't ask for it.
+#[test]
+fn a_job_cancelled_with_the_new_key_ends_as_cancelled() {
+    for account in ['A', 'B'] {
+        let accounts = Arc::new(Accounts::default());
+        accounts.revoke_on_cancel.store(true, Ordering::SeqCst);
+        let (mut f, keys) = going(&accounts);
+        // It has the provider's handle by now, so there is something to stop.
+        f.until(|f| f.host.jobs().iter().any(|job| job.node == FIRST && job.reported_sent));
+        replace(&keys, "second", account, &accounts);
+        f.session.dispatch("run.cancel_all", &json!({"accept_loss": true})).unwrap();
+        f.done();
+        let job = f.host.jobs().into_iter().find(|job| job.node == FIRST).unwrap();
+        assert_eq!(job.state, crate::run_jobs::JobState::Cancelled, "{account}: {job:?}");
+        assert_eq!(accounts.stopped.lock().unwrap().len(), usize::from(account == 'A'));
+        assert!(job.may_have_been_charged(), "{account}: {job:?}");
+        assert_eq!((sent(&accounts).len(), spent(&f)), (1, 0), "{account}");
+        assert_eq!(f.budget.log.lock().unwrap().entries().filter(|entry| entry.status == Charge::Unresolved).count(), 1, "{account}");
+        // It is over, so there is nothing to follow: the card's next run is a new job.
+        accounts.open.store(true, Ordering::SeqCst);
+        f.start("selected", &[FIRST], 1);
+        f.done();
+        assert_eq!((sent(&accounts), f.results([FIRST])), (vec![("first", 'A'), ("second", account)], [1]), "{account}: {:?}", f.notices);
+    }
 }
 
 /// Its reply was lost, so it may be there. Only the account it was sent to knows its idempotency key.
