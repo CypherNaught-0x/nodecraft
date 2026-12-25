@@ -273,7 +273,7 @@ impl ProjectStorage for MemoryStorage {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native {
     use super::*;
-    use crate::project_locks::{Native, Passing, System, numbered, open_patiently};
+    use crate::project_locks::{Native, PASSING, Passing, System, numbered, open_patiently};
     use crate::{FileChange, baseline::changed_on_disk};
     use std::{
         fs::{File, OpenOptions, TryLockError},
@@ -281,7 +281,7 @@ pub(crate) mod native {
         path::Path,
         sync::{Arc, Mutex},
         thread::{self, JoinHandle},
-        time::Duration,
+        time::{Duration, Instant},
     };
     mod compaction;
     mod destinations;
@@ -433,7 +433,7 @@ pub(crate) mod native {
             // Held from here on, so nothing is writing this journal.
             crate::leftovers::remove_beside(&recovery);
             let parent = recovery.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-            let workspace = crate::NativeAssetWorkspace::new(parent, quota)?;
+            let workspace = admitted(|| crate::NativeAssetWorkspace::new(parent, quota.clone()))?;
             let context = AssetContext::native(workspace.clone());
             let journal = Arc::new(durability::SharedJournal::new(recovery.clone(), lock.clone(), file, workspace.quota().clone())?);
             workspace.install_journal(&journal)?;
@@ -843,6 +843,17 @@ pub(crate) mod native {
             Err(TryLockError::Error(error)) => Err(numbered("storage locking is unavailable", error.raw_os_error())),
         }
     }
+    /// `make`s the workspace, going on for a moment while another storage in the same folder makes, clears up
+    /// or removes its own: one that a window just closed is still doing so when the next one opens.
+    fn admitted<T>(mut make: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+        let began = Instant::now();
+        loop {
+            match make() {
+                Err(error) if error.kind == ErrorKind::Busy && began.elapsed() < PASSING => thread::sleep(Duration::from_millis(5)),
+                made => return made,
+            }
+        }
+    }
     fn resolved(path: &Path) -> Result<PathBuf, Error> {
         if let Ok(path) = path.canonicalize() {
             return Ok(path);
@@ -896,6 +907,41 @@ pub(crate) mod native {
             let error = lock_file(&path, "in use", &*system).unwrap_err();
             assert_eq!((error.kind, error.message.as_str(), system.waited()), (ErrorKind::Busy, "in use", waited));
             drop(held);
+        }
+        /// The storage before it, or another window's, holds the folder's gate while it clears up its files.
+        #[test]
+        fn a_folder_another_storage_is_clearing_up_in_is_waited_for() {
+            let dir = tempfile::tempdir().unwrap();
+            drop(NativeStorage::new(dir.path().join("recovery")).unwrap());
+            let gate = std::fs::OpenOptions::new().read(true).write(true).open(dir.path().join(".nodecraft-assets-v1.lock")).unwrap();
+            let held = Instant::now();
+            while gate.try_lock().is_err() {
+                assert!(held.elapsed() < Duration::from_secs(20), "the storage never let go of the folder");
+                thread::sleep(Duration::from_millis(1));
+            }
+            let tries = std::cell::Cell::new(0);
+            let mut gate = Some(gate);
+            let storage = admitted(|| {
+                tries.set(tries.get() + 1);
+                if tries.get() == 3 {
+                    gate = None;
+                }
+                crate::NativeAssetWorkspace::new(dir.path(), crate::disk_quota::DiskQuota::default())
+            });
+            assert!(storage.is_ok() && tries.get() >= 3);
+            // Another failure isn't tried again, and one that stays is said.
+            let tries = std::cell::Cell::new(0);
+            let fail = |kind| {
+                tries.set(0);
+                admitted::<()>(|| {
+                    tries.set(tries.get() + 1);
+                    Err(Error::new(kind, "refused"))
+                })
+                .unwrap_err()
+                .kind
+            };
+            assert_eq!((fail(ErrorKind::Conflict), tries.get()), (ErrorKind::Conflict, 1));
+            assert!(fail(ErrorKind::Busy) == ErrorKind::Busy && tries.get() > 1);
         }
         #[test]
         fn failed_reopen_worker_restores_closed_owner_and_exact_charge() {

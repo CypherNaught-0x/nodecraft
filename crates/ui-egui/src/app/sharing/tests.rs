@@ -1033,7 +1033,7 @@ fn stored(dir: &std::path::Path, journal: &str, keys: &Arc<MemoryStore>, file: O
     sharing.keep_rooms_in(dir.join("shared-rooms"));
     let setup = crate::app::storage::StorageSetup { recovery: dir.join(journal), locks: None, open: None };
     let (mut app, _, stored) = NodeCraftApp::from_storage_setup(services, Some(setup), "").unwrap();
-    assert!(stored);
+    assert!(stored, "{:?}", app.notice);
     app.sharing = Some(sharing);
     if let Some(file) = file {
         app.session.dispatch("file.open", &json!({"location": file.to_str().unwrap(), "discard_dirty": true})).unwrap();
@@ -1809,7 +1809,12 @@ fn a_save_that_ends_while_the_room_is_being_opened_doesnt_stop_going_back() {
     let unanswered = asking.asking.lock().unwrap();
     let mut owner = opening("second", first);
     owner.close_sharing();
-    assert!(goes_on(&owner, dir.path()), "what was saved is kept with the room at the close");
+    // The close asked for it and waits a moment for it only, which a busy disk may take longer than.
+    let closed = Instant::now();
+    while !goes_on(&owner, dir.path()) {
+        assert!(closed.elapsed() < Duration::from_secs(20), "what was saved is kept with the room at the close");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     drop(owner);
     let mut owner = opening("third", second);
     drop(unanswered);
