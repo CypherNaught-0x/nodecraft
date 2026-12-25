@@ -22,11 +22,14 @@ fn a_technique_stopped_at_its_limit_counts_only_the_calls_it_made() {
         let accept = json!({"token": q["token"], "partial": true, "unpriced_jobs": 90, "amounts": {}, "stop_at": {"USD": limit}});
         f.session.dispatch("run.start", &json!({"canvas": C, "mode": "selected", "nodes": [PLACED], "accept": accept})).unwrap();
         drive(&mut f);
-        assert_eq!(f.canned.requests(), sent, "parallel {parallel}, limit {limit}");
+        // Two models at once: while the first job of one is out, nothing is known of what it costs, so the
+        // other may send one more than the limit has room for.
+        let asked = f.canned.requests();
+        assert!(asked == sent || parallel && asked == sent + 1, "parallel {parallel}, limit {limit}: {asked}");
         // Of the two at once, whose turn comes first isn't said, so it may be that no item has both.
         assert!(made(&f) || parallel, "limit {limit}");
         if made(&f) {
-            assert_eq!(calls(&f, PLACED), sent, "parallel {parallel}, limit {limit}");
+            assert_eq!(calls(&f, PLACED), asked, "parallel {parallel}, limit {limit}");
         }
     }
 }
