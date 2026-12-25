@@ -43,6 +43,8 @@ pub struct TagFilter {
     index_build: Vec<TagId>,
     pub indexing: bool,
     pub index_work: usize,
+    /// The tags of this canvas were put in order once.
+    indexed: bool,
     stamp: Option<(ProjectId, CanvasId, u64)>,
     building_results: Vec<NodeId>,
     cursor: Option<NodeId>,
@@ -83,6 +85,10 @@ impl TagFilter {
     /// Whether the open panel still has tags to look through or cards to count.
     pub fn listing(&self) -> bool {
         self.open && (self.query_cursor.is_some() || self.counts.pending)
+    }
+    /// Whether no tag is listed because there is none, as far as the last complete pass knows.
+    pub fn lists_nothing(&self) -> bool {
+        self.indexed && self.visible_tags().is_empty()
     }
     /// The tags to list, by title. While a pass runs, what the one before it found.
     pub fn visible_tags(&self) -> &[TagId] {
@@ -157,6 +163,7 @@ impl TagFilter {
                 self.untagged = false;
                 // Nothing found on another canvas belongs here.
                 self.presentation.clear();
+                self.indexed = false;
                 self.query_draft.clear();
                 self.query.clear();
                 self.query_results = None;
@@ -241,6 +248,7 @@ impl TagFilter {
                     }
                     if self.index_order.is_empty() {
                         self.presentation = std::mem::take(&mut self.index_build);
+                        self.indexed = true;
                         self.indexing = false;
                     }
                 }

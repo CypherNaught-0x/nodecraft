@@ -64,9 +64,9 @@ pub(super) fn tag_menu(ui: &mut egui::Ui, canvas: &Canvas, selection: &Selection
     .flatten()
 }
 /// Tells a screen reader what the number at the end of a row counts.
-fn say_cards(row: &egui::Response, cards: Option<usize>) {
+fn say_cards(row: &egui::Response, cards: Option<usize>, keys: &str) {
     let Some(cards) = cards else { return };
-    row.ctx.accesskit_node_builder(row.id, |node| node.set_description(if cards == 1 { "1 card".to_owned() } else { format!("{cards} cards") }));
+    row.ctx.accesskit_node_builder(row.id, |node| node.set_description(format!("{cards} {}{keys}", if cards == 1 { "card" } else { "cards" })));
 }
 /// What the panel holds; in a `short` one all of it scrolls, not only the tags.
 fn whole(ui: &mut egui::Ui, rect: Rect, short: bool, t: &Tokens, add: impl FnOnce(&mut egui::Ui)) {
@@ -269,17 +269,20 @@ impl NodeCraftApp {
         let mut focus_ids = Vec::new();
         let mut control_rects = Vec::new();
         if self.tag_filter.open && self.tag_owns_focus(&ctx) && allowed {
-            action = ui.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
-                    Some("canvas.tag_filter_close")
-                } else if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter) {
-                    Some("canvas.tag_filter_previous")
-                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
-                    Some("canvas.tag_filter_next")
-                } else {
-                    None
-                }
-            });
+            action = ui
+                .input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                        Some("canvas.tag_filter_close")
+                    } else if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter) {
+                        Some("canvas.tag_filter_previous")
+                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                        Some("canvas.tag_filter_next")
+                    } else {
+                        None
+                    }
+                })
+                // The key is the panel's even where there is no match to go to.
+                .filter(|id| steps || *id == "canvas.tag_filter_close");
         }
         let area = egui::Area::new(ui.id().with("tag_filter_overlay")).order(egui::Order::Foreground).fixed_pos(rect.min).movable(false).constrain(false).show(
             &ctx,
@@ -338,7 +341,7 @@ impl NodeCraftApp {
                         }
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // Below the list stand the cards without a tag, and what can be done with the matches.
-                        let below = t.control_height + t.icon_button_height + t.space_xs * 4.0 + t.stroke_hairline * 2.0;
+                        let below = t.control_height + t.card_row_height + t.space_xs * 3.0 + t.stroke_hairline * 2.0;
                         let room = (rect.bottom() - t.space_s - ui.cursor().min.y - below).max(if short { t.control_height * 3.0 } else { t.control_height });
                         let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
                         let order = self.tag_filter.visible_tags();
@@ -346,7 +349,7 @@ impl NodeCraftApp {
                         ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
                             ui.set_min_size(place.size());
                             if order.is_empty() {
-                                if self.tag_filter.indexing || self.tag_filter.listing() {
+                                if !self.tag_filter.lists_nothing() {
                                     return;
                                 }
                                 if self.tag_filter.presentation.is_empty() {
@@ -365,7 +368,7 @@ impl NodeCraftApp {
                                     let shown = cards.map(|cards| cards.to_string()).unwrap_or_default();
                                     let words = tag_definitions::Words::of(canvas, order, at, tag, &shown);
                                     let r = MenuRow { ticked: Some(selected), ..words.row(t, tag) }.show(ui, t);
-                                    say_cards(&r, cards);
+                                    say_cards(&r, cards, ". Shift+F10: rename or delete");
                                     let r = r.on_hover_text("Right-click or Shift+F10: rename or delete");
                                     let keyboard_menu = allowed && r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
                                     if keyboard_menu {
@@ -402,7 +405,7 @@ impl NodeCraftApp {
                         let shown = cards.map(|cards| cards.to_string());
                         let untagged = self.tag_filter.untagged;
                         let r = MenuRow { name: "Untagged", ticked: Some(untagged), detail: shown.as_deref(), ..Default::default() }.show(ui, t);
-                        say_cards(&r, cards);
+                        say_cards(&r, cards, "");
                         keep(&r);
                         if r.clicked() {
                             filter = Some((self.tag_filter.tags.clone(), !untagged));
@@ -410,8 +413,8 @@ impl NodeCraftApp {
                         ui.add_space(t.space_xs);
                         crate::floating::rule(ui, t);
                         ui.add_space(t.space_xs);
+                        ui.spacing_mut().interact_size.y = t.card_row_height;
                         ui.horizontal(|ui| {
-                            ui.set_min_height(t.icon_button_height);
                             ui.add_space(t.space_s);
                             let active = self.tag_filter.active();
                             let clear = controls::button("Clear").name("Clear tag filter").look(Look::Quiet).size(Size::Card);
@@ -425,7 +428,7 @@ impl NodeCraftApp {
                                 (false, true, None) => format!("{found} matches"),
                                 (false, false, _) => "Tick to highlight".to_owned(),
                             };
-                            let words = Vec2::new((ui.available_width() - beside).max(0.0), t.icon_button_height);
+                            let words = Vec2::new((ui.available_width() - beside).max(0.0), t.card_row_height);
                             let status = ui.allocate_ui_with_layout(words, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.set_min_width(words.x);
                                 ui.add(egui::Label::new(Type::Hint.text(status, t.text_muted)).truncate())
@@ -566,7 +569,9 @@ mod tests {
             let (mut h, cards, [blue, orange]) = tagged(Vec2::new(width, 760.0), theme);
             let revision = h.state().session.revision();
             let (blue_row, orange_row) = (format!("{blue}\nBlue skies"), format!("{orange}\nOrange dust"));
-            for (name, says) in [(&*blue_row, "1 card"), (&*orange_row, "0 cards"), ("Untagged", "1 card")] {
+            for (name, says) in
+                [(&*blue_row, "1 card. Shift+F10: rename or delete"), (&*orange_row, "0 cards. Shift+F10: rename or delete"), ("Untagged", "1 card")]
+            {
                 let row = h.get_by_role_and_label(Role::CheckBox, name);
                 assert_eq!(row.accesskit_node().description().as_deref(), Some(says), "{name}");
                 assert!(h.state().tag_rect().contains_rect(row.rect()), "{name}");
@@ -607,9 +612,34 @@ mod tests {
                 h.step();
                 let shown = h.get_by_role_and_label(Role::CheckBox, &row);
                 assert!(shown.accesskit_node().is_focused(), "edit {n}, frame {frame}");
-                assert_eq!(shown.accesskit_node().description().as_deref(), Some("1 card"), "edit {n}, frame {frame}");
+                assert_eq!(shown.accesskit_node().description().as_deref(), Some("1 card. Shift+F10: rename or delete"), "edit {n}, frame {frame}");
             }
         }
+    }
+    #[test]
+    fn finding_nothing_says_so_through_edits_and_enter_without_matches_is_quiet() {
+        let (mut h, _, _) = tagged(Vec2::new(1100.0, 760.0), ThemeKind::Dark);
+        type_in_find(&mut h, "zebra");
+        // More cards than are counted in one frame.
+        let canvas = h.state().canvas;
+        let mut project = h.state().session.document().clone();
+        let first = project.canvases().get(&canvas).unwrap().nodes().values().next().unwrap().clone();
+        let more = (1000u128..2500).map(|n| {
+            let mut node = first.clone();
+            node.id = NodeId::from_bytes(n.to_be_bytes());
+            Change::AddNode { canvas, node }
+        });
+        nodecraft_graph::Changeset::new(more.collect()).apply(&mut project).unwrap();
+        let filter = &mut h.state_mut().tag_filter;
+        for revision in 100..130 {
+            filter.tick(&project, canvas, revision);
+            assert!(filter.listing() && filter.lists_nothing(), "revision {revision}");
+        }
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.state().notice.is_none(), "{:?}", h.state().notice);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Find a tag").is_focused());
     }
     #[test]
     fn the_find_field_steps_through_matches_and_escape_closes_the_panel() {
