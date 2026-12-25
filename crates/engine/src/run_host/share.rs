@@ -209,6 +209,13 @@ impl RunHost {
         let recalled = self.runs.iter_mut().flat_map(|active| active.recalled.values_mut().map(|job| &mut job.entry));
         let followed = self.resumes.live.values_mut().map(|(entry, _)| entry);
         self.journal_changed |= lock(&self.journal).keys_replaced(accounts, recalled.chain(followed).chain(&mut self.parked));
+        // Nothing waits for its project or its provider any more: a person may decide its charge at once.
+        let (elsewhere, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.parked).into_iter().partition(Submitted::is_elsewhere);
+        self.parked = waiting;
+        for entry in elsewhere {
+            self.give_up_unasked(entry);
+        }
+        self.publish_following();
         self.refresh_budget(session);
     }
 

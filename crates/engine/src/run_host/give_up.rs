@@ -3,6 +3,18 @@
 //! card, its charge open until a person settles it, and said to be so.
 use super::*;
 
+/// A restored job that ended, until the next pump tells it.
+pub(super) struct GivenUp {
+    pub(super) entry: Submitted,
+    pub(super) why: Why,
+}
+
+pub(super) enum Why {
+    /// A person stopped it before.
+    Stopped,
+    Failed(String),
+}
+
 /// What the failure of a restored job has to say of its charge. Call once the runner has let go of it,
 /// so that the usage log has what became of its reservation.
 pub(super) fn charge_note(budget: &JobBudget, entry: &Submitted) -> &'static str {
@@ -28,7 +40,7 @@ impl RunHost {
     pub(super) fn give_up(&mut self, entry: Submitted, why: &str) {
         settle_unresolved(&self.budget, &entry);
         self.followed.lose(&entry);
-        self.given_up.push((entry, format!("it couldn't be followed after a restart: {why}")));
+        self.given_up.push(GivenUp { entry, why: Why::Failed(format!("it couldn't be followed after a restart: {why}")) });
         self.journal_changed = true;
         // Its card's next run buys anew, which the next quote has to say.
         lock(&self.journal).reconciled = true;
@@ -36,13 +48,20 @@ impl RunHost {
 
     /// Lists the jobs given up on since the last pump and says why they ended.
     pub(super) fn tell_given_up(&mut self, session: &Session, notices: &mut Vec<RunNotice>) {
-        for (entry, why) in std::mem::take(&mut self.given_up) {
-            let reason = with_charge(&self.budget, &entry, why);
+        for GivenUp { entry, why } in std::mem::take(&mut self.given_up) {
             let up_to = bounded(session, entry.target.adapter(), &entry.model);
-            let view = JobView { state: JobState::Failed { reason: reason.clone(), cause: None }, ..self.resumes.never_followed(&entry, up_to) };
+            let (view, notice) = match why {
+                Why::Stopped => (self.resumes.never_followed(&entry, up_to), RunNotice::Cancelled { canvas: entry.canvas, node: entry.node }),
+                Why::Failed(why) => {
+                    let reason = with_charge(&self.budget, &entry, why);
+                    let state = JobState::Failed { reason: reason.clone(), cause: None };
+                    let notice = RunNotice::Failed { canvas: entry.canvas, node: entry.node, reason, unsent: false };
+                    (JobView { state, ..self.resumes.never_followed(&entry, up_to) }, notice)
+                }
+            };
             keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
             self.charges_open = true;
-            notices.push(RunNotice::Failed { canvas: entry.canvas, node: entry.node, reason, unsent: false });
+            notices.push(notice);
         }
     }
 }

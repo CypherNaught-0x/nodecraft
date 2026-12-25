@@ -96,6 +96,11 @@ charged" of a charge a person had released while the card still said "It may sti
   (`Submitted::key_replaced`), so a restart knows it too, sends nothing by itself and says why. What is sent with
   the new key is asked for as ever. If both keys are of one account after all, the result of the old request is
   bought a second time; the warning comes first. A ComfyUI server knows its jobs whatever the key, so nothing changes there.
+- **Such a request waits for nobody.** Nothing is asked for it any more, so it isn't kept waiting for its provider
+  or its project to be there again: they may never be, and until then the decision on its charge was refused, it
+  counted in the caps as running and an update couldn't be finished. The launch, or the replacement itself,
+  settles it as unresolved and tells once of one that nobody was told of. It stays in the journal for its card's
+  next run and the warning before it, for as long as nobody decided on the charge.
 - **A job that is cancelled as its key is refused ends as cancelled** if another key stops it. It may have been
   charged until then, and stays open.
 - **The agent's own chat model is in Spending, as a kind of its own.** It is asked outside of any run, so

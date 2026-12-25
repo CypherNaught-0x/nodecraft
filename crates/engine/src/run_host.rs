@@ -453,7 +453,7 @@ pub struct RunHost {
     /// How many requests of the agent's own were written down.
     agent_chats: u64,
     /// Those that can't be followed any more, and why, until the next pump tells it.
-    given_up: Vec<(Submitted, String)>,
+    given_up: Vec<give_up::GivenUp>,
     /// Finished jobs of steps that aren't done, whose results aren't on disk (yet): still
     /// journaled, so a restart asks the provider for them again.
     finished: BTreeMap<held::SpareKey, Submitted>,
@@ -683,11 +683,15 @@ impl RunHost {
         }
         *lock(&self.budget.log) = log;
         let mut given_up = Vec::new();
+        let mut elsewhere = Vec::new();
         for mut entry in journal.submitted {
             self.makings.restored((entry.project, entry.canvas), &entry.key, entry.recipe.as_ref());
+            if entry.is_elsewhere() {
+                elsewhere.push(entry);
+                continue;
+            }
             entry.launches = entry.launches.saturating_add(1);
-            // One that nothing asks for only tells its card's next run so, for as long as its charge is open.
-            if entry.launches <= MAX_PARKED_LAUNCHES || entry.is_elsewhere() {
+            if entry.launches <= MAX_PARKED_LAUNCHES {
                 if entry.project == crate::session::project_identity::LEGACY {
                     self.held.push(RunNotice::Failed {
                         canvas: entry.canvas,
@@ -704,12 +708,15 @@ impl RunHost {
         }
         // What the journal follows until the next save: a decision kept before then saves these
         // runs again rather than dropping them.
-        lock(&self.journal).submitted = self.parked.clone();
+        lock(&self.journal).submitted = self.parked.iter().chain(&elsewhere).cloned().collect();
         for entry in given_up {
             self.give_up(
                 entry,
                 &format!("NodeCraft gave up after {MAX_PARKED_LAUNCHES} launches, because its project wasn't opened again or its provider couldn't be reached"),
             );
+        }
+        for entry in elsewhere {
+            self.give_up_unasked(entry);
         }
         self.journal_changed = true;
         self.publish_following();
@@ -746,14 +753,13 @@ impl RunHost {
         self.parked = waiting;
         let source = Arc::new(session.assets().clone());
         for entry in ready {
-            let up_to = bounded(session, entry.target.adapter(), &entry.model);
             // Stopped before it is known to have been sent: sending it now would be a new job.
             // Nor is anything left to send of one whose reply was lost: only its key, for its card's next run.
-            // One whose provider's key was replaced isn't sent to what may be another account.
-            if entry.handle.remote_id.is_empty() && (entry.stopped || entry.staged.is_none() || entry.key_replaced) {
-                self.give_up_stopped(entry, up_to);
+            if entry.handle.remote_id.is_empty() && (entry.stopped || entry.staged.is_none()) {
+                self.give_up_unasked(entry);
                 continue;
             }
+            let up_to = bounded(session, entry.target.adapter(), &entry.model);
             if let Err(refused) = self.resumes.start(entry, binding, &self.runtime, &self.budget, self.limits, Arc::clone(&source), up_to) {
                 let (entry, reason) = *refused;
                 self.give_up(entry, &reason);
@@ -762,22 +768,20 @@ impl RunHost {
         self.publish_following();
     }
 
-    /// Ends a restored job that was stopped before the provider was known to have it, without
-    /// sending it again. It may have been sent before the restart, so its charge stays unresolved,
-    /// and it is kept until a person decides that charge, whether or not its price is known: running
-    /// its card again asks for it under its old key instead of buying another. It is shown once. It
-    /// was looked at and kept on purpose, so the launches it has waited start over.
-    fn give_up_stopped(&mut self, mut entry: Submitted, up_to: bool) {
+    /// Ends a restored job that nobody asks for by itself: one that was stopped before the provider was
+    /// known to have it, or whose provider's key was replaced since. It may have been sent before the
+    /// restart, so its charge stays unresolved, and it is kept until a person decides that charge, whether
+    /// or not its price is known: running its card again asks for it under its old key instead of buying
+    /// another, or says that it buys another. It is shown once. It was looked at and kept on purpose, so the
+    /// launches it has waited start over.
+    fn give_up_unasked(&mut self, mut entry: Submitted) {
         entry.launches = 0;
         self.journal_changed = true;
         settle_unresolved(&self.budget, &entry);
         if !entry.ended && entry.is_elsewhere() && !entry.stopped {
             self.give_up(entry.clone(), "its provider's key was replaced since it was sent");
         } else if !entry.ended {
-            let view = self.resumes.never_followed(&entry, up_to);
-            keep_recent(&mut self.recent, &mut self.charged, std::iter::once(view));
-            self.charges_open = true;
-            self.held.push(RunNotice::Cancelled { canvas: entry.canvas, node: entry.node });
+            self.given_up.push(give_up::GivenUp { entry: entry.clone(), why: give_up::Why::Stopped });
         }
         let decided = lock(&self.budget.log).is_decided(&entry.target, &entry.sent_key());
         if entry.priced && !decided {
