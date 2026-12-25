@@ -55,7 +55,7 @@ pub(super) fn check(p: &RunParams) -> Result<(), Error> {
         return Ok(());
     }
     if !matches!(p.mode, ModeParam::Selected | ModeParam::WithUpstream) {
-        return Err(invalid("`if_outdated` is only for a run of named cards"));
+        return Err(invalid("`if_outdated` is only for the modes selected and with_upstream"));
     }
     if p.if_outdated.len() > MAX_REQUESTED {
         return Err(invalid(format!("`if_outdated` names at most {MAX_REQUESTED} cards")));

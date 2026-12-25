@@ -703,7 +703,7 @@ impl NodeKind for ComfyWorkflowKind {
         let kept = serde_json::to_string(&kept).map_err(|_| Error::new(ErrorKind::Internal, "a ComfyUI workflow card's outputs could not be sent"))?;
         inputs.push(GenerateInput { role: OUTPUTS_ROLE.into(), value: Value::Text(kept) });
         let target =
-            ctx.targets.get(ctx.node.id, PROVIDER).ok_or_else(|| Error::new(ErrorKind::Unsupported, "the ComfyUI provider route is not configured"))?;
+            ctx.targets.get(ctx.node.id, PROVIDER).ok_or_else(|| Error::new(ErrorKind::Unsupported, format!("the ComfyUI {}", crate::generation::NO_ROUTE)))?;
         let outputs = card
             .mapping
             .output_ports()

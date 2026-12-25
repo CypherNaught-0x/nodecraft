@@ -28,6 +28,8 @@ struct Meter {
     fails: Arc<Mutex<Option<String>>>,
     /// The job it takes and bills, while nothing more is heard of it.
     lost: Arc<Mutex<Option<(String, Lost)>>>,
+    /// Whether its jobs go on running until this is off.
+    slow: Arc<Mutex<bool>>,
 }
 
 /// How far a job comes before the connection is lost.
@@ -75,7 +77,8 @@ impl Provider for Meter {
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
         let shown = job.inputs.iter().filter_map(|input| match input {
-            JobInput::Media { bytes, .. } => pictures().iter().position(|picture| picture[..] == bytes[..]).map(|index| index + 1),
+            // 0 is one that isn't the fox's.
+            JobInput::Media { bytes, .. } => Some(pictures().iter().position(|picture| picture[..] == bytes[..]).map_or(0, |index| index + 1)),
             JobInput::Text { .. } => None,
         });
         let shown: Vec<usize> = shown.collect();
@@ -88,6 +91,7 @@ impl Provider for Meter {
         let answer = match self.is_lost(&call) {
             Some(Lost::Reply) => Err(ProviderError::new(Fault::Network, "the connection dropped")),
             Some(Lost::Accepted) => Ok(Submission::Queued(JobHandle { remote_id: job.idempotency_key.clone(), data: Json::Null })),
+            None if *self.slow.lock().unwrap() => Ok(Submission::Queued(JobHandle { remote_id: job.idempotency_key.clone(), data: Json::Null })),
             None => Ok(Submission::Finished(result(&call))),
         };
         Box::pin(async move { answer })
@@ -100,6 +104,7 @@ impl Provider for Meter {
         let answer = match self.billed.lock().unwrap().get(&handle.remote_id) {
             None => Err(ProviderError::new(Fault::NotFound, "nothing is queued here")),
             Some(call) if self.is_lost(call).is_some() => Err(ProviderError::new(Fault::Auth, "the key was refused")),
+            Some(_) if *self.slow.lock().unwrap() => Ok(JobProgress::Running { fraction: None, message: None, partial: None }),
             Some(call) => Ok(JobProgress::Done(result(call))),
         };
         Box::pin(async move { answer })
@@ -209,7 +214,16 @@ fn limited_by(meter: Meter, pricing: &str, told: bool) -> Limited {
 impl Limited {
     /// Runs `nodes` as their quote says, up to `stop_at`, and answers how many jobs were billed.
     fn run(&mut self, nodes: &[NodeId], stop_at: Option<u64>) -> usize {
-        let quoted = quote(&mut self.s, nodes);
+        let before = self.meter.billed();
+        self.start(nodes, stop_at);
+        self.settle();
+        self.meter.billed() - before
+    }
+    fn start(&mut self, nodes: &[NodeId], stop_at: Option<u64>) {
+        self.start_as("selected", nodes, stop_at);
+    }
+    fn start_as(&mut self, mode: &str, nodes: &[NodeId], stop_at: Option<u64>) {
+        let quoted = self.s.dispatch("run.quote", &json!({"canvas": C, "mode": mode, "nodes": nodes})).unwrap();
         assert_eq!(quoted["allowed"], true, "{quoted}");
         let known = quoted["totals"]["USD"]["micros"].as_u64();
         let mut accept = json!({"token": quoted["token"], "partial": quoted["complete"] != true, "amounts": {}});
@@ -222,10 +236,7 @@ impl Limited {
         if let Some(most) = stop_at {
             accept["stop_at"] = json!({"USD": most});
         }
-        let before = self.meter.billed();
-        self.s.dispatch("run.start", &json!({"canvas": C, "mode": "selected", "nodes": nodes, "accept": accept})).unwrap();
-        self.settle();
-        self.meter.billed() - before
+        self.s.dispatch("run.start", &json!({"canvas": C, "mode": mode, "nodes": nodes, "accept": accept})).unwrap();
     }
     /// Until nothing runs and nothing is followed.
     fn settle(&mut self) {
@@ -356,3 +367,6 @@ fn a_second_batch_on_the_same_input_is_refused_before_it_costs_anything() {
 
 #[path = "paid.rs"]
 mod paid;
+
+#[path = "bypassed.rs"]
+mod bypassed;

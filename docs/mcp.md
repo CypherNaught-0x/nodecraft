@@ -100,9 +100,10 @@ kind is refused with what would do, and an unknown name with the names there are
 
 An agent, an MCP client or the control channel may set `appearance.theme`, `appearance.motion`,
 `appearance.interface_size`, `canvas.scroll` and `canvas.zoom_speed`
-(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether exports hold their recipe, whether a run's
+(`settings::schema::AGENTS_MAY_SET`), and nothing else. Whether small runs start without asking and up to what amount, whether exports hold their recipe, whether a run's
 end calls for attention, updates and the paths of FFmpeg and FFprobe are the person's: setting them is `forbidden`, and `settings.get` leaves out their
 values. Budgets, keys, servers and the automation settings aren't settings of this command at all.
+**Start without asking** is about the person's own press in the window: a run started here needs its price accepted either way.
 Opening the panel (`view.settings`) is human-only like every panel.
 
 ## Bridge to the running app
@@ -352,6 +353,16 @@ with the upstream it needs) or `workflow` (every generation and technique card a
 that `mode`. A node with work between two nodes of the run runs too; nodes after a batch the run
 feeds are listed in `waiting` for the next run. They start nothing; start the quoted run with `run.start {canvas, mode, accept}`.
 In the app they are **Run changed** (⌘/Ctrl+Enter) and **Run workflow**.
+
+**Runs from a card on (#1258):** `run.from_here {canvas, nodes}` quotes the named cards and every card after them that
+has to be made again, and nothing before them; start it with `run.start {canvas, nodes, mode: "from_here", accept}`.
+`reads` in every quote lists `{node, from, state}` for results of cards the run leaves alone: `outdated` ones are used
+as they are, `missing` ones and those that a `bypassed` card has nothing to pass on for block the run.
+
+**Bypassed cards (#1258):** `node.bypass_set {canvas, nodes, bypassed}` leaves cards out of runs, or puts them back, in one
+undo step. They aren't quoted, run or billed; each output passes on the first wired input of its type. It returns
+`changed` and `reselected`, the cards that show an earlier result again since it was made from exactly
+what they read now: the one they showed when they last did, or one that a run gave since. The rules are in [the decision](decisions/2026-12-24-bypassed-cards-and-run-from-here.md).
 
 **A run of unknown price:** `run.quote` says in `usual` what the latest jobs of each model without a
 price cost here. `run.start` takes `accept.stop_at: {CUR: micros}`, the most the run may cost

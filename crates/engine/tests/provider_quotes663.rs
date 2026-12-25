@@ -232,14 +232,42 @@ fn only_the_cards_that_run_are_asked_about() {
     assert_eq!(asked(&mut f, &run()), ["usage-failing"], "it reuses its result");
 }
 
-/// The models `run.estimate` asks for a price of `request`, which are those the run's quote lists. By name:
-/// the questions go out side by side, so either may arrive first.
+/// Run from here asks about the cards its quote lists too: what follows the chosen one, past a bypassed card,
+/// and nothing beside it. What such a card reads is what the provider is told.
+#[test]
+fn a_run_from_here_asks_about_the_cards_it_runs() {
+    const TALE: NodeId = NodeId::from_bytes([64; 16]);
+    const SWAP: NodeId = NodeId::from_bytes([65; 16]);
+    let mut f = fixture(Budgets::default());
+    for (id, kind) in [(TALE, "source.text"), (SWAP, "text.replace")] {
+        f.session.dispatch("node.create", &json!({"canvas": C, "id": id, "kind": kind, "pos": {"x": 0, "y": 0}})).unwrap();
+    }
+    for (id, name, value) in [(TALE, "text", "A sea at dusk"), (SWAP, "find", "sea"), (SWAP, "replacement", "hill")] {
+        f.session.dispatch("node.param_set", &json!({"canvas": C, "id": id, "name": name, "value": Value::Text(value.into())})).unwrap();
+    }
+    for (n, from, to, port) in [(1u8, TALE, SWAP, "text"), (2, SWAP, QUOTED, "prompt")] {
+        let edge =
+            json!({"id": nodecraft_types::EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": "out"}, "to": {"node": to, "port": port}, "order": 0});
+        f.session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    f.session.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [SWAP], "bypassed": true})).unwrap();
+    let from = |card: NodeId| json!({"canvas": C, "mode": "from_here", "nodes": [card]});
+    for card in [TALE, SWAP, QUOTED] {
+        assert_eq!(asked(&mut f, &from(card)), ["usage-quoted"], "{card}");
+        let told = format!("{:?}", f.mock.quoted().last().unwrap());
+        assert!(told.contains("A sea at dusk") && !told.contains("hill"), "{told}");
+    }
+    assert_eq!(asked(&mut f, &from(FAILING)), ["usage-failing"]);
+}
+
+/// The models `run.estimate` asks for a price of `request`, by name, which are those the run's quote lists.
+/// They are asked at the same time, so which one is first says nothing.
 fn asked(f: &mut Fixture, request: &serde_json::Value) -> Vec<String> {
     let (before, quote) = (f.mock.quoted().len(), f.session.dispatch("run.quote", request).unwrap());
     f.session.dispatch("run.estimate", request).unwrap();
     pump_until(f, |host| !host.is_estimating());
     let mut models: Vec<String> = f.mock.quoted().split_off(before).into_iter().map(|job| job.model).collect();
-    models.sort_unstable();
+    models.sort();
     assert_eq!(models.len(), quote["steps"].as_array().unwrap().len(), "{quote}");
     models
 }

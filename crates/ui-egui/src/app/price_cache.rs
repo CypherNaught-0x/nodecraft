@@ -38,7 +38,7 @@ struct Key {
 /// An amount that is neither the most it can be nor a part of the whole is an estimate, and says so.
 pub(super) fn on_card(price: &str) -> Cost {
     match price {
-        "No charge" => Cost::Free,
+        "Free" => Cost::Free,
         "Unknown price" => Cost::Unknown,
         price if price.ends_with(" so far") || price.starts_with("Up to ") => {
             Cost::Said(price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}")))

@@ -30,6 +30,7 @@
 
 use crate::variations::VARIATIONS_CONFIG;
 use nodecraft_graph::{Canvas, Node};
+use nodecraft_nodes::bypass::{BYPASS_CONFIG, SHOWN_CONFIG};
 use nodecraft_nodes::{Category, Registry, mention};
 use nodecraft_types::{Blake3, Error, ErrorKind, NodeId, ParamValues, Value};
 use std::{
@@ -332,6 +333,13 @@ pub struct InputHasher {
     feeds: Feeds,
     /// Consumers whose inputs go through an invalid router, and the first such router.
     invalid: BTreeMap<NodeId, NodeId>,
+    /// Inputs wired to a bypassed card with nothing to pass on to them (#1258), in order.
+    withheld: Vec<(NodeId, String)>,
+    /// Where a Timeline's or a Layers card's feeds count as another card's than their source, because
+    /// they come past a bypassed one: consumer, port, position, that card, in order.
+    passed: Vec<(NodeId, String, u32, NodeId)>,
+    /// Bypassed cards: their results are neither used nor out of date.
+    bypassed: BTreeSet<NodeId>,
     recipes: BTreeMap<NodeId, Recipe>,
     /// Upstream output digests by (node, port); `None` when it has no usable result there.
     outputs: BTreeMap<(NodeId, String), Option<[u8; 32]>>,
@@ -375,12 +383,33 @@ impl InputHasher {
             feeds.insert(*target, owned);
         }
         let mut invalid = BTreeMap::new();
-        for ((target, _), router) in &incoming.invalid {
-            invalid.entry(*target).or_insert(*router);
+        let mut withheld = Vec::new();
+        for ((target, port), failed) in &incoming.invalid {
+            // A bypassed card with nothing to pass on leaves the input without a value, which is
+            // another input than before: what was made with one is out of date, not unknown.
+            if incoming.bypassed.contains(failed) {
+                meter.charge(VALUE_COST.saturating_add(port.len()))?;
+                withheld.push((*target, (*port).to_owned()));
+            } else {
+                invalid.entry(*target).or_insert(*failed);
+            }
+        }
+        // Which clip or layer such a feed is depends on the card, so with the same picture wired in
+        // directly the result is another one. Other kinds only read the value.
+        let mut passed = Vec::new();
+        for (target, list) in &incoming.passed {
+            let kept = canvas.nodes().get(target).is_some_and(|node| node.kind == nodecraft_nodes::timeline::ID || node.kind == nodecraft_nodes::layers::ID);
+            for (port, position, card, _) in list.iter().filter(|_| kept) {
+                meter.charge(VALUE_COST.saturating_add(port.len()))?;
+                passed.push((*target, (*port).to_owned(), *position, *card));
+            }
         }
         Ok(Self {
             feeds,
             invalid,
+            withheld,
+            passed,
+            bypassed: incoming.bypassed,
             recipes: BTreeMap::new(),
             outputs: BTreeMap::new(),
             batches: BTreeMap::new(),
@@ -413,13 +442,15 @@ impl InputHasher {
         // Whether a node reuses cached results (#91), how many variations a run makes (#81),
         // the shader library version (#90) a custom shader came from, and the template expansion
         // a sheet row came from (#163) don't change what it makes (the shader itself is hashed):
-        // leave them out, so changing them never makes a result stale.
+        // leave them out, so changing them never makes a result stale. Nor does the bypass switch
+        // (#1258): switched back on, the card's own result is what it was.
         let pinned = node.kind == nodecraft_nodes::shader::ID && node.config.contains_key(nodecraft_nodes::shader::FROM_CONFIG);
-        if node.config.contains_key(CACHE_CONFIG) || node.config.contains_key(VARIATIONS_CONFIG) || node.config.contains_key(PROVENANCE_CONFIG) || pinned {
+        const APART: [&str; 5] = [CACHE_CONFIG, VARIATIONS_CONFIG, PROVENANCE_CONFIG, BYPASS_CONFIG, SHOWN_CONFIG];
+        if APART.iter().any(|key| node.config.contains_key(*key)) || pinned {
             let mut config = node.config.clone();
-            config.remove(CACHE_CONFIG);
-            config.remove(VARIATIONS_CONFIG);
-            config.remove(PROVENANCE_CONFIG);
+            for key in APART {
+                config.remove(key);
+            }
             if pinned {
                 config.remove(nodecraft_nodes::shader::FROM_CONFIG);
             }
@@ -657,6 +688,9 @@ impl InputHasher {
             let mut list = feeds.remove(name).unwrap_or_default();
             list.sort();
             w.len(list.len());
+            if self.withheld.binary_search_by(|(node, port)| (*node, port.as_str()).cmp(&(id, name))).is_ok() {
+                w.text("withheld");
+            }
             // A list port that runs once per item (#519) makes something else than one that
             // collects them: mark the ports a batch fans out.
             if fans_out.contains(name) {
@@ -668,10 +702,15 @@ impl InputHasher {
                     w.text("fan");
                 }
             }
-            for (_, from, from_port) in list {
+            for (position, from, from_port) in list {
                 // Each feed costs a little, so huge fan-ins count against the budget too.
                 self.meter.charge(VALUE_COST.saturating_add(from_port.len()))?;
                 w.text(&from_port);
+                let at = self.passed.partition_point(|(to, port, order, _)| (to, port.as_str(), order) < (&id, name, &position));
+                if let Some((.., card)) = self.passed.get(at).filter(|(to, port, order, _)| (to, port.as_str(), order) == (&id, name, &position)) {
+                    w.text("passed by");
+                    w.bytes(card.as_bytes());
+                }
                 match canvas.nodes().get(&from) {
                     // A batch (#92) never runs: it contributes its items' recipe, which is its
                     // own settings and whatever feeds it.
@@ -815,7 +854,7 @@ fn input_hash_within(canvas: &Canvas, kinds: &Registry, id: NodeId, budget: usiz
 /// Nodes whose active result is stale: its recorded input hash differs from the current one, or
 /// a node upstream of it is stale (it was built on out-of-date data), or it is partial (#480). Nodes without a result, or
 /// whose result recorded no hash (made before hashing), or that their kind rejects, are never
-/// stale themselves. "Upstream" is what a plan reads ([`crate::routing::incoming`]): wires with
+/// stale themselves; nor is a bypassed card (#1258), which nothing reads. "Upstream" is what a plan reads ([`crate::routing::incoming`]): wires with
 /// routers resolved and the cards a prompt mentions, but not an Element's sheet card that has no
 /// result yet. The set is transitive, as `planner::plan` expects, except past a source: a
 /// source is read for what it holds, never for a result a run left on it, so that result being
@@ -864,6 +903,9 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
     let mut unknown_total = 0usize;
     let mut first_unknown = None;
     for node in canvas.nodes().values() {
+        if query.bypassed.contains(&node.id) {
+            continue;
+        }
         let active = node.active.and_then(|active| node.history.iter().find(|g| g.id == active));
         // A partial result (#480) waits to be completed, whatever its inputs.
         if active.is_some_and(nodecraft_graph::Generation::is_partial) {
@@ -900,7 +942,7 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
             continue;
         }
         for next in downstream.get(&id).into_iter().flatten() {
-            if seen.insert(*next) {
+            if !query.bypassed.contains(next) && seen.insert(*next) {
                 if canvas.nodes().get(next).is_some_and(has_result) {
                     stale.insert(*next);
                 }

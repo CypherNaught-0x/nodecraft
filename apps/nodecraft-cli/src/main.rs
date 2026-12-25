@@ -48,19 +48,25 @@ commands:
   commands [--full]
                   list the engine's commands; --full adds their parameters
   inspect <project.ncraft>
-                  list a project's canvases and nodes, with which are stale
+                  list a project's canvases and nodes, with which are stale or bypassed
   quote <project.ncraft|technique:name[@version]> [--technique <name|id[@version]>]
-        [--input <name=value>]... [--canvas <id>] [--node <id>]... [--estimate]
+        [--input <name=value>]... [--canvas <id>] [--node <id>]... [--from-here]
+        [--bypass <id>]... [--estimate]
                   price a run of the nodes and their upstream (default: every stale or never-run node);
                   nothing runs and nothing is charged
   run <project.ncraft|technique:name[@version]> [--technique <name|id[@version]>]
-      [--input <name=value>]... [--canvas <id>] [--node <id>]... [--out <folder>] [--yes] [--estimate]
-      [--ignore-budgets]
+      [--input <name=value>]... [--canvas <id>] [--node <id>]... [--from-here] [--bypass <id>]...
+      [--out <folder>] [--yes] [--estimate] [--ignore-budgets]
                   run the nodes and their stale upstream (default: every stale or never-run node)
                   and export their media results into the folder; a run that costs money, or
                   whose price isn't fully known, needs --yes (check it with `quote` first). The
                   project file is not changed. Stopping the CLI mid-run doesn't stop jobs a
                   provider already accepted; they may still be charged
+  --from-here     with quote/run, run the nodes and what follows them that has to be made again,
+                  and nothing before them: results there are used as they are, one that is out
+                  of date is named, and a missing one stops the run
+  --bypass        with quote/run, leave this node out: what is wired into it goes on past it, and
+                  it costs nothing. The project file keeps its own switches
   --input         set a technique form input/parameter by its label or stable name, or set a
                   source card by its unique title/id (other parameters use title.parameter).
                   Media values are file paths; values follow the actual typed engine schema
@@ -286,6 +292,10 @@ struct Options {
     full: bool,
     canvas: Option<String>,
     nodes: Vec<NodeId>,
+    /// Run from the nodes on, not with what they need.
+    from_here: bool,
+    /// Nodes to leave out.
+    bypass: Vec<NodeId>,
     out: Option<String>,
     yes: bool,
     estimate: bool,
@@ -294,6 +304,13 @@ struct Options {
     technique: Option<String>,
     native_assets: bool,
     positional: Vec<String>,
+}
+
+impl Options {
+    /// `targets` as this command runs them.
+    fn cards<'a>(&self, targets: &'a [NodeId]) -> quote::Cards<'a> {
+        if self.from_here { quote::Cards::FromHere(targets) } else { quote::Cards::WithUpstream(targets) }
+    }
 }
 
 /// What one launch's charges are recorded under.
@@ -329,9 +346,11 @@ fn options(args: &[String], allowed: &[&str]) -> Result<Options, String> {
                 }
                 out.inputs.push(value()?);
             }
-            "--node" => {
+            "--from-here" => out.from_here = true,
+            "--node" | "--bypass" => {
                 let id = value()?;
-                out.nodes.push(id.parse().map_err(|_| format!("`{id}` isn't a node id (see `inspect`)"))?);
+                let nodes = if flag == "--node" { &mut out.nodes } else { &mut out.bypass };
+                nodes.push(id.parse().map_err(|_| format!("`{id}` isn't a node id (see `inspect`)"))?);
             }
             _ => out.positional.push(arg.clone()),
         }
@@ -371,8 +390,8 @@ fn project_arg(command: &str, options: &Options) -> Result<std::path::PathBuf, S
 fn read_only(command: &str, args: &[String]) -> ExitCode {
     let allowed: &[&str] = match command {
         "commands" => &["--json", "--full"],
-        "quote" => &["--json", "--canvas", "--node", "--estimate", "--input", "--technique"],
-        "run" => &["--json", "--canvas", "--node", "--out", "--yes", "--ignore-budgets", "--estimate", "--input", "--technique"],
+        "quote" => &["--json", "--canvas", "--node", "--from-here", "--bypass", "--estimate", "--input", "--technique"],
+        "run" => &["--json", "--canvas", "--node", "--from-here", "--bypass", "--out", "--yes", "--ignore-budgets", "--estimate", "--input", "--technique"],
         _ => &["--json"],
     };
     let mut options = match options(args, allowed) {
@@ -731,14 +750,15 @@ fn run(path: &std::path::Path, options: &Options) -> ExitCode {
     };
     let done: Result<serde_json::Value, nodecraft_types::Error> = (|| {
         let targets = quote::targets(session, canvas, &wanted)?;
+        let targets = options.cards(&targets);
         let mut maker = providers::keychain_maker(nodecraft_engine::settings::peek().providers)?;
-        quote::prepare(session, canvas, &targets, &mut maker)?;
+        quote::prepare(session, canvas, targets, &mut maker)?;
         runner.install(session);
-        let estimate = options.estimate.then(|| estimates::for_targets(&mut runner, session, canvas, &targets)).transpose()?;
-        let quoted = quote::quote(session, canvas, &targets)?;
+        let estimate = options.estimate.then(|| estimates::for_targets(&mut runner, session, canvas, targets)).transpose()?;
+        let quoted = quote::quote(session, canvas, targets)?;
         // Without `--yes` too: what is agreed to next is this.
         runner.warn(&quoted);
-        let ran = runner.run_within(session, canvas, &targets, &quoted, run::Consent { spend: options.yes }, None)?;
+        let ran = runner.run_within(session, canvas, targets, &quoted, run::Consent { spend: options.yes }, None)?;
         // First: these have no other copy, whatever happens to the rest.
         let held = run::keep(session, canvas, &ran.held, out.as_deref());
         let results = match &out {
@@ -766,10 +786,11 @@ fn quote_named(path: &std::path::Path, options: &Options) -> ExitCode {
     let result = (|| {
         let (mut session, canvas, wanted) = inputs::open_session(path, options, Services::default())?;
         let targets = quote::targets(&session, canvas, &wanted)?;
+        let targets = options.cards(&targets);
         let mut maker = providers::keychain_maker(nodecraft_engine::settings::peek().providers)?;
-        quote::prepare(&mut session, canvas, &targets, &mut maker)?;
+        quote::prepare(&mut session, canvas, targets, &mut maker)?;
         run::show_caps(&mut session);
-        let quoted = quote::quote(&mut session, canvas, &targets)?;
+        let quoted = quote::quote(&mut session, canvas, targets)?;
         Ok::<_, nodecraft_types::Error>(print(options.json, &quoted, |value| quote::quote_text(&session, canvas, value)))
     })();
     match result {

@@ -315,7 +315,7 @@ fn references_are_wired_into_every_row_or_the_selected_ones_and_checked_against_
     let quoted = h.state_mut().session.dispatch("run.quote", &json!({"canvas": S, "mode": "selected", "nodes": [rows[0]]})).unwrap();
     let reasons = format!("{} {}", quoted["blocked"], quoted["blocks"]);
     assert_eq!(quoted["allowed"], false, "{quoted}");
-    assert!(reasons.contains("no mode of this node accepts these inputs"), "the quote says why: {quoted}");
+    assert!(reasons.contains("no mode of this card accepts these inputs"), "the quote says why: {quoted}");
     h.state_mut().session.dispatch("sheet.reference_unwire", &json!({"canvas": S, "reference": second})).unwrap();
     h.run();
     menu(&mut h, "Unwire \"");

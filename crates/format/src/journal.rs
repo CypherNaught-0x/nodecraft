@@ -284,8 +284,8 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, Error> {
     let identity = hash(archive);
     // Frame identities bind the original archive bytes, never a migrated re-encoding.
     let (mut snapshot, version) = crate::archive::decode_versioned(archive)?;
-    // A project with named versions has an archive version of its own, not an envelope.
-    if version != header_version && !(header_version == crate::archive::VERSION && version == crate::archive::VERSIONS_V5) {
+    // A project with named versions or bypassed cards has an archive version of its own, not an envelope.
+    if version != header_version && !(header_version == crate::archive::VERSION && version == crate::archive::GUARDED_V5) {
         return Err(invalid("recovery header and archive version disagree"));
     }
     let mut replay = Replay::new(snapshot.project.clone());

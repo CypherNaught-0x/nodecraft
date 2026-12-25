@@ -225,7 +225,7 @@ impl NodeContract {
     pub fn resolve_mode(&self, wires: &BTreeMap<&str, usize>, ready: bool) -> Result<Option<&ModeId>, Error> {
         for port in wires.keys() {
             if !self.inputs.iter().any(|input| input.port == *port) {
-                return Err(invalid("a wire reaches an input the node does not have"));
+                return Err(invalid("a wire reaches an input the card does not have"));
             }
         }
         let count = |port: &str| wires.get(port).copied().unwrap_or(0);
@@ -252,7 +252,7 @@ impl NodeContract {
             (Some(mode), None) => Ok(Some(&mode.mode)),
             // A node still being wired up has no mode yet; that is not an error until it runs.
             (None, _) if !ready => Ok(None),
-            (None, _) => Err(Error::new(ErrorKind::Unsupported, "no mode of this node accepts these inputs")),
+            (None, _) => Err(Error::new(ErrorKind::Unsupported, "no mode of this card accepts these inputs")),
             (Some(first), Some(second)) => Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!("these inputs fit more than one mode ({}, {}); connect or remove inputs to choose", first.mode.as_str(), second.mode.as_str()),

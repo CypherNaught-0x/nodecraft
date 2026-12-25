@@ -48,6 +48,23 @@ fn place(s: &mut Session, version: CanvasId) {
     s.dispatch("technique.place", &json!({"canvas": C, "version": version, "id": PLACED, "pos": {"x": 900.0, "y": 0.0}})).unwrap();
 }
 
+/// The last step is bypassed: it makes nothing, so the step before it is the result (#1258).
+#[test]
+fn a_draft_ends_before_a_bypassed_last_step() {
+    let mut s = session_with(Vec::new());
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(3)], "bypassed": true})).unwrap();
+    let suggested = draft(&mut s, json!({"canvas": C, "nodes": [id(2), id(3)]}));
+    assert_eq!(suggested.draft.outputs.iter().map(|port| port.node).collect::<Vec<_>>(), [id(2)]);
+    let checked = check_draft(&mut s, &suggested);
+    assert_eq!((checked["ok"].clone(), checked["jobs"].clone()), (json!(true), json!(1)), "{checked}");
+    // Bypassed in the middle, it is no step of the check either.
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(3)], "bypassed": false})).unwrap();
+    s.dispatch("node.bypass_set", &json!({"canvas": C, "nodes": [id(2)], "bypassed": true})).unwrap();
+    let suggested = draft(&mut s, json!({"canvas": C, "nodes": [id(2), id(3)]}));
+    let checked = check_draft(&mut s, &suggested);
+    assert_eq!((checked["ok"].clone(), checked["jobs"].clone()), (json!(true), json!(1)), "{checked}");
+}
+
 #[test]
 fn a_draft_of_a_selection_can_be_published_as_it_is() {
     let kinds = kinds();

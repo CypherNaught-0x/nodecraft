@@ -77,10 +77,10 @@ impl Interface {
 pub fn interface(node: &Node) -> Result<Interface, Error> {
     match node.config.get(CONFIG) {
         Some(Value::Text(text)) if text.len() <= MAX_INTERFACE_BYTES => {
-            serde_json::from_str(text).map_err(|_| invalid("a technique node's interface is malformed"))
+            serde_json::from_str(text).map_err(|_| invalid("a Technique card's interface is malformed"))
         }
-        Some(Value::Text(_)) => Err(invalid("a technique node's interface is too large")),
-        _ => Err(invalid("a technique node needs the version it runs")),
+        Some(Value::Text(_)) => Err(invalid("a Technique card's interface is too large")),
+        _ => Err(invalid("a Technique card needs the version it runs")),
     }
 }
 
@@ -217,7 +217,7 @@ impl NodeKind for TechniqueKind {
                 .inputs
                 .iter()
                 .find(|input| input.port == port)
-                .ok_or_else(|| Error::new(ErrorKind::Unsupported, "a technique node runs only once its technique is inlined"))?;
+                .ok_or_else(|| Error::new(ErrorKind::Unsupported, "a Technique card runs only once its technique is inlined"))?;
             match (&input.value, output.port_type.many) {
                 (Value::List(values), true) => {
                     jobs.extend(values.iter().map(|value| JobSpec::Source { node: ctx.node.id, output: output.port.clone(), value: value.clone() }))

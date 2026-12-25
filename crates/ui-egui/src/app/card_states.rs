@@ -28,23 +28,9 @@ pub(super) struct CardStates {
     /// What cards are made to say, for a picture of it.
     #[cfg(test)]
     pub(super) posed: BTreeMap<NodeId, Status>,
-    /// Cards that are bypassed, for a picture of it.
-    #[cfg(test)]
-    pub(super) off: BTreeSet<NodeId>,
 }
 
 impl CardStates {
-    /// Nothing switches a card off yet; how one looks is ready.
-    #[cfg(not(test))]
-    pub(super) fn bypassed(&self, _: NodeId) -> bool {
-        false
-    }
-
-    #[cfg(test)]
-    pub(super) fn bypassed(&self, node: NodeId) -> bool {
-        self.off.contains(&node)
-    }
-
     /// Notes which cards finished since the last frame. Call before the cards are drawn.
     pub(super) fn refresh(&mut self, runs: Option<&Runs>, canvas: CanvasId, ctx: &egui::Context) {
         if self.canvas != Some(canvas) {
@@ -154,6 +140,21 @@ impl Facts<'_> {
         {
             let words: Cow<'static, str> = words.clone().into();
             status.marks.push(Mark { kind: Kind::Done, word: words.clone(), said: words, about: "".into(), act: None });
+        }
+        let bypassed = self.stale.is_some_and(|badges| badges.stuck.bypassed(node));
+        if bypassed {
+            // What its last run left can't be run now.
+            if let Some((.., act, why_not)) = status.message.as_mut().and_then(|message| message.main.as_mut())
+                && act.runs()
+            {
+                *why_not = why_not.or(Some("Switch bypass off first"));
+            }
+            if status.message.is_none() {
+                status.message = self.stale.and_then(|badges| badges.stuck.gives_nothing(node));
+            }
+        } else if let Some(mark) = self.stale.filter(|_| !running).and_then(|badges| badges.stuck.gets_nothing(node)) {
+            status.marks.push(mark);
+            return status;
         }
         // A mask whose image drifted says that instead of being out of date: refreshing it would
         // paint the old strokes onto the new image.
@@ -475,8 +476,7 @@ fn cost<'a>(jobs: impl Iterator<Item = &'a JobView>) -> Cost {
         let Some(sum) = total.checked_add(estimate.micros) else { return Cost::Unknown };
         *total = sum;
     }
-    let amounts: Vec<String> =
-        totals.into_iter().map(|(currency, micros)| nodecraft_exec::cost::format_money(nodecraft_types::Money { currency, micros })).collect();
+    let amounts = generate::amounts(totals.into_iter().map(|(currency, micros)| nodecraft_types::Money { currency, micros }), complete);
     price_cache::on_card(&generate::price_words(&amounts, complete, most))
 }
 
@@ -518,11 +518,15 @@ impl NodeCraftApp {
         let done = match act {
             // The button says what stopping a job already sent may cost, so clicking it accepts that.
             Act::Stop => self.session.dispatch("run.cancel_all", &json!({"accept_loss": true, "canvas": self.canvas, "node": node})).map(|_| ()),
-            Act::Refresh => self.request_run(node, generate::RunKind::Refresh),
+            Act::Refresh => self.press_run(vec![node], generate::RunKind::Refresh),
             Act::Again => self.request_run(node, generate::RunKind::Again),
             Act::Further => self.request_run(node, generate::RunKind::Further),
             Act::Mask => {
                 self.mask_editor = Some(mask_editor::MaskEditor::new(self.canvas, node));
+                Ok(())
+            }
+            Act::Unbypass => {
+                self.set_bypass(vec![node], false);
                 Ok(())
             }
             Act::Details => {

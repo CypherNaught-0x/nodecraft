@@ -26,6 +26,8 @@ pub enum Problem {
     Several,
     /// The prompt mentions more cards, or holds more mentions, than are fed.
     TooMany,
+    /// The card is bypassed and no text is wired into it to pass on (#1258).
+    Bypassed,
 }
 
 /// One mention as the UI lists it: the title as written, the card, and the text port it reads
@@ -128,6 +130,11 @@ pub fn reason(title: &str, problem: Problem) -> String {
         Problem::NotText => format!("its prompt mentions @{title}, which makes no single text; mention a text card"),
         Problem::Loop => format!("its prompt mentions @{title}, which is made from this card; that would be a loop"),
         Problem::Several => format!("its prompt mentions @{title}, which makes several texts; mention a card with one text"),
+        Problem::Bypassed => {
+            format!(
+                "its prompt mentions @{title}, which is bypassed and has no text wired into it to pass on; switch bypass off there, or mention another card"
+            )
+        }
         Problem::TooMany => {
             format!("its prompt mentions more than {} cards or holds more than {} mentions; mention fewer", mention::MAX_MENTIONS, mention::MAX_TOKENS)
         }

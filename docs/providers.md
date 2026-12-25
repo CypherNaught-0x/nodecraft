@@ -81,6 +81,12 @@ ComfyUI and LiteLLM read their servers from `config.toml`, or the browser's per-
 panel (#721). An adapter that can't be built is reported with what
 to do, and a node routed to it is refused before planning, so no request is sent.
 
+The API keys panel shows how many models a key opens and, where the provider's documentation names one, a link to the page that
+makes keys (`engine::provider_guide::key_page`; Mira, Azure OpenAI and LiteLLM have none). A run that lacked the key is asked
+for again once it is saved. In the ComfyUI servers panel **Use the server on this computer** fills in `http://127.0.0.1:8188` and asks
+it for its nodes; the answer tells a server that isn't running from something that isn't ComfyUI. ComfyUI's desktop app listens
+at port 8000 instead.
+
 | Catalog provider | Keychain account | Also needs |
 |---|---|---|
 | `openai` (chat) | `openai` | — |

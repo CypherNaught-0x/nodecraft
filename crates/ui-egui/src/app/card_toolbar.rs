@@ -22,6 +22,7 @@ enum Tool {
     SaveAll(Vec<Target>),
     Duplicate,
     Improve,
+    Bypass(bool),
     App,
     Review(Option<String>),
     /// The card's menu, from here.
@@ -77,11 +78,12 @@ impl NodeCraftApp {
         let results = crate::result_save::active(node);
         let saves = results.as_ref().map_or(1, Vec::len) > 0;
         let expands = nodecraft_engine::split::preview_image_of(node).is_some();
+        let bypassed = nodecraft_engine::bypass_cmds::offered(canvas, self.session.kinds(), node).then(|| node.bypass_switch());
         let app = node.kind == nodecraft_nodes::technique::ID;
 
         // How large it is follows from what is on it, so it is at its place from the first frame.
         let side = Size::Panel.side(t);
-        let shown = [expands, saves, true, improve.is_some(), app, true].into_iter().filter(|shown| *shown).count();
+        let shown = [expands, saves, true, improve.is_some(), bypassed.is_some(), app, true].into_iter().filter(|shown| *shown).count();
         let gap = t.inset;
         let margin = (t.toolbar_height - side) / 2.0;
         let line = t.space_xs * 2.0 + t.stroke_hairline;
@@ -132,6 +134,12 @@ impl NodeCraftApp {
                         tool = Some(Tool::Improve);
                     }
                 }
+                if let Some(on) = bypassed {
+                    let (name, about) = if on { (bypass::UNBYPASS, bypass::ABOUT_UNBYPASS) } else { (bypass::BYPASS, bypass::ABOUT_BYPASS) };
+                    if controls::tool_button(ui, t, Icon::Bypass, name, Some("Command+B"), about, None).clicked() {
+                        tool = Some(Tool::Bypass(!on));
+                    }
+                }
                 if app
                     && controls::tool_button(ui, t, Icon::Apps, "Open as app", None, "Fill its inputs, set it up and run it from a simple form", None).clicked()
                 {
@@ -157,6 +165,9 @@ impl NodeCraftApp {
             }
             Tool::Duplicate => self.duplicate_selection(t),
             Tool::Improve => self.improve_prompt(id),
+            Tool::Bypass(on) => {
+                self.set_bypass(vec![id], on);
+            }
             Tool::App => self.technique_action(technique_menu::TechniqueAction::App(id)),
             // Without a named replacement the person chooses one.
             Tool::Review(replacement) => return vec![(id, replacement.map_or(Intent::Model, Intent::ReplaceModel))],

@@ -593,7 +593,7 @@ pub fn stored(node: &Node) -> Result<&str, Error> {
     match node.config.get(CONFIG) {
         None => Ok(EMPTY),
         Some(Value::Text(json)) => Ok(json),
-        Some(_) => Err(invalid("the node's timeline can't be read")),
+        Some(_) => Err(invalid("the card's timeline can't be read")),
     }
 }
 

@@ -2,7 +2,7 @@
 //! `run.start` with the quote's mode, token and totals.
 use super::*;
 
-fn steps(quote: &Value) -> Vec<Value> {
+pub(super) fn steps(quote: &Value) -> Vec<Value> {
     quote["steps"].as_array().unwrap().iter().map(|step| step["node"].clone()).collect()
 }
 
@@ -87,7 +87,7 @@ fn nothing_to_run_is_an_empty_quote_and_bad_params_are_errors() {
 
 /// Text 1 → generator 2 (has a result) → free captioning action 5 (fresh result) → generator 6
 /// (no result). With `stale_head`, 2's result no longer matches its inputs.
-fn through_an_action(stale_head: bool) -> (Session, Started) {
+pub(super) fn through_an_action(stale_head: bool) -> (Session, Started) {
     let mut kinds = kinds();
     kinds
         .register(Box::new(Gen(NodeDescriptor {

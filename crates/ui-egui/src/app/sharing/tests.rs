@@ -216,6 +216,9 @@ fn a_shared_project_reaches_who_joins_and_stopping_keeps_it_there() {
     assert!(joiner.session.document().canvases().contains_key(&joiner.canvas), "the joiner shows a shared canvas");
     assert_eq!(joiner.sharing.as_ref().unwrap().live.as_ref().unwrap().status.role, Some(Role::Owner), "a room id joins as its owner");
 
+    // Whoever joined is asked before every run, however small; who shares it isn't, for that alone.
+    assert!(joiner.always_asks_on(joiner.canvas) && !owner.always_asks_on(owner.canvas));
+
     // The joiner leaves; the shared project stays open in its window, the person's own.
     joiner.session.dispatch("share.stop", &json!({})).unwrap();
     until(&mut [&mut joiner], |apps| chip(apps[0]) == "Share");

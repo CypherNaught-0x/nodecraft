@@ -22,6 +22,9 @@ pub(crate) const REUSES: &str = "Reuses identical results";
 pub(crate) const SAME_SEED: &str = "Same seed for every variation";
 const SAME_SEED_ABOUT: &str = "This card's seed is fixed, so a model that follows its seed returns the same result for each variation, and each is charged. Set the seed to random for different results.";
 const VARIATIONS_ABOUT: &str = "Each is a request of its own, priced as such, and a result of its own";
+/// In the place of a bypassed card's price, and more about it.
+pub(crate) const NOT_RUN: &str = "Not run";
+const NOT_RUN_ABOUT: &str = "Bypassed: runs leave this card out, and it costs nothing. Switch bypass off to run it.";
 /// Between the parts of the footer, which stand close already.
 const FOOTER_GAP: f32 = 2.0;
 /// The footer keeps room for a price this long, so that one arriving moves nothing.
@@ -50,6 +53,8 @@ pub(super) struct Composer<'a> {
     pub selected: bool,
     /// Its run, while that goes on: the button stops it.
     pub going: Option<&'a states::Going>,
+    /// A run leaves the card out: there is nothing to press.
+    pub bypassed: bool,
     /// The button takes clicks. Too far out it doesn't, and the title row has what stops a run.
     pub live: bool,
 }
@@ -113,7 +118,8 @@ pub(super) struct Block<'a> {
 
 impl<'a> Block<'a> {
     pub fn new(ui: &egui::Ui, composer: Composer<'a>, t: &Tokens) -> Self {
-        let Composer { node, wired, descriptor, roles, visible, elements, mentions, blocked, mode, variations, price, selected, going, live, .. } = composer;
+        let Composer { node, wired, descriptor, roles, visible, elements, mentions, blocked, mode, variations, price, selected, going, bypassed, live, .. } =
+            composer;
         let param =
             |name: &str| descriptor.params.params.iter().find(|spec| spec.name == name).filter(|spec| visible.is_some_and(|names| names.contains(&spec.name)));
         let prompt = param(PROMPT);
@@ -127,9 +133,9 @@ impl<'a> Block<'a> {
         let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
         let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
         // While it runs the button says what that run costs, not what the next one would.
-        let price = going.map_or(price, |going| going.cost.price());
+        let price = going.map_or(if bypassed { Price::Said(NOT_RUN) } else { price }, |going| going.cost.price());
         let aspect = aspect(descriptor, roles, visible);
-        let mut footer = Footer { node, aspect, shape: false, steps: false, counted, mode, variations, price, selected, going, live };
+        let mut footer = Footer { node, aspect, shape: false, steps: false, counted, mode, variations, price, selected, going, bypassed, live };
         footer.fit(ui, footer_room(t), t);
         let mut notes = Vec::new();
         if let Some(super::generate::Mode::NoFit(why)) = mode {
@@ -234,7 +240,8 @@ fn words(
     ui.push_id(PROMPT, |ui| {
         // Last frame's focus: a submit in this frame is the field's own key press.
         let focused = editor.text.get(PROMPT).is_some_and(|draft| draft.was_focused);
-        let run = focused && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
+        // With Shift it is Run from here, as on the canvas.
+        let run = ui.input(|i| (focused && i.key_pressed(egui::Key::Enter) && i.modifiers.command).then_some(i.modifiers.shift));
         let hint = match node.kind.as_str() {
             nodecraft_nodes::generation::KIND => "Describe the picture",
             nodecraft_nodes::generation::VIDEO_KIND => "Describe the clip",
@@ -265,8 +272,8 @@ fn words(
             // Its words are muted already: it isn't dimmed on top.
             crate::stock::waiting(ui, true, |ui| ui.add_enabled_ui(false, |ui| entry(ui, &spec.control, value, PROMPT, editor, place, t)));
         }
-        if run {
-            intents.push(Intent::Generate);
+        if let Some(on) = run {
+            intents.push(if on { Intent::FromHere } else { Intent::Generate });
         }
     });
 }
@@ -386,6 +393,7 @@ struct Footer<'a> {
     price: Price<'a>,
     selected: bool,
     going: Option<&'a states::Going>,
+    bypassed: bool,
     live: bool,
 }
 
@@ -461,6 +469,10 @@ impl Footer<'_> {
     fn key(&self, ui: &mut egui::Ui, intents: &mut Vec<Intent>, t: &Tokens) {
         if let Some(going) = self.going {
             return states::stop_key(ui, going, self.live, intents, t);
+        }
+        if self.bypassed {
+            controls::price_key(ui, t, self.price, KeyState::Off).on_disabled_hover_text(NOT_RUN_ABOUT);
+            return;
         }
         // With nothing set up to generate, the tooltip names the missing setup (#1119).
         let ready = ui.ctx().data(|data| data.get_temp::<bool>(crate::app::empty_canvas::providers_ready_id())).unwrap_or(true);
@@ -549,6 +561,14 @@ impl Footer<'_> {
             });
             hint(ui, "How many one request makes");
         }
+        egui::Frame::NONE.inner_margin(Vec2::new(t.space_s, 0.0)).show(ui, |ui| {
+            let why_not = self.going.map(|_| "It is running");
+            if controls::button(crate::app::bypass::FROM_HERE).icon(Icon::Run).size(controls::Size::Card).enabled(why_not).show(ui, t).clicked() {
+                intents.push(Intent::FromHere);
+                ui.close();
+            }
+        });
+        hint(ui, crate::app::bypass::ABOUT_FROM_HERE);
         let current = nodecraft_exec::variations::requested(self.node);
         if !self.steps {
             let can = [current > 1, current < MAX_VARIATIONS];

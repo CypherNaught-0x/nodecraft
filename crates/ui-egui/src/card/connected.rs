@@ -78,25 +78,39 @@ pub fn assets(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, node: &Node, w
     let mut found = Vec::new();
     let mut budget = MAX_VALUES;
     for port in node.inputs.iter().filter(|port| port.port_type.modality != Modality::Text) {
-        gather(canvas, kinds, wires.at(node.id, Side::Input, &port.name), &mut found, &mut budget);
+        gather(canvas, kinds, wires, wires.at(node.id, Side::Input, &port.name), &mut found, &mut budget);
     }
     found
 }
 
-/// The media the wires `edges` into one port bring, in their order. At most [`MAX_COUNTED`].
-pub fn port_assets(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, edges: &[&Edge]) -> Vec<AssetRef> {
+/// The media wired into `node`'s input `port`, in the order of the wires. At most [`MAX_COUNTED`].
+pub fn port_assets(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, node: NodeId, port: &str, wires: &Wires<'_>) -> Vec<AssetRef> {
     let mut found = Vec::new();
-    gather(canvas, kinds, edges, &mut found, &mut { MAX_VALUES });
+    gather(canvas, kinds, wires, wires.at(node, Side::Input, port), &mut found, &mut { MAX_VALUES });
     found
 }
 
 /// Each wire carries what a run would read from it ([`nodecraft_exec::planner::value_without_running`]):
-/// a source card's (or an Element's) current value, else the upstream card's usable active result.
-fn gather(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, edges: &[&Edge], found: &mut Vec<AssetRef>, budget: &mut usize) {
-    for edge in edges {
-        let Some(value) = canvas.nodes().get(&edge.from.node).and_then(|up| nodecraft_exec::planner::value_without_running(kinds, up, &edge.from.port)) else {
+/// a source card's (or an Element's) current value, else the upstream card's usable active result. A
+/// bypassed card brings what is wired into the input it passes on (#1258).
+fn gather(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, wires: &Wires<'_>, edges: &[&Edge], found: &mut Vec<AssetRef>, budget: &mut usize) {
+    let mut edges: Vec<&Edge> = edges.iter().rev().copied().collect();
+    while let Some(edge) = edges.pop() {
+        let Some(up) = canvas.nodes().get(&edge.from.node) else { continue };
+        if nodecraft_nodes::bypass::is_on(canvas, kinds, up) {
+            // Bypassed cards may be wired in a circle: this ends it, too.
+            if *budget == 0 {
+                return;
+            }
+            *budget -= 1;
+            let wired = |port: &str| !wires.at(up.id, Side::Input, port).is_empty();
+            let taken = nodecraft_nodes::bypass::passages(up, wired).into_iter().find(|passage| passage.output.name == edge.from.port);
+            if let Some(input) = taken.and_then(|passage| passage.input) {
+                edges.extend(wires.at(up.id, Side::Input, &input.name).iter().rev().copied());
+            }
             continue;
-        };
+        }
+        let Some(value) = nodecraft_exec::planner::value_without_running(kinds, up, &edge.from.port) else { continue };
         let mut stack = vec![&value];
         while let Some(value) = stack.pop() {
             if found.len() >= MAX_COUNTED || *budget == 0 {

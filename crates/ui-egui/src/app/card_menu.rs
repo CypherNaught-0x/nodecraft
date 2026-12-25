@@ -2,8 +2,8 @@
 //! borrows the canvas. The groups come in this order: save its result, what only this kind of card
 //! can do, what every card can do, select, and lay the selection out.
 use super::{
-    NodeCraftApp, SelectQuery, batch_review, element_library_view, elements, fields, image_tools, mask_editor, media_fixes, publish_technique, reader, styles,
-    tags, technique_menu,
+    NodeCraftApp, SelectQuery, batch_review, bypass, element_library_view, elements, fields, image_tools, mask_editor, media_fixes, publish_technique, reader,
+    styles, tags, technique_menu,
 };
 use crate::{icons::Icon, selection, stock::StockUi as _, theme::Tokens};
 use nodecraft_engine::Session;
@@ -17,6 +17,10 @@ pub(super) enum Action {
     Layout(&'static str, egui::Id),
     Tidy(egui::Id),
     Comment(NodeId, egui::Id),
+    /// Run the selection and what follows it.
+    FromHere,
+    /// Bypass these, or switch that off.
+    Bypass(Vec<NodeId>, bool),
     Tag(tags::TagAction),
     Field(fields::FieldAction),
     Select(SelectQuery),
@@ -259,6 +263,18 @@ impl CardMenu<'_> {
     /// What every card can do.
     fn shared(&self, ui: &mut egui::Ui, t: &Tokens) -> Option<Action> {
         let mut action = None;
+        if self.canvas.kind() == nodecraft_graph::CanvasKind::Canvas {
+            let row = ui.menu_row(Icon::Run, &bypass::row(bypass::FROM_HERE, self.selection.nodes().len()), None);
+            if row.on_hover_text(bypass::ABOUT_FROM_HERE).clicked() {
+                action = Some(Action::FromHere);
+            }
+        }
+        if let Some((nodes, on)) = bypass::switch(self.canvas, self.session.kinds(), self.selection.nodes()) {
+            let (name, about) = if on { (bypass::BYPASS, bypass::ABOUT_BYPASS) } else { (bypass::UNBYPASS, bypass::ABOUT_UNBYPASS) };
+            if ui.menu_row(Icon::Bypass, &bypass::row(name, nodes.len()), None).on_hover_text(about).clicked() {
+                action = Some(Action::Bypass(nodes, on));
+            }
+        }
         ui.add_enabled_ui(self.allowed.comment, |ui| {
             if ui.menu_row(Icon::Comments, "Comment on this card", None).clicked() {
                 action = Some(Action::Comment(self.node.id, self.owner));
@@ -316,6 +332,12 @@ impl NodeCraftApp {
                 self.tidy_up(ctx, Some(owner));
             }
             Action::Comment(node, owner) => self.compose_on_node(ctx, node, Some(owner)),
+            Action::FromHere => {
+                self.run_from_here();
+            }
+            Action::Bypass(nodes, on) => {
+                self.set_bypass(nodes, on);
+            }
             Action::Tag(action) => {
                 if let Err(error) = self.apply_tag_action(action) {
                     self.notice = self.notices.error(error.message);

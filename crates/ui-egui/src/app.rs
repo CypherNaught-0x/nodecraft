@@ -361,6 +361,7 @@ mod backup;
 mod batch_review;
 mod browser_providers;
 mod budget_caps;
+pub(crate) mod bypass;
 mod canvases;
 #[cfg(test)]
 mod card_controls1114_tests;
@@ -438,6 +439,7 @@ mod notice_actions;
 mod notices;
 mod price_cache;
 mod project_storage;
+mod provider_guide;
 mod publish_technique;
 mod recipe;
 mod versions;
@@ -680,6 +682,12 @@ pub struct NodeCraftApp {
     model_choice: Option<models::ModelChoice>,
     /// The price confirmation a card's Generate opened (#83).
     run_confirm: Option<generate::RunConfirm>,
+    /// The run that waits until its provider is set up (#1261).
+    guide: provider_guide::Guide,
+    /// Whether a run may start without a question, and what did.
+    start_at_once: generate::StartAtOnce,
+    /// The model picker lists only models whose provider is set up, until this window closes.
+    ready_models_only: bool,
     /// The card whose menu a button opened, and where.
     menu_at: Option<card_toolbar::MenuAt>,
     /// Where the toolbar over the selected card is, for what keeps clear of it.
@@ -1075,6 +1083,7 @@ impl NodeCraftApp {
         self.canvas_prefs = settings.canvas.clone();
         self.navigation.visible = self.map_was_open();
         self.recipes.include = settings.export.include_recipe;
+        self.start_at_once.settings = settings.runs.clone();
         self.apply_interface_size(settings.appearance.interface_size);
         self.key_accounts = settings.keys.clone();
         self.set_budget_caps(settings.budgets.clone());
@@ -1543,6 +1552,9 @@ impl NodeCraftApp {
             shell: Default::default(),
             model_choice: None,
             run_confirm: None,
+            guide: Default::default(),
+            start_at_once: Default::default(),
+            ready_models_only: false,
             menu_at: None,
             toolbar: None,
             viewer: None,
@@ -1639,6 +1651,8 @@ impl NodeCraftApp {
         next.canvas_prefs = self.canvas_prefs.clone();
         next.navigation.visible = self.navigation.visible;
         next.recipes.include = self.recipes.include;
+        next.start_at_once.carry(&mut self.start_at_once);
+        next.ready_models_only = self.ready_models_only;
         next.settings.carry(&mut self.settings);
         #[cfg(not(target_arch = "wasm32"))]
         next.attention.carry(&self.attention);
@@ -1950,8 +1964,8 @@ impl NodeCraftApp {
                     // Invalid drafts remain view state across unrelated undo/redo.
                 }
             }
-            // Command+Enter quotes a run of everything that changed or hasn't run (#965); nothing
-            // starts until the person confirms the price. A focused text field keeps its own
+            // Command+Enter quotes a run of everything that changed or hasn't run (#965), and asks
+            // with the price unless the person's settings let a run that small start (#1261). A focused text field keeps its own
             // Command+Enter (a prompt quotes its card, a multiline value commits), and so do a
             // gesture in flight and an open menu or panel. Not while the recovery question is open
             // either: its answer may replace the document the run would be quoted on.
@@ -1964,16 +1978,15 @@ impl NodeCraftApp {
                 || self.keys.open
                 || self.browser_providers.as_ref().is_some_and(|providers| providers.open);
             if !blocked {
-                let whole = ui.input_mut(|input| {
-                    self.session.registry().specs().filter(|spec| matches!(spec.id, "run.changed" | "run.workflow")).find_map(|spec| {
-                        spec.shortcut
-                            .into_iter()
-                            .chain(spec.alternate_shortcuts.iter().copied())
-                            .any(|shortcut| consume_shortcut(input, shortcut))
-                            .then_some(spec.id)
-                    })
+                // Keys are matched whatever else is held, so the one with Shift is asked for first.
+                let pressed = [bypass::RUN, bypass::SET, "run.changed", "run.workflow"].into_iter().find(|id| {
+                    let spec = self.session.registry().get(id);
+                    let mut keys = spec.into_iter().flat_map(|spec| spec.shortcut.into_iter().chain(spec.alternate_shortcuts.iter().copied()));
+                    ui.input_mut(|input| keys.any(|shortcut| consume_shortcut(input, shortcut)))
                 });
-                if let Some(id) = whole {
+                if let Some(id) = pressed
+                    && self.selected_run_command(id).is_none()
+                {
                     self.run_whole_command(id);
                 }
                 self.palette_key(ui);
@@ -2211,12 +2224,9 @@ impl NodeCraftApp {
             let hidden = &membership.hidden;
             let field_shift = self.field_shift();
             // Folders chosen for Export to folder cards (#746): view state, never document data.
-            let export_folders: BTreeMap<NodeId, String> = canvas
-                .nodes()
-                .values()
-                .filter(|node| node.kind == nodecraft_nodes::export::ID)
-                .filter_map(|node| Some((node.id, self.card_export_folder(node.id)?)))
-                .collect();
+            let mut export_folders: BTreeMap<NodeId, String> = BTreeMap::new();
+            let exports = canvas.nodes().values().filter(|node| node.kind == nodecraft_nodes::export::ID);
+            export_folders.extend(exports.filter_map(|node| Some((node.id, self.card_export_folder(node.id)?))));
             self.run_pictures.keep(|node| self.runs.as_ref().is_some_and(|runs| runs.picture(self.canvas, node).is_some()));
             for node in
                 canvas.nodes().values().filter(|node| !selected.contains(node.id)).chain(canvas.nodes().values().filter(|node| selected.contains(node.id)))
@@ -2342,7 +2352,7 @@ impl NodeCraftApp {
                 // The pictures wired into the other cards, on the rows of their ports.
                 let mut wired = Vec::new();
                 for port in node.inputs.iter().filter(|port| !overview && !reads && port.port_type.modality == Modality::Image) {
-                    let assets = card::connected::port_assets(canvas, kinds, wires.at(node.id, Side::Input, &port.name));
+                    let assets = card::connected::port_assets(canvas, kinds, node.id, &port.name, &wires);
                     if assets.is_empty() {
                         continue;
                     }
@@ -2389,6 +2399,7 @@ impl NodeCraftApp {
                     let (tiles, previews, zoom) = (&mut self.run_pictures, &mut self.previews, self.view.zoom);
                     move |ui: &egui::Ui, area: Rect| card_states::sketch(ui, tiles, previews, node.id, picture, area, zoom, t)
                 });
+                let bypassed = nodecraft_nodes::bypass::is_on(canvas, kinds, node);
                 let result = card::show(
                     card_ui,
                     &self.view,
@@ -2419,7 +2430,7 @@ impl NodeCraftApp {
                         audio,
                         mesh,
                         outdated,
-                        bypassed: self.card_states.bypassed(node.id),
+                        bypassed,
                         export_folder: export_folders.get(&node.id).cloned(),
                         include_recipe: self.recipes.include,
                         links: Some(card::PortLinks { canvas, kinds, wires: &wires }),
@@ -2457,7 +2468,7 @@ impl NodeCraftApp {
                         ui.ctx().move_to_top(r.layer_id);
                     }
                     let tag_painter = egui::Painter::new(ui.ctx().clone(), r.layer_id, tag_world_clip(&self.view, viewport, ui.clip_rect()));
-                    if result.runs && self.view.rect_to_screen(viewport.min, r.rect).intersects(viewport) {
+                    if result.runs && !bypassed && self.view.rect_to_screen(viewport.min, r.rect).intersects(viewport) {
                         priced.push(node.id);
                     }
                     if node.kind == nodecraft_nodes::deck::ID
@@ -2941,6 +2952,12 @@ impl NodeCraftApp {
                 Intent::State(_) => continue,
                 Intent::KeepPartial | Intent::DiscardPartial => {
                     self.partial_intent(id, matches!(intent, Intent::KeepPartial));
+                    continue;
+                }
+                Intent::FromHere => {
+                    if let Err(error) = self.request_run(id, generate::RunKind::FromHere) {
+                        self.notice = self.notices.error(error.message);
+                    }
                     continue;
                 }
                 // After this pass's edits above it, so a prompt submitted with Cmd+Enter is quoted.
@@ -3429,6 +3446,16 @@ impl NodeCraftApp {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = before;
+        let saved: Vec<String> = changes
+            .iter()
+            .filter_map(|change| match change {
+                AccountChange::Remember(account) => Some(account.as_str().to_owned()),
+                AccountChange::Found(_) | AccountChange::Forget(_) => None,
+            })
+            .collect();
+        if !saved.is_empty() {
+            self.keys_saved(&saved);
+        }
         if !refused.is_empty() {
             let (keys, them) = if refused.len() == 1 { ("key", "it") } else { ("keys", "they") };
             self.keys.notice = Some(format!(
@@ -4019,6 +4046,7 @@ fn consume_shortcut_with_policy(input: &mut egui::InputState, shortcut: &str, na
             "S" => key = Some(egui::Key::S),
             "O" => key = Some(egui::Key::O),
             "C" => key = Some(egui::Key::C),
+            "B" => key = Some(egui::Key::B),
             "K" => key = Some(egui::Key::K),
             "," => key = Some(egui::Key::Comma),
             "N" => key = Some(egui::Key::N),

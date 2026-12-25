@@ -18,6 +18,7 @@ use crate::run_journal::{InTechnique, MAX_ANSWERS, Submitted};
 use nodecraft_exec::driver::{CancelToken, JobRunner, Runtime};
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
+use nodecraft_graph::Canvas;
 use nodecraft_nodes::GenerateOutput;
 use nodecraft_providers::{Completed, ProviderJob, RunLimits, RunUpdate};
 use nodecraft_types::{CanvasId, GenerationId, NodeId};
@@ -452,7 +453,7 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
     let outcome = match &entry.recipe {
         _ if session.document().id() != entry.project => Err("it finished after a restart while its project was closed, so it wasn't recorded".into()),
         _ if delivery.completed.cut_short.is_some() => Err(delivery.completed.cut_short.take().unwrap_or_default()),
-        Some(recipe) => record_prepared(session, (canvas, node), &entry.routes, recipe, &[entry.sent_key()], &delivery.completed, prepared)
+        Some(recipe) => record_prepared(session, (canvas, node), &entry.routes, recipe, &[entry.sent_key()], &delivery.completed, prepared, false)
             .map_err(|reason| if of_batch(entry) { format!("it finished after a restart, but {reason}") } else { reason }),
         None => Err("it finished after a restart, but its step needs other jobs' results too, so it wasn't recorded".into()),
     };
@@ -485,7 +486,8 @@ fn record(session: &mut Session, entry: &Submitted, delivery: assets::Delivery, 
 
 /// Records `completed` as the whole result of the single-job step `recipe` describes, on
 /// `node` on `canvas`: converted by `routes`, its assets imported, assembled and recorded with
-/// `run.record`. Returns the result.
+/// `run.record`. Returns the result. One a person `asked` for by hand is shown whatever is on the card.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn record_prepared(
     session: &mut Session,
     (canvas, node): (CanvasId, NodeId),
@@ -494,6 +496,7 @@ pub(super) fn record_prepared(
     sent: &[String],
     completed: &Completed,
     prepared: Option<Result<assets::Prepared, String>>,
+    asked: bool,
 ) -> Result<GenerationId, String> {
     if recipe.item.is_some() {
         let usage = &completed.usage;
@@ -503,7 +506,10 @@ pub(super) fn record_prepared(
     }
     let card = crate::variation_cmds::card_id(recipe.generation);
     let on = session.document().canvases().get(&canvas);
-    let has = |id: NodeId| on.and_then(|on| on.nodes().get(&id)).is_some_and(|node| node.history.iter().any(|made| made.id == recipe.generation));
+    let made = |on: Option<&Canvas>, id: NodeId, result: GenerationId| {
+        on.and_then(|on| on.nodes().get(&id)).is_some_and(|node| node.history.iter().any(|made| made.id == result))
+    };
+    let has = |id: NodeId| made(on, id, recipe.generation);
     // Recorded before NodeCraft stopped, and saved until after it.
     if has(node) || has(card) {
         return Ok(recipe.generation);
@@ -511,9 +517,14 @@ pub(super) fn record_prepared(
     let outputs = assets::ready(routes, completed, prepared)?.adopt(session)?;
     let generation = recipe.assemble(outputs, sent, completed.usage.billable_units, completed.usage.execution_ms)?;
     // A variation that isn't the last goes on its own card on a canvas that lays them out so (#808).
-    let as_cards = session.document().canvases().get(&canvas).is_some_and(nodecraft_graph::Canvas::variation_cards);
+    let on = session.document().canvases().get(&canvas);
+    let as_cards = on.is_some_and(Canvas::variation_cards);
     let entry = match as_cards && !recipe.later.is_empty() {
         true => json!({"node": node, "generation": generation, "card": card}),
+        // Before a later one it isn't shown either.
+        false if !asked && !recipe.later.iter().any(|later| made(on, node, *later)) && super::beside(session, canvas, node, &generation) => {
+            json!({"node": node, "generation": generation, "keep": true})
+        }
         false => json!({"node": node, "generation": generation, "later": recipe.later}),
     };
     let params = json!({"canvas": canvas, "results": [entry]});

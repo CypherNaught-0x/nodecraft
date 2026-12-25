@@ -66,3 +66,43 @@ fn public_validation_text_is_unicode_safe_and_shares_the_report_cap() {
     assert!(output.last().unwrap().contains("blockers_omitted"));
     assert!(output.len() <= 100);
 }
+
+/// These are read in the window, where a node is a card: only the ids say `node`.
+#[test]
+fn what_blocks_a_run_is_said_of_cards() {
+    use nodecraft_exec::planner::TargetReason;
+    let reasons = [
+        Reason::NoResult,
+        Reason::Bypassed,
+        Reason::UnknownKind,
+        Reason::UnsupportedInputs,
+        Reason::Invalid("private".into()),
+        Reason::NotAnOption,
+        Reason::ProviderTarget(TargetReason::MissingSelection),
+        Reason::ProviderTarget(TargetReason::Mismatch),
+    ];
+    for reason in reasons {
+        let said = blocked_reasons(&[Blocker { node: id(2), port: None, upstream: Some(id(1)), reason }]).remove(0);
+        let (head, why) = said.split_once("]: ").unwrap();
+        assert!(head.starts_with(&format!("node {} [", id(2))), "{said}");
+        let why = why.strip_suffix(&format!(" (node {})", id(1))).unwrap_or(why);
+        assert!(!why.contains("node"), "{said}");
+    }
+}
+
+/// Hundreds of cards that only lack a provider push out nothing else, and what isn't listed is said to be
+/// more of the same only if it is.
+#[test]
+fn cards_without_a_provider_are_listed_last_and_counted_as_such() {
+    use nodecraft_exec::planner::TargetReason;
+    let blocker = |reason: Reason| Blocker { node: id(2), port: None, upstream: None, reason };
+    let unrouted =
+        [Reason::ProviderTarget(TargetReason::MissingSelection), Reason::PublicInvalid(format!("the ComfyUI {}", nodecraft_nodes::generation::NO_ROUTE))];
+    let mut blockers: Vec<_> = (0..120).map(|n| blocker(unrouted[n % 2].clone())).collect();
+    blockers.push(blocker(Reason::UnknownKind));
+    let output = blocked_reasons(&blockers);
+    assert!(output[0].contains("[unknown_kind]"), "{}", output[0]);
+    assert_eq!(output.last().unwrap(), "[blockers_omitted] [endpoint_missing]: 22 additional blockers");
+    blockers.extend((0..120).map(|_| blocker(Reason::UnknownKind)));
+    assert_eq!(blocked_reasons(&blockers).last().unwrap(), "[blockers_omitted]: 142 additional blockers");
+}

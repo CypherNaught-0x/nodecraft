@@ -227,6 +227,9 @@ fn port(c: &Context<'_>, canvas: &Canvas, p: &PortParams) -> Result<TechniquePor
         }
     }
     .ok_or_else(|| format!("{} has no such output to expose.", called(c.kinds, node)))?;
+    if nodecraft_nodes::bypass::is_on(canvas, c.kinds, node) {
+        return Err(format!("{} is bypassed, so it makes nothing. Switch bypass off, or pick another card.", called(c.kinds, node)));
+    }
     let name = p.name.clone().unwrap_or_else(|| if node.title.trim().is_empty() { output.name.clone() } else { node.title.clone() });
     Ok(TechniquePort { name, description: p.description.clone(), node: node.id, port: output.name.clone(), port_type: output.port_type, key: p.key.clone() })
 }
@@ -310,7 +313,7 @@ fn build(c: &Context<'_>, draft: &Draft<'_>, published: CanvasId, seed: NodeId, 
     let (mut inputs, input_places) = resolve(TechniquePart::Inputs, draft.inputs);
     let (mut outputs, output_places) = resolve(TechniquePart::Outputs, draft.outputs);
     let nodes = upstream_of(canvas, outputs.iter().map(|output| output.node));
-    let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing node".to_owned(), |node| called(c.kinds, node));
+    let name = |id: NodeId| canvas.nodes().get(&id).map_or_else(|| "a missing card".to_owned(), |node| called(c.kinds, node));
     if draft.outputs.is_empty() {
         issues.add(TechniquePart::Outputs, None, None, "Pick at least one output.");
     }
@@ -559,6 +562,8 @@ fn copy(canvas: &Canvas, draft: &Draft<'_>, built: &Built, published: CanvasId, 
         node.params = published_params(canvas, original).into_owned();
         node.tag = None;
         node.field = None;
+        // What the cards after a bypassed one showed is of this canvas only.
+        node.config.remove(nodecraft_nodes::bypass::SHOWN_CONFIG);
         // Only the result in use comes along, as the version's example. One a batch fanned out
         // names that batch's items on the source canvas, so it stays behind.
         let example = original.history.iter().find(|generation| Some(generation.id) == original.active && generation.items.is_empty());

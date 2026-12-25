@@ -2847,7 +2847,7 @@ fn act_on_held(
                 land::record_items(session, (canvas, node), &result.routes, &items, &result.sent, &result.completed, prepared).map(Some)
             }
             (HeldAction::Retry, Some(recipe)) => {
-                resume::record_prepared(session, (canvas, node), &result.routes, recipe, &result.sent, &result.completed, prepared).map(Some)
+                resume::record_prepared(session, (canvas, node), &result.routes, recipe, &result.sent, &result.completed, prepared, !held.quiet).map(Some)
             }
             (HeldAction::Retry, None) => Err("its step needs other jobs' results too".to_owned()),
             (HeldAction::Place, _) => held::place_prepared(session, &result, prepared).map(|()| None),
@@ -2883,15 +2883,23 @@ fn act_on_held(
     }
 }
 
+/// Whether `made` joins the history of `node` without being shown ([`crate::cache::stays`]).
+fn beside(session: &Session, canvas: CanvasId, node: NodeId, made: &nodecraft_graph::Generation) -> bool {
+    session.document().canvases().get(&canvas).is_some_and(|on| crate::cache::stays(on, session.kinds(), node, made))
+}
+
 /// Records one finished step on its card.
 fn record(session: &mut Session, files: &run_files::RunFiles, canvas: CanvasId, result: StepResult, card: Option<NodeId>) -> RunNotice {
     let node = result.node;
     if let Err(reason) = files.admit(session, &result.generation) {
         return RunNotice::Failed { canvas, node, reason, unsent: false };
     }
-    let mut entry = json!({"node": node, "generation": result.generation});
-    if let (Some(card), Some(entry)) = (card, entry.as_object_mut()) {
-        entry.insert("card".into(), json!(card));
+    let mut entry = match card {
+        Some(card) => json!({"node": node, "card": card}),
+        None => json!({"node": node, "keep": beside(session, canvas, node, &result.generation)}),
+    };
+    if let Some(entry) = entry.as_object_mut() {
+        entry.insert("generation".into(), json!(result.generation));
     }
     let params = json!({"canvas": canvas, "results": [entry]});
     match session.dispatch("run.record", &params) {

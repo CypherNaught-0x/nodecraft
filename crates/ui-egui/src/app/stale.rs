@@ -119,7 +119,8 @@ fn summary(report: &serde_json::Value, total: usize) -> Result<String, &'static 
 }
 impl NodeCraftApp {
     /// Run changed (Command+Enter) or Run workflow (#965), from the shortcut or the palette:
-    /// quotes the run and shows its confirmation, or says there is nothing to run.
+    /// quotes the run and asks, or starts it at once where the person's settings let a run that small
+    /// (`press_run`), or says there is nothing to run. For a person's own press only.
     /// Whether it ran: false when it was refused (and the notice says why).
     pub(super) fn run_whole_command(&mut self, id: &str) -> bool {
         let kind = if id == "run.workflow" { super::generate::RunKind::Workflow } else { super::generate::RunKind::Changed };
@@ -135,6 +136,9 @@ impl NodeCraftApp {
         if let Some(params) = self.canvas_command_params(id) {
             return params;
         }
+        if let Some(params) = self.selected_run_params(id) {
+            return params;
+        }
         if matches!(id, "canvas.stale" | "run.changed" | "run.workflow" | super::publish_technique::COMMAND) {
             json!({"canvas": self.canvas})
         } else {
@@ -143,9 +147,12 @@ impl NodeCraftApp {
     }
     /// Runs a command chosen in the palette; whether it ran (the notice says why not).
     pub(super) fn dispatch_palette_command(&mut self, id: &str) -> bool {
-        // A run of the whole canvas opens its price confirmation; nothing starts from here.
+        // Chosen by the person: it asks with its price, or starts at once if their settings allow it.
         if matches!(id, "run.changed" | "run.workflow") {
             return self.run_whole_command(id);
+        }
+        if let Some(done) = self.selected_run_command(id) {
+            return done;
         }
         if let Some(done) = self.canvas_command(id) {
             return done;

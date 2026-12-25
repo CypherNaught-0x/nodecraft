@@ -92,8 +92,6 @@ pub(crate) enum Target {
     Card(nodecraft_types::CanvasId, nodecraft_types::NodeId),
     /// Shows this custom shader card with its editor open.
     Shader(nodecraft_types::CanvasId, nodecraft_types::NodeId),
-    /// Opens API keys to add a key for this account.
-    Keys(String),
     /// Opens where ComfyUI servers are set up.
     Comfy,
     /// Opens this canvas.
@@ -106,6 +104,10 @@ pub(crate) enum Target {
     UndoCanvas(nodecraft_types::CanvasId),
     /// Open the project that was held back.
     HeldOpen,
+    /// Asks anew for the run that waited until its provider was set up.
+    AskAgain,
+    /// Stops these cards of this canvas, which began to run without a question.
+    Stop(nodecraft_types::CanvasId, Vec<nodecraft_types::NodeId>),
     /// Asks whether to run these cards of this canvas, at the price it shows then.
     Run(nodecraft_types::CanvasId, Vec<nodecraft_types::NodeId>),
 }

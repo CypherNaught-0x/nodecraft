@@ -31,6 +31,8 @@ const SUMMARIES: &[(&str, &str)] = &[
     ("canvas.remove", "Takes this canvas out of the project; undo brings it back"),
     ("run.changed", "Prices and runs every card that changed"),
     ("run.workflow", "Prices and runs every card on this canvas"),
+    ("run.from_here", "Prices and runs the selected cards and what follows them"),
+    ("node.bypass_set", "Leaves the selected cards out of runs, or puts them back"),
     ("run.reuse", "Uses cached results where the inputs match"),
     ("run.held", "Results waiting for a place to go"),
     ("run.held_place_all", "Puts every held result beside its card"),

@@ -10,6 +10,7 @@ use crate::commands::{CommandSpec, Context, Effect, invalid, params};
 use crate::generation_catalog::GenerationCatalog;
 use nodecraft_actions::image::{ImageLimits, Raster};
 use nodecraft_actions::mask::{self, MAX_MARGIN, MAX_STROKES, MIN_SIZE, Margins, MaskOptions, Painted, Stroke, Strokes};
+use nodecraft_exec::routing::ValueSources;
 use nodecraft_graph::{Change, Changeset, Edge, Endpoint, Node, Position};
 use nodecraft_nodes::generation::{KIND, MODEL, PROMPT};
 use nodecraft_nodes::mask::{CONFIG, ID};
@@ -85,7 +86,7 @@ pub fn remap(strokes: &Strokes, size: (u32, u32), from: Margins, to: Margins) ->
             points: s.points.iter().map(|[x, y]| [axis(*x, old.0, from.left, to.left, new.0), axis(*y, old.1, from.top, to.top, new.1)]).collect(),
         })
         .collect();
-    Strokes { strokes: moved, over: strokes.over.clone() }
+    Strokes { strokes: moved, over: strokes.over.clone(), margins: strokes.margins }
 }
 
 /// Whether `mask` marks anything for a model to change, given whether its image has margins and
@@ -141,9 +142,15 @@ fn set(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     }
     // The image the first strokes go over stays recorded until mask.refit moves it, so painting
     // more over a changed image doesn't hide the change.
-    let kept = strokes(node).ok().filter(|s| !s.strokes.is_empty()).and_then(|s| s.over);
-    let over = if p.strokes.is_empty() { None } else { kept.or_else(|| binding::source(canvas, p.id).image.and_then(binding::painted)) };
-    let json = Strokes { strokes: p.strokes, over }.encode().map_err(|e| Error::new(ErrorKind::InvalidInput, format!("the mask isn't valid: {e}")))?;
+    let kept = strokes(node).ok().filter(|s| !s.strokes.is_empty());
+    let (mut over, mut margins) = (None, None);
+    if !p.strokes.is_empty() {
+        let source = binding::source(&mut ValueSources::new(canvas, c.kinds), p.id);
+        // So do the margins they are placed in.
+        margins = kept.as_ref().map_or_else(|| source.recorded(), |kept| kept.margins);
+        over = kept.and_then(|kept| source.painted_over(&kept)).or_else(|| source.now.image.and_then(binding::painted));
+    }
+    let json = Strokes { strokes: p.strokes, over, margins }.encode().map_err(|e| Error::new(ErrorKind::InvalidInput, format!("the mask isn't valid: {e}")))?;
     let mut changed = node.clone();
     changed.config.insert(CONFIG.into(), Value::Text(json));
     if changed == *node {
@@ -228,9 +235,8 @@ fn edit(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         .ok_or_else(|| invalid("connect an image to the mask first"))?;
     // Something must be marked: a painted stroke, the margins an expanded canvas adds, or
     // everything (inverted).
-    let margins = canvas.nodes().get(&image.node).is_some_and(|n| n.kind == EXPAND && !margins(n).is_empty());
-    let under = binding::source(canvas, p.mask).image;
-    if !marks(c, mask, margins, under)? {
+    let under = binding::source(&mut ValueSources::new(canvas, c.kinds), p.mask).now;
+    if !marks(c, mask, !under.margins().is_empty(), under.image)? {
         return Err(invalid("paint the area to change first, or expand the canvas"));
     }
     let models = c.resources.get::<GenerationCatalog>().map(inpaint_models).unwrap_or_default();
@@ -269,7 +275,7 @@ struct MarginsParams {
 fn margins_set(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: MarginsParams = params(value)?;
     let m = p.margins;
-    if [m.left, m.top, m.right, m.bottom].iter().any(|side| *side > MAX_MARGIN) {
+    if m.sides().iter().any(|side| *side > MAX_MARGIN) {
         return Err(invalid("a margin is at most 4096 pixels"));
     }
     let canvas = c.document.canvases().get(&p.canvas).ok_or_else(|| not_found("canvas"))?;
@@ -287,18 +293,22 @@ fn margins_set(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     }
     let mut changes = vec![Change::SetNode { canvas: p.canvas, node: changed }];
     // The masks painted over this canvas keep covering the same part of the image.
-    let size = canvas
-        .edges()
-        .values()
-        .find(|e| e.to.node == p.id && e.to.port == "image")
-        .and_then(|e| canvas.nodes().get(&e.from.node))
-        .and_then(crate::split::image_of)
-        .and_then(|asset| Some((asset.meta.width?, asset.meta.height?)));
-    let fed = canvas.edges().values().filter(|e| e.from.node == p.id && e.to.port == "image").filter_map(|e| canvas.nodes().get(&e.to.node));
-    for mask in fed.filter(|n| n.kind == ID) {
-        let painted = strokes(mask)?;
-        if painted.strokes.is_empty() {
+    let mut wires = ValueSources::new(canvas, c.kinds);
+    let size = wires.first(p.id, "image", true).and_then(crate::split::image_of).and_then(|asset| Some((asset.meta.width?, asset.meta.height?)));
+    for mask in canvas.nodes().values().filter(|n| n.kind == ID) {
+        let source = binding::source(&mut wires, mask.id);
+        let is = |under: binding::Under<'_>| under.expand.is_some_and(|n| n.id == p.id);
+        if !is(source.now) && !is(source.whole) {
             continue;
+        }
+        let mut painted = strokes(mask)?;
+        // Strokes placed in other margins than this card's stay where they are.
+        let placed = painted.margins.map_or_else(|| is(source.whole), |own| is(source.now) && own == from);
+        if painted.strokes.is_empty() || !placed {
+            continue;
+        }
+        if painted.margins.is_some() {
+            painted.margins = (!is(source.whole)).then_some(m);
         }
         let size = size.ok_or_else(|| invalid("run the image first: a painted mask can't be moved to new margins without the image's size"))?;
         let json = remap(&painted, size, from, m).encode().map_err(|e| Error::new(ErrorKind::InvalidInput, format!("the mask isn't valid: {e}")))?;

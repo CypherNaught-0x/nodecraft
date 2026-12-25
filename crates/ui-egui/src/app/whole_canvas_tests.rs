@@ -90,7 +90,7 @@ pub(in crate::app) fn everything() -> NodeCraftApp {
         app.session.dispatch("comment.create", &comment).unwrap();
     }
     sharing::tests::robin(&mut app, [840.0, 420.0], vec![id(5)]);
-    app.card_states.off.insert(id(6));
+    app.session.dispatch("node.bypass_set", &json!({"canvas": canvas, "nodes": [id(6)], "bypassed": true})).unwrap();
     let mark = |kind, word: &'static str, act| Mark { kind, word: word.into(), said: word.into(), about: "".into(), act };
     let going = Some(Going { share: Some(0.42), stoppable: true, cost: Cost::Said("up to 0.60 USD".into()) });
     let failed = card_states::failure(

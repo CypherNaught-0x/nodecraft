@@ -2,8 +2,10 @@
 //! original stays on its card, and the wire from it says what the converted video was made from.
 use crate::command_schemas::{id, object, position};
 use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+use nodecraft_exec::routing::onward;
 use nodecraft_graph::{Canvas, Change, Changeset, Edge, Endpoint, Position};
 use nodecraft_nodes::video_convert::ID as CONVERT;
+use nodecraft_nodes::{Registry, bypass};
 use nodecraft_types::{CanvasId, EdgeId, Error, ErrorKind, Modality, NodeId, ParamValues};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -36,17 +38,20 @@ fn first_conversion(canvas: &Canvas, of: impl Fn(&Endpoint) -> bool) -> Option<N
 
 /// Whether converting the video of card `id` once more changes nothing: it has its Convert for editing card,
 /// and every connection that is left sends the original on, also to a card that edits it.
-pub fn keeps_original(canvas: &Canvas, id: NodeId) -> bool {
-    conversion(canvas, id).is_some() && !canvas.edges().values().any(|edge| edge.from.node == id && gets_converted(canvas, edge))
+pub fn keeps_original(canvas: &Canvas, kinds: &Registry, id: NodeId) -> bool {
+    conversion(canvas, id).is_some() && !canvas.edges().values().any(|edge| edge.from.node == id && gets_converted(canvas, kinds, edge))
 }
 
 /// Whether `edge`, which carries a video, is to carry the converted one. What edits the video gets that. What sends it
 /// somewhere or writes it out keeps the original. Batches and routers only pass it on: they get the converted one
-/// where all that is behind them edits it.
-fn gets_converted(canvas: &Canvas, edge: &Edge) -> bool {
-    let (into, _) = crate::continue_cmds::reached(canvas, vec![(edge.to.node, &edge.to.port)]);
+/// where all that is behind them edits it. A bypassed card passes it on too, but only for now: it counts itself as
+/// well, so that a model gets the original once it is switched on again.
+fn gets_converted(canvas: &Canvas, kinds: &Registry, edge: &Edge) -> bool {
+    let into = onward(canvas, kinds, vec![(edge.to.node, &edge.to.port)], true);
     let edits = |id| canvas.nodes().get(id).is_some_and(|to| to.kind != CONVERT && crate::live_actions::renders_video(&to.kind));
-    !into.is_empty() && into.iter().all(|(id, _)| edits(id))
+    let off = |id: &&NodeId| canvas.nodes().get(id).is_some_and(|node| bypass::is_on(canvas, kinds, node));
+    let mut takers = into.inputs.iter().map(|(id, _)| id).chain(into.passed.iter().filter(off)).peekable();
+    takers.peek().is_some() && takers.all(edits)
 }
 
 fn convert(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
@@ -73,7 +78,7 @@ fn convert(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     }
     let mut moved = 0usize;
     // Through the same connection.
-    for edge in canvas.edges().values().filter(|edge| edge.from == from).filter(|edge| gets_converted(canvas, edge)) {
+    for edge in canvas.edges().values().filter(|edge| edge.from == from).filter(|edge| gets_converted(canvas, c.kinds, edge)) {
         changes.push(Change::Disconnect { canvas: p.canvas, id: edge.id });
         let from = Endpoint { node: converted, port: "out".into() };
         changes.push(Change::Connect { canvas: p.canvas, edge: Edge { from, ..edge.clone() } });
@@ -103,7 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, id, convert, edge, pos} -> {id, moved}; for a card `id` whose video can't be edited as it is (HEVC, AV1, ProRes, 10-bit, HDR, interlaced): adds a Convert for editing card (id `convert`, at `pos`) connected to it by the new edge `edge`, and moves the video's connections to the cards that edit it (`moved` of them; also through a batch or router with only such cards behind it) onto the converted video. Connections that send the original to a model or write it out stay. A video that already goes into such a card gets no second one: its connections move to that card, whose id is returned. Nothing runs yet: running the new card or one after it converts the video with your own ffmpeg, which costs nothing. One undo step.",
+        params_doc: "{canvas, id, convert, edge, pos} -> {id, moved}; for a card `id` whose video can't be edited as it is (HEVC, AV1, ProRes, 10-bit, HDR, interlaced): adds a Convert for editing card (id `convert`, at `pos`) connected to it by the new edge `edge`, and moves the video's connections to the cards that edit it (`moved` of them; also through a batch, router or bypassed card with only such cards behind it) onto the converted video. Connections that send the original to a model or write it out stay. A video that already goes into such a card gets no second one: its connections move to that card, whose id is returned. Nothing runs yet: running the new card or one after it converts the video with your own ffmpeg, which costs nothing. One undo step.",
         enabled,
         run: convert,
     }]

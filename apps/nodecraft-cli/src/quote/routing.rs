@@ -14,11 +14,17 @@ impl Routing {
         Self { settings, ..Self::default() }
     }
 
+    /// For a run from `nodes` on: the providers of the cards its price has as steps.
+    pub fn prepare_from(&mut self, session: &mut Session, canvas: CanvasId, nodes: &[NodeId], maker: &mut Maker<'_>) -> Result<(), Error> {
+        let runs: Vec<NodeId> = nodecraft_engine::run_cmds::from_here_steps(session, canvas, nodes, &self.settings)?.into_iter().collect();
+        self.prepare(session, canvas, &runs, maker, false)
+    }
+
     pub fn prepare(&mut self, session: &mut Session, canvas: CanvasId, targets: &[NodeId], maker: &mut Maker<'_>, upstream: bool) -> Result<(), Error> {
         let graph = session.document().canvases().get(&canvas).ok_or_else(|| Error::new(ErrorKind::NotFound, "no such canvas"))?;
         let mut reached = if upstream {
             let stale = nodecraft_exec::staleness::stale(graph, session.kinds())?;
-            with_upstream(graph, targets, &stale)
+            with_upstream(graph, session.kinds(), targets, &stale)
         } else {
             targets.iter().copied().collect()
         };

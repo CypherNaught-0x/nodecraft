@@ -294,6 +294,34 @@ fn a_card_that_mentions_an_out_of_date_card_is_out_of_date_with_it() {
     assert_eq!(stale(&p), [id(1)].into_iter().collect());
 }
 
+/// A mentioned card that is bypassed (#1258) gives the text wired into it, under the name the prompt
+/// uses; with none wired in, the mentioning card says so before anything is paid for.
+#[test]
+fn a_mention_of_a_bypassed_card_gives_what_it_passes_on() {
+    let off = |mut node: Node| {
+        node.config.insert(nodecraft_graph::BYPASS_CONFIG.into(), Value::Bool(true));
+        node
+    };
+    let prompt = token(2, "Style");
+    let nodes = || vec![text_source(1, "a tale"), off(writer(2, "")), writer(3, &prompt)];
+    let p = project(nodes(), &[(1, "out", 2, "prompt")]);
+    let Planned::Ready(plan) = planned(&p, 3, &[3]).unwrap() else { panic!() };
+    assert_eq!(plan.steps.iter().map(|step| step.node).collect::<Vec<_>>(), [id(3)]);
+    let input = plan.steps[0].inputs.iter().find(|input| input.port == mention::PORT).unwrap();
+    assert_eq!(input.from, [InputSource::Value(Value::Text("a tale".into()))]);
+    assert_eq!(input.origins, [id(2)], "the token names card 2");
+    assert!(blocked_because(&project(nodes(), &[]), 3, &[3]).contains("@Style, which is bypassed"));
+    // What it passes on is made from the mentioning card.
+    let p = project(nodes(), &[(3, "text", 2, "prompt")]);
+    assert!(blocked_because(&p, 3, &[3]).contains("that would be a loop"));
+    // Several texts don't fit where one is written.
+    let mut list = kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(id(1), BTreeMap::new(), &Default::default()).unwrap();
+    list.params.insert("text".into(), Value::Text("a\nb".into()));
+    list.params.insert("split".into(), Value::Text("line".into()));
+    let p = project(vec![list, off(writer(2, "")), writer(3, &prompt)], &[(1, "item", 2, "prompt")]);
+    assert!(blocked_because(&p, 3, &[3]).contains("@Style, which makes several texts"));
+}
+
 /// What lies between two cards of a run is found as a plan reads the canvas: through a prompt's
 /// mention, which is no wire, and past what has nothing to run.
 #[test]

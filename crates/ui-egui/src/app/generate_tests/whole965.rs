@@ -172,16 +172,16 @@ fn the_dialog_counts_every_step_past_the_listed_ones_and_says_what_waits_for_a_b
 }
 
 #[test]
-fn a_run_that_makes_nothing_has_no_results_for_the_cards_after_a_batch_to_wait_for() {
+fn a_run_that_makes_nothing_leaves_the_cards_after_a_batch_out_and_they_wait_for_no_result_of_it() {
     let (mut h, _) = two_cards();
     ctrl_enter(&mut h);
     let mut quote = h.state_mut().session.dispatch("run.changed", &json!({"canvas": C})).unwrap();
     quote["waiting"] = json!([M]);
     quote["waiting_total"] = json!(1);
-    let waits = |h: &Harness<'static, NodeCraftApp>| h.query_by_label_contains("after a batch").is_some();
+    let says = |h: &Harness<'static, NodeCraftApp>, words: &str| h.query_by_label_contains(words).is_some();
     h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
     h.run();
-    assert!(waits(&h), "a run that makes something says what waits for it");
+    assert!(says(&h, "1 card after a batch waits for this run's results"), "a run that makes something says what waits for it");
     // Everything it would make is there already.
     quote["reused"] = json!([N]);
     quote["steps"] = json!([]);
@@ -190,5 +190,7 @@ fn a_run_that_makes_nothing_has_no_results_for_the_cards_after_a_batch_to_wait_f
     h.state_mut().run_confirm.as_mut().unwrap().set_quote(&quote);
     h.run();
     assert!(h.query_by_role_and_label(Role::Button, "Continue without generating").is_some());
-    assert!(!waits(&h), "nothing is made, so nothing waits for it");
+    assert!(!says(&h, "waits for this run's results"), "nothing is made, so nothing waits for it");
+    // What it leaves out is still named, or it would look done.
+    assert!(says(&h, "1 card after a batch isn't part of this: press"));
 }

@@ -445,6 +445,31 @@ pub const CONTEXT_LIMIT_LABEL: &str = "too long for the model";
 /// What to do about a context-window refusal, in one sentence.
 pub const CONTEXT_LIMIT_HINT: &str = "Shorten the prompt, connect fewer or smaller inputs, or pick a model with a larger context.";
 
+/// What a failure is called where the provider has no such model for this account.
+pub const MODEL_REFUSED_LABEL: &str = "the model isn't offered to your account";
+/// What to do about it, in one sentence.
+pub const MODEL_REFUSED_HINT: &str = "Choose another model, or ask the provider for access to this one.";
+
+/// Whether a provider answered that it has no such model for this account: it doesn't exist there,
+/// was withdrawn, or has to be asked for. An answer about a job that is gone is something else, and so is
+/// one whose adapter says that it may have been billed (it doesn't take it for a refusal), or about a job
+/// that the provider has. That a request without a proven refusal may have been charged, which the host
+/// adds, doesn't change what the provider said: whoever shows this says that as well.
+pub fn is_model_refused(reason: &str) -> bool {
+    let (_, why) = Unfinished::read(reason);
+    let Some(cause @ (Cause::NotFound | Cause::Auth)) = Cause::from_error_text(why) else { return false };
+    let said = why.get(cause.label().len()..).unwrap_or_default().to_lowercase();
+    if ["billed", "may still finish it", "its result once more", "stopped asking"].iter().any(|words| said.contains(words)) {
+        return false;
+    }
+    match cause {
+        // "The model `x` does not exist or you do not have access to it", "model: x".
+        Cause::NotFound => said.contains("model") && !["task", "prompt", "no longer has this", "resumable"].iter().any(|words| said.contains(words)),
+        // ModelArk's name for one that has to be switched on first. Any other refusal is about the key.
+        _ => ["modelnotopen", "invalidendpointormodel.notfound"].iter().any(|code| said.contains(code)),
+    }
+}
+
 /// What a job is called that its run didn't send, having reached the most it may cost.
 pub const LIMIT_LABEL: &str = "the run reached its limit";
 /// What to do about it, in one sentence.
@@ -464,6 +489,9 @@ pub const LIMIT_AGAIN_HINT: &str = "Run it again with a higher limit. The price 
 pub fn failure_label(cause: Cause, reason: &str) -> &'static str {
     if is_limit_stop(reason) {
         return if crate::run_ceiling::is_count_stop(reason) { COUNT_LABEL } else { LIMIT_LABEL };
+    }
+    if is_model_refused(reason) {
+        return MODEL_REFUSED_LABEL;
     }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_LABEL } else { cause_label(cause) }
 }
@@ -491,6 +519,9 @@ pub fn refused_for_money(reason: &str) -> Option<(Option<Unfinished>, &str)> {
 pub fn failure_hint(cause: Cause, reason: &str) -> &'static str {
     if is_limit_stop(reason) {
         return if crate::run_ceiling::is_count_stop(reason) { COUNT_HINT } else { LIMIT_HINT };
+    }
+    if is_model_refused(reason) {
+        return MODEL_REFUSED_HINT;
     }
     if cause == Cause::UnsupportedInput && nodecraft_providers::is_context_limit_text(reason) { CONTEXT_LIMIT_HINT } else { fix_hint(cause) }
 }
@@ -851,6 +882,38 @@ mod tests {
     use super::*;
     use nodecraft_providers::ProviderError;
     use nodecraft_types::{AssetRef, Value};
+
+    #[test]
+    fn a_model_the_account_has_no_access_to_is_told_from_a_job_that_is_gone() {
+        let failed = |kind, message: &str| ProviderError::new(kind, message).to_string();
+        for reason in [
+            failed(Cause::NotFound, "The model `gpt-9` does not exist or you do not have access to it."),
+            failed(Cause::NotFound, "the requested OpenAI image model or endpoint is unavailable"),
+            failed(Cause::NotFound, "model: claude-9"),
+            failed(Cause::Auth, "Seedream refused the request (HTTP 404, ModelNotOpen)"),
+            failed(Cause::NotFound, "model: claude-9; it may have been charged. Run this card again, unchanged, to get its result without paying twice"),
+        ] {
+            assert!(is_model_refused(&reason), "{reason}");
+            let cause = cause_of(&reason).unwrap();
+            assert_eq!((failure_label(cause, &reason), failure_hint(cause, &reason)), (MODEL_REFUSED_LABEL, MODEL_REFUSED_HINT));
+        }
+        for reason in [
+            failed(Cause::NotFound, "Black Forest Labs no longer has this task"),
+            failed(Cause::NotFound, "the server no longer knows this prompt (was it restarted?)"),
+            failed(Cause::NotFound, "HTTP 404: no details"),
+            failed(Cause::Auth, "check OpenAI image model access and the API key"),
+            failed(Cause::Server, "the model is overloaded"),
+            // Not taken for a refusal by its adapter.
+            failed(Cause::NotFound, "Higgsfield doesn't know that request or model on this account: no details; it may have been billed"),
+            failed(Cause::NotFound, "no such model or endpoint; the request may have been billed"),
+            failed(Cause::NotFound, "no model here; the provider may still finish it. Run this card again, unchanged, to get the result without paying twice"),
+            failed(Cause::Auth, "Seedream refused the request (HTTP 404, ModelNotOpen); it may have been billed"),
+            "the model does not exist".to_owned(),
+            String::new(),
+        ] {
+            assert!(!is_model_refused(&reason), "{reason}");
+        }
+    }
 
     fn view(state: JobState) -> JobView {
         JobView {

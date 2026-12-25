@@ -429,33 +429,36 @@ impl Runner {
     /// price is agreed to, and waits until the run ends. Returns each step's outcome; a step whose
     /// provider cut its result short is listed as `recorded` and again as `cut_short`.
     #[cfg(test)]
-    pub fn run(&mut self, session: &mut Session, canvas: CanvasId, targets: &[NodeId], quote: &Value, consent: Consent) -> Result<Vec<Value>, Error> {
+    pub fn run<'a>(
+        &mut self,
+        session: &mut Session,
+        canvas: CanvasId,
+        targets: impl Into<crate::quote::Cards<'a>>,
+        quote: &Value,
+        consent: Consent,
+    ) -> Result<Vec<Value>, Error> {
         self.run_within(session, canvas, targets, quote, consent, None).map(|ran| ran.steps)
     }
 
-    /// Runs `targets` with their stale upstream (every stale card when empty) once `quote`'s
-    /// price is agreed to, and waits until the run ends. Once `deadline` passes it is cancelled
+    /// Runs `cards` once `quote`'s price is agreed to, and waits until the run ends. Once `deadline` passes it is cancelled
     /// and its jobs are given [`CANCEL_GRACE`] to stop; what had finished is returned all the
     /// same. An error means nothing was run.
     ///
     /// A runner whose run didn't stop in time is done: it follows and sends nothing more, so the
     /// next run needs another, on the same [`Spend`].
-    pub fn run_within(
+    pub fn run_within<'a>(
         &mut self,
         session: &mut Session,
         canvas: CanvasId,
-        targets: &[NodeId],
+        cards: impl Into<crate::quote::Cards<'a>>,
         quote: &Value,
         consent: Consent,
         deadline: Option<Instant>,
     ) -> Result<Ran, Error> {
         let accept = accept(quote, consent)?;
         self.spend.check_caps(quote)?;
-        let params = if targets.is_empty() {
-            json!({"canvas": canvas, "mode": "all_stale", "accept": accept})
-        } else {
-            json!({"canvas": canvas, "mode": "with_upstream", "nodes": targets, "accept": accept})
-        };
+        let mut params = cards.into().request(canvas);
+        params["accept"] = accept;
         let started = session.dispatch("run.start", &params)?;
         // Nodes given a result already made for the same inputs (#91) don't run.
         let mut steps: Vec<Value> =

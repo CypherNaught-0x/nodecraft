@@ -324,7 +324,8 @@ pub(super) struct LeftWaiting {
 impl LeftWaiting {
     /// `node`, the cards that were waiting for its result, any other failed card those need too, and
     /// whatever lies between two of them; only `node` when none was waiting, or when its result is
-    /// there by now (a held one was kept): making it again would only charge for it twice.
+    /// there by now (a held one was kept): making it again would only charge for it twice. A card that
+    /// was bypassed since is out of it: with `node` itself bypassed, these are the others.
     ///
     /// What lies between is there whatever became of it since. A card can have its result by now
     /// (worked out live, run by hand, put on it), and that is still made from what the card before it
@@ -334,7 +335,10 @@ impl LeftWaiting {
             return vec![node];
         }
         let waited = |id: &NodeId| self.failed.get(id) == Some(&true);
-        let mut cards: BTreeSet<NodeId> = self.links.after(&[node].into()).into_iter().filter(waited).chain([node]).collect();
+        let mut cards: BTreeSet<NodeId> = self.links.after(&[node].into()).into_iter().filter(waited).collect();
+        if cards.is_empty() || !self.links.is_bypassed(node) {
+            cards.insert(node);
+        }
         if cards.len() > 1 {
             cards.extend(self.links.before(&cards).into_iter().filter(|id| self.failed.contains_key(id)));
             cards.extend(self.links.between(&cards));
@@ -385,6 +389,8 @@ pub(super) struct Runs {
     left: Left,
     /// Failed jobs whose card has its result by now without another run.
     put_right: BTreeSet<JobKey>,
+    /// The cards of such jobs whose failure said that they may be billed all the same, until they run again.
+    unsettled: BTreeSet<(CanvasId, NodeId)>,
     /// How the canvas shown is wired, while cards on it were left without their turn.
     links: Option<WiredAt>,
     /// The last run of a card that ended without all it was asked for.
@@ -561,6 +567,7 @@ impl Runs {
             left: Default::default(),
             links: None,
             put_right: BTreeSet::new(),
+            unsettled: BTreeSet::new(),
             short: BTreeMap::new(),
             asked_for: Default::default(),
             waiting_cards: BTreeSet::new(),
@@ -786,6 +793,8 @@ impl Runs {
         let mut reached: BTreeSet<NodeId> = match kind {
             RunKind::Generate | RunKind::Continue | RunKind::Further | RunKind::Again => ids.iter().copied().collect(),
             RunKind::Refresh | RunKind::Changed | RunKind::Workflow => with_upstream(session, canvas, ids, stale),
+            // One that can't be planned asks for none; its quote then says why.
+            RunKind::FromHere => nodecraft_engine::run_cmds::from_here_steps(session, canvas, ids, settings).unwrap_or_default(),
         };
         // A technique node runs the nodes inlined for it.
         reached.extend(inner.iter().filter(|(_, owner)| reached.contains(owner)).map(|(id, _)| *id).collect::<Vec<_>>());
@@ -961,11 +970,13 @@ impl Runs {
                     for node in nodes {
                         self.failed.remove(&(canvas, node));
                         self.stopped.remove(&(canvas, node));
+                        self.unsettled.remove(&(canvas, node));
                     }
                 }
                 RunNotice::Recorded { canvas, node } => {
                     self.failed.remove(&(canvas, node));
                     self.stopped.remove(&(canvas, node));
+                    self.unsettled.remove(&(canvas, node));
                     let card = session.document().canvases().get(&canvas).and_then(|c| c.nodes().get(&node));
                     tick.trained |= card.is_some_and(|card| matches!(card.params.get("model"), Some(Value::Text(model)) if model == SOUL_TRAINER));
                 }
@@ -987,7 +998,9 @@ impl Runs {
                             match nodecraft_engine::run_jobs::refused_for_money(&reason).filter(|_| nodecraft_engine::run_jobs::is_limit_stop(&reason)) {
                                 // What to do about it is on the card, in the words of its button.
                                 Some((_, limit)) => format!("“{title}” isn't finished: {}", limit.split_once(';').map_or(limit, |(limit, _)| limit)),
-                                None => format!("“{title}” failed: {reason}"),
+                                None => {
+                                    super::provider_guide::not_offered(session, card, &title, &reason).unwrap_or_else(|| format!("“{title}” failed: {reason}"))
+                                }
                             }
                         }
                         None => format!("A run failed: {reason}"),
@@ -1189,6 +1202,11 @@ impl Runs {
     pub(super) fn now_ms(&self) -> u64 {
         self.runtime.now_ms()
     }
+    /// Now, on the clock the runs are timed by.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn now_ms(&self) -> u64 {
+        browser::now_ms()
+    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_preparing_results(&self) -> bool {
         self.host.is_preparing_results()
@@ -1265,11 +1283,9 @@ impl Runs {
     /// again with the card that failed or was stopped; `None` when there are none.
     pub(super) fn left_waiting(&self, canvas: &nodecraft_graph::Canvas) -> Option<LeftWaiting> {
         let failed = self.failed.iter().map(|(card, why)| (card, nodecraft_engine::run_jobs::is_skipped(&why.reason)));
-        let failed: BTreeMap<NodeId, bool> = failed
-            .chain(self.stopped.iter().map(|(card, unsent)| (card, *unsent)))
-            .filter(|((on, _), _)| *on == canvas.id())
-            .map(|((_, node), waited)| (*node, waited))
-            .collect();
+        let here = failed.chain(self.stopped.iter().map(|(card, unsent)| (card, *unsent))).filter(|((on, _), _)| *on == canvas.id());
+        let mut failed: BTreeMap<NodeId, bool> = BTreeMap::new();
+        failed.extend(here.map(|((_, node), waited)| (*node, waited)));
         if !failed.values().any(|skipped| *skipped) {
             return None;
         }
@@ -1314,13 +1330,27 @@ impl Runs {
     /// [`LeftWaiting::with`]. Whether a notice of that failure is over as well: not when it may have been
     /// charged, which the new result doesn't settle.
     pub(super) fn made_live(&mut self, canvas: CanvasId, node: NodeId) -> bool {
-        let charged = self.card(canvas, node).maybe_charged || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed);
+        let charged = self.may_be_charged(canvas, node);
+        if charged {
+            self.unsettled.insert((canvas, node));
+        }
         self.failed.remove(&(canvas, node));
         self.stopped.remove(&(canvas, node));
         self.put_right.retain(|key| self.jobs.iter().any(|view| view.key == *key));
         let failed = self.jobs.iter().filter(|view| view.canvas == canvas && view.node == node && matches!(view.state, JobState::Failed { .. }));
         self.put_right.extend(failed.filter(|view| !view.may_have_been_charged()).map(|view| view.key));
         !charged
+    }
+
+    /// Whether the last run of a card may have been charged without a result: as its job or the account of
+    /// charges tells, or as its failure says, also where the card has a result that no run made since.
+    pub(super) fn may_be_charged(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.card(canvas, node).maybe_charged || self.said_to_be_billed(canvas, node)
+    }
+
+    /// Whether the failure of a card's last run said that it may be billed, which its job alone doesn't tell.
+    pub(super) fn said_to_be_billed(&self, canvas: CanvasId, node: NodeId) -> bool {
+        self.unsettled.contains(&(canvas, node)) || self.failure(canvas, node).is_some_and(nodecraft_engine::run_jobs::says_may_be_billed)
     }
 
     /// Whether live recompute made what this failed job didn't.
@@ -1362,9 +1392,11 @@ impl Runs {
     /// that one has run, so what it has is no part of that.
     pub(super) fn variations_left(&self, session: &Session, canvas: CanvasId, nodes: &[NodeId]) -> Vec<(NodeId, VariationsLeft)> {
         let Some(on) = session.document().canvases().get(&canvas) else { return Vec::new() };
+        // One whose wires can't be read has no price either.
+        let Ok(links) = Links::of(on, session.kinds()) else { return Vec::new() };
         let ended = |node: &&NodeId| self.fell_out(canvas, **node);
         let alone = |node: &&NodeId| {
-            let before = nodecraft_graph::upstream_of(on, std::iter::once(**node));
+            let before = links.before(&[**node].into());
             !nodes.iter().any(|other| other != *node && before.contains(other))
         };
         nodes.iter().filter(ended).filter(alone).map(|node| (*node, self.host.variations_left(session, canvas, *node))).collect()
@@ -1494,40 +1526,19 @@ pub(super) fn whole_roots(session: &Session, canvas: CanvasId, workflow: bool, s
     };
     let category = |node: &nodecraft_graph::Node| session.kinds().get(&node.kind).map(|kind| kind.descriptor().category);
     let generative = |node: &nodecraft_graph::Node| node.kind == nodecraft_nodes::technique::ID || matches!(category(node), Ok(Category::Generation));
-    let has_work = |node: &nodecraft_graph::Node| generative(node) || matches!(category(node), Ok(Category::Action) | Err(_));
+    let has_work = |node: &nodecraft_graph::Node| {
+        (generative(node) || matches!(category(node), Ok(Category::Action) | Err(_))) && !nodecraft_nodes::bypass::is_on(on, session.kinds(), node)
+    };
     let roots: Vec<NodeId> = on
         .nodes()
         .values()
         .filter(|node| has_work(node) && ((workflow && generative(node)) || stale.contains(&node.id) || !has_result(node)))
         .map(|node| node.id)
         .collect();
-    let mut up: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    let mut down: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for edge in on.edges().values() {
-        up.entry(edge.to.node).or_default().push(edge.from.node);
-        down.entry(edge.from.node).or_default().push(edge.to.node);
-    }
-    // The graph may have cycles: seen-sets end each walk.
-    let reach = |from: &BTreeSet<NodeId>, next: &BTreeMap<NodeId, Vec<NodeId>>| {
-        let mut seen = BTreeSet::new();
-        let mut stack: Vec<NodeId> = from.iter().copied().collect();
-        while let Some(id) = stack.pop() {
-            for to in next.get(&id).into_iter().flatten() {
-                if seen.insert(*to) {
-                    stack.push(*to);
-                }
-            }
-        }
-        seen
-    };
     let mut run = with_upstream(session, canvas, &roots, stale);
-    loop {
-        let after = reach(&run, &down);
-        let between: Vec<NodeId> =
-            reach(&run, &up).into_iter().filter(|id| after.contains(id) && !run.contains(id) && on.nodes().get(id).is_some_and(has_work)).collect();
-        if between.is_empty() {
-            break;
-        }
+    // One that can't be read has nothing between; its quote says what is wrong with it.
+    let links = Links::of(on, session.kinds()).ok();
+    while let Some(between) = links.as_ref().map(|links| links.between(&run)).filter(|between| !between.is_empty()) {
         run.extend(between);
         let ids: Vec<NodeId> = run.iter().copied().collect();
         run = with_upstream(session, canvas, &ids, stale);
@@ -1541,10 +1552,7 @@ fn with_upstream(session: &Session, canvas: CanvasId, ids: &[NodeId], stale: &BT
     let Some(canvas) = session.document().canvases().get(&canvas) else {
         return seen;
     };
-    let mut inputs: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for edge in canvas.edges().values() {
-        inputs.entry(edge.to.node).or_default().push(edge.from.node);
-    }
+    let inputs = nodecraft_exec::routing::reads(canvas, session.kinds());
     // The graph may have cycles: the seen-set ends the walk.
     let mut next = ids.to_vec();
     while let Some(node) = next.pop() {
@@ -1576,17 +1584,15 @@ fn adapters_of(session: &Session, canvas: CanvasId, settings: &ProviderSettings)
     // only its own nodes.
     let expanded = nodecraft_exec::technique::expand(session.document().canvases(), canvas, session.kinds())
         .unwrap_or_else(|_| nodecraft_exec::technique::Expanded::plain(canvas));
-    let adapters = expanded
-        .canvas
-        .nodes()
-        .iter()
-        .filter_map(|(id, node)| match node.params.get(nodecraft_nodes::generation::MODEL) {
-            Some(nodecraft_types::Value::Text(model)) => {
-                catalog.catalog().get(model).map(|descriptor| (*id, provider_setup::slot_for(&descriptor.provider, node, settings)))
-            }
-            _ => None,
-        })
-        .collect();
+    let mut adapters = BTreeMap::new();
+    for (id, node) in expanded.canvas.nodes() {
+        if let Some(nodecraft_types::Value::Text(model)) = node.params.get(nodecraft_nodes::generation::MODEL)
+            && let Some(descriptor) = catalog.catalog().get(model)
+            && !nodecraft_nodes::bypass::is_on(&expanded.canvas, session.kinds(), node)
+        {
+            adapters.insert(*id, provider_setup::slot_for(&descriptor.provider, node, settings));
+        }
+    }
     (adapters, expanded.inner)
 }
 
