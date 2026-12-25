@@ -40,12 +40,12 @@ fn a_card_stops_announcing_a_charge_once_a_person_found_what_became_of_it() {
         for cleared in [false, true] {
             let case = format!("{outcome}, cleared {cleared}");
             let mut h = doubtful();
-            h.get_by_label_contains("It may still be billed.");
+            h.get_by_label("The provider lost the job. Run it again; it may already have been charged.");
             assert!(h.state().runs.as_ref().unwrap().card(C, N).open_charge);
             if cleared {
                 h.state_mut().runs.as_mut().unwrap().clear_finished();
                 frames_until(&mut h, |_| true);
-                h.get_by_label_contains("It may still be billed.");
+                h.get_by_label("The provider lost the job. Run it again; it may already have been charged.");
             }
             decide(&mut h, outcome);
             let texts = written(&h);
@@ -57,6 +57,52 @@ fn a_card_stops_announcing_a_charge_once_a_person_found_what_became_of_it() {
             let texts = written(&h);
             assert!(!texts.iter().any(|text| says_may_be_billed(text) || text.contains("cost unresolved")), "{case}: {texts:?}");
         }
+    }
+}
+
+/// How often `text` says that something may be charged.
+fn doubts(text: &str) -> usize {
+    ["may still be billed", "may have been billed", "may already have been charged", "may have been charged"]
+        .iter()
+        .map(|words| text.matches(words).count())
+        .sum()
+}
+
+/// Whatever a failure, its advice and the account of charges have to say of it: each place says once that it
+/// may be charged.
+#[test]
+fn a_failure_says_once_that_it_may_be_charged() {
+    use nodecraft_providers::ErrorKind;
+    for fail in [
+        MockFailure::Job(ErrorKind::Expired),
+        MockFailure::Job(ErrorKind::JobFailed),
+        MockFailure::LostReply(ErrorKind::Malformed),
+        MockFailure::Poll(ErrorKind::Expired),
+    ] {
+        let mut h = scene(making(image(MockModel { polls: 1, fail: Some(fail), ..MockModel::new(MockOutput::Image) })));
+        press(&mut h, Role::Button, "Generate");
+        frames_until(&mut h, |app| app.run_confirm.is_some());
+        accept(&mut h);
+        super::super::runs::LATER_MS.set(3_600_000);
+        frames_until(&mut h, |app| idle(app) && app.runs.as_ref().is_some_and(|runs| runs.failure(C, N).is_some()));
+        super::super::runs::LATER_MS.set(0);
+        h.run();
+        let app = h.state();
+        let runs = app.runs.as_ref().unwrap();
+        assert!(runs.card(C, N).open_charge, "{fail:?}");
+        let hover = super::super::queue_panel::card_status(runs, C, N, app.theme.tokens()).unwrap().why.unwrap();
+        assert_eq!(doubts(&hover), 1, "{fail:?}: {hover}");
+        assert!(app.notices.visible().all(|notice| doubts(&notice.text) <= 1), "{fail:?}");
+        let on_the_card: Vec<String> = written(&h).into_iter().filter(|text| doubts(text) > 0).collect();
+        assert!(!on_the_card.is_empty() && on_the_card.iter().all(|text| doubts(text) == 1), "{fail:?}: {on_the_card:?}");
+        // In the queue, with its details unfolded.
+        let ctx = h.ctx.clone();
+        h.state_mut().show_failure(&ctx, N);
+        h.run();
+        let texts = written(&h);
+        assert!(texts.iter().all(|text| doubts(text) <= 1), "{fail:?}: {texts:?}");
+        let hint = texts.iter().filter(|text| text.contains("it may already have been charged")).count();
+        assert!(hint <= 1 + usize::from(on_the_card.iter().any(|text| text.contains("it may already have been charged"))), "{fail:?}: {texts:?}");
     }
 }
 

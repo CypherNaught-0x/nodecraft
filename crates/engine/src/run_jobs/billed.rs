@@ -89,10 +89,34 @@ pub fn says_may_be_billed(reason: &str) -> bool {
     DOUBTS.iter().any(|words| reason.contains(words))
 }
 
+/// Whether `text` says in so many words that something may be charged; the other doubts only imply it.
+pub fn names_a_charge(text: &str) -> bool {
+    DOUBTS.iter().filter(|words| words.ends_with("charged") || words.ends_with("billed")).any(|words| text.contains(words))
+}
+
+/// Why a job failed, with `note` on what is left of it. That it may be charged is said once: a reason that
+/// says so already takes only the rest of the note.
+pub(crate) fn with_note(reason: &str, note: &str) -> String {
+    if !names_a_charge(reason) || !names_a_charge(note) {
+        return format!("{reason}; {note}");
+    }
+    let rest = without(note, names_a_charge);
+    match rest.chars().next() {
+        _ if rest == note => reason.to_owned(),
+        // It goes on as a sentence of its own, still a part of what is said about the charge.
+        Some(first) if first.is_uppercase() => format!("{}. {rest}", reason.trim_end_matches('.')),
+        _ => format!("{reason}; {rest}"),
+    }
+}
+
 /// `text` without what it says about a charge that is still open and about getting its result, for a job
 /// whose charge was settled since. A text that says nothing else stays as it is.
 pub fn without_doubt(text: &str) -> String {
-    let open = |words: &str| says_may_be_billed(words);
+    without(text, says_may_be_billed)
+}
+
+/// `text` without the sentences that `open` picks and the advice after a note that begins with one.
+fn without(text: &str, open: impl Fn(&str) -> bool) -> String {
     let mut parts = Vec::new();
     for (at, part) in text.split("; ").enumerate() {
         let mut sentences = part.split(". ").peekable();
@@ -177,6 +201,25 @@ mod tests {
         assert!(view.is_open_charge() && !view.may_have_been_charged());
         // Its provider had taken it: then what it made may have been billed.
         assert!(JobView { reported_sent: true, ..view }.may_have_been_charged());
+    }
+
+    #[test]
+    fn a_failure_and_the_note_on_it_say_once_that_it_may_be_charged() {
+        let lost = "it may have been charged. Run this card again, unchanged, to get its result without paying twice";
+        for (reason, note, said) in [
+            ("no answer", lost, "no answer; it may have been charged. Run this card again, unchanged, to get its result without paying twice"),
+            (
+                "no answer; it may have been billed",
+                lost,
+                "no answer; it may have been billed. Run this card again, unchanged, to get its result without paying twice",
+            ),
+            ("no answer; it may have been billed", "it may have been charged; look for it there", "no answer; it may have been billed; look for it there"),
+            // Another thing than its charge.
+            ("no answer; it may have been billed", "the provider may still finish it", "no answer; it may have been billed; the provider may still finish it"),
+            ("no answer; it may have been billed", "it may have been charged", "no answer; it may have been billed"),
+        ] {
+            assert_eq!(with_note(reason, note), said);
+        }
     }
 
     #[test]

@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 mod billed;
-pub use billed::{Billed, says_may_be_billed, without_doubt};
+pub(crate) use billed::with_note;
+pub use billed::{Billed, names_a_charge, says_may_be_billed, without_doubt};
 
 /// Most recently ended jobs kept for the panel; older ones are dropped first.
 pub const MAX_RECENT: usize = 64;

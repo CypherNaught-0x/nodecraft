@@ -2372,7 +2372,7 @@ fn absorb(
                     settled |= finish(active, job);
                     end_without_result(active, job, JobState::Failed { reason: error.clone(), cause: None });
                     let reason = match left {
-                        Some(left) => format!("{error}; {}", left.note(active.headless)),
+                        Some(left) => crate::run_jobs::with_note(&error, left.note(active.headless)),
                         None => error,
                     };
                     active.run.job_failed(session.kinds(), job, &reason)

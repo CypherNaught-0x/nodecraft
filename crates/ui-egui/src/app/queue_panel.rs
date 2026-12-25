@@ -19,7 +19,7 @@ use crate::icons::Icon;
 use crate::type_roles::Role;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_engine::run_host::{HeldAction, HeldView, MAX_HELD};
-use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop, without_doubt};
+use nodecraft_engine::run_jobs::{JobState, JobView, cause_of, failure_label, is_limit_stop, names_a_charge};
 
 /// What a click in the panel asked for, applied after it is drawn.
 enum Action {
@@ -423,8 +423,10 @@ impl NodeCraftApp {
         };
         made_by_label(ui);
         ui.add_space(t.space_xs);
-        let hint = cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view) && !self.is_technique(view)));
-        let hint = hint.map(|hint| if view.is_open_charge() { hint.to_owned() } else { without_doubt(hint) });
+        // The reason stands above it.
+        let said = !view.is_open_charge() || names_a_charge(reason);
+        let hint =
+            cause.or_else(|| cause_of(reason)).map(|cause| super::card_states::hint(cause, reason, self.goes_on(view) && !self.is_technique(view), said));
         let hint = hint.as_deref();
         let id = details_id(view.key);
         let mut unfolded = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
@@ -812,7 +814,12 @@ pub(super) fn card_status(runs: &super::runs::Runs, canvas: CanvasId, node: Node
         let cause = cause_of(why);
         let goes_on = runs.left(canvas, node).is_known() && !runs.is_technique(canvas, node);
         let text = cause.map_or_else(|| "Run failed".to_owned(), |cause| format!("Run failed: {}", failure_label(cause, why)));
-        let why = cause.map_or_else(|| why.to_owned(), |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, goes_on)));
+        let open = runs.card(canvas, node).open_charge;
+        let hint = |cause| format!("{why}\n\n{}", super::card_states::hint(cause, why, goes_on, !open || names_a_charge(why)));
+        let mut why = cause.map_or_else(|| why.to_owned(), hint);
+        if open && !names_a_charge(&why) {
+            why = format!("{why} {}", super::card_states::MAYBE);
+        }
         return Some(CardStatus { text, color: t.danger, why: Some(why), failed: true, live: false });
     }
     let unsent = runs.stopped(canvas, node)?;

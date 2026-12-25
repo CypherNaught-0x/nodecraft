@@ -4,6 +4,7 @@ use super::*;
 use crate::controls::{Look, MenuRow, Tile};
 use crate::type_roles::Role;
 use egui::{Align2, UiBuilder};
+use nodecraft_engine::run_jobs::names_a_charge;
 
 /// The columns that scroll sideways and how wide each is, in parts of `sheet_column_width`. What is left
 /// goes to the status, up to [`STATUS`], and then to the prompt.
@@ -341,7 +342,7 @@ impl NodeCraftApp {
         if let Some(reason) = runs.failure(self.canvas, id) {
             let words = match (card.maybe_charged, card.open_charge) {
                 // What "Retry failed" leaves out says why.
-                (true, true) => format!("{} (may already have been charged)", line(reason)),
+                (true, true) if !names_a_charge(&line(reason)) => format!("{} (may already have been charged)", line(reason)),
                 (true, false) => format!("{} (it was charged)", line(reason)),
                 _ => line(reason),
             };

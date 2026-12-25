@@ -5,7 +5,8 @@ use super::runs::Runs;
 use super::*;
 use crate::card::states::{Act, Cost, Going, Kind, Mark, Message, Status, Work};
 use nodecraft_engine::run_jobs::{
-    Billed, JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, refused_for_money, says_may_be_billed, without_doubt,
+    Billed, JobKey, JobState, JobView, cause_of, failure_hint, failure_label, is_limit_stop, is_skipped, names_a_charge, refused_for_money, says_may_be_billed,
+    without_doubt,
 };
 use nodecraft_engine::{run_host::VariationsLeft, run_jobs::LIMIT_AGAIN_HINT};
 use nodecraft_exec::run::Unfinished;
@@ -298,8 +299,12 @@ fn again(left: VariationsLeft, whole: &'static str) -> &'static str {
 /// What to do about a failure. `goes_on`: a run stopped at its limit can be followed by one that makes
 /// only what is missing. Otherwise none is promised, nor for a technique: its steps run together, and
 /// what was free is made again.
-pub(super) fn hint(cause: nodecraft_providers::ErrorKind, reason: &str, goes_on: bool) -> &'static str {
-    if goes_on || !is_limit_stop(reason) { failure_hint(cause, reason) } else { LIMIT_AGAIN_HINT }
+///
+/// `said`: whether it was charged is known, or what stands beside the hint leaves it open already, so the hint
+/// says nothing of it.
+pub(super) fn hint(cause: nodecraft_providers::ErrorKind, reason: &str, goes_on: bool, said: bool) -> String {
+    let hint = if goes_on || !is_limit_stop(reason) { failure_hint(cause, reason) } else { LIMIT_AGAIN_HINT };
+    if said { without_doubt(hint) } else { hint.to_owned() }
 }
 
 /// Why a run gave nothing or not everything, what to do about it and what it cost. `left`: what going
@@ -313,8 +318,7 @@ pub(super) fn failure(reason: &str, left: VariationsLeft, technique: bool, bill:
     let unfinished = refused_for_money(reason).map_or_else(|| Unfinished::read(reason).0, |(unfinished, _)| unfinished);
     let (title, mut about) = match cause_of(reason) {
         Some(cause) => {
-            let hint = hint(cause, reason, left.is_known() && !technique);
-            let hint = if known { without_doubt(hint) } else { hint.to_owned() };
+            let hint = hint(cause, reason, left.is_known() && !technique, known);
             let about = unfinished.map_or_else(|| hint.clone(), |unfinished| format!("{unfinished} didn't finish. {hint}"));
             (sentence(failure_label(cause, reason)).trim_end_matches('.').to_owned(), about)
         }
@@ -324,8 +328,9 @@ pub(super) fn failure(reason: &str, left: VariationsLeft, technique: bool, bill:
         }
         None => ("The run failed".to_owned(), sentence(reason)),
     };
-    // What was billed of a card that made the rest is on it.
-    if let Some(bill) = bill.filter(|bill| *bill != BILLED || unfinished.is_none()) {
+    // What was billed of a card that made the rest is on it, and that it may be is said once.
+    let more = |bill: &&str| (*bill != BILLED || unfinished.is_none()) && !(*bill == MAYBE && names_a_charge(&about));
+    if let Some(bill) = bill.filter(more) {
         about = format!("{} {bill}", sentence(&about));
     }
     const PRICE: &str = "The price is shown first";
@@ -339,7 +344,7 @@ pub(super) fn failure(reason: &str, left: VariationsLeft, technique: bool, bill:
     Message { title, about, main: Some((words, hover, act, None)), more: details }
 }
 
-const MAYBE: &str = "It may still be billed.";
+pub(super) const MAYBE: &str = "It may still be billed.";
 const BILLED: &str = "A request that finished was billed.";
 /// Of one that kept no result.
 const LOST: &str = "It was billed.";

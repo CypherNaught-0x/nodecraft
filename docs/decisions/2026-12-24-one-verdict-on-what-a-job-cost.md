@@ -101,6 +101,10 @@ charged" of a charge a person had released while the card still said "It may sti
   counted in the caps as running and an update couldn't be finished. The launch, or the replacement itself,
   settles it as unresolved and tells once of one that nobody was told of. It stays in the journal for its card's
   next run and the warning before it, for as long as nobody decided on the charge.
+- **What may have been charged is said once in a place.** A failure can say so by itself, the note on what is left
+  of it and the advice for its cause can as well, and the account of charges does too. `run_jobs::names_a_charge`
+  tells whether a text already does; the card, the queue, the notices and the sheet then add only what is new. An
+  open charge is still never left unsaid.
 - **A job that is cancelled as its key is refused ends as cancelled** if another key stops it. It may have been
   charged until then, and stays open.
 - **The agent's own chat model is in Spending, as a kind of its own.** It is asked outside of any run, so

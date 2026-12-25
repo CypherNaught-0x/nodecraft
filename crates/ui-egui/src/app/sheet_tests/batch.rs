@@ -502,11 +502,12 @@ fn a_possibly_charged_row_keeps_its_note_and_stays_out_of_retry_after_the_queue_
         app.runs.as_ref().is_some_and(|runs| !runs.is_busy() && runs.failure(S, rows[0]).is_some() && runs.failure(S, rows[1]).is_some())
     });
     h.run();
-    assert!(h.query_by_label_contains("may already have been charged").is_some(), "the job ran and failed");
+    assert!(h.query_all_by_label_contains("it may have been charged").next().is_some(), "the job ran and failed");
+    assert!(h.query_by_label_contains("may already have been charged").is_none(), "it is said once");
     assert!(h.query_by_label("Retry 1 failed").is_some(), "only the refused row is retried");
     h.state_mut().runs.as_mut().unwrap().clear_finished();
     h.run();
     assert!(h.state().runs.as_ref().unwrap().jobs().is_empty(), "the queue forgot the jobs");
-    assert!(h.query_by_label_contains("may already have been charged").is_some(), "the note stays");
+    assert!(h.query_all_by_label_contains("it may have been charged").next().is_some(), "the note stays");
     assert!(h.query_by_label("Retry 1 failed").is_some(), "and the row is still left out");
 }
