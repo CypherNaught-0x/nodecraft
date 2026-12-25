@@ -184,6 +184,33 @@ fn a_missing_key_and_a_missing_result_are_both_told_and_neither_twice() {
     }
 }
 
+/// A missing key is one thing to do, for one card or for more than a quote lists.
+#[test]
+fn a_key_that_many_cards_lack_is_told_once() {
+    let mut h = film(RUNWAY, &[], WINDOW);
+    let mut chosen = vec![SEA];
+    let mut changes = Vec::new();
+    for n in 0..120u8 {
+        let id = NodeId::from_bytes([n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        let values = [("model".into(), Value::Text(super::guide::FLUX.into())), ("prompt".into(), Value::Text("A dune".into()))].into();
+        changes.push(h.state().session.kinds().get("generation.image").unwrap().instantiate_instance(id, Default::default(), &values).unwrap());
+        chosen.push(id);
+    }
+    for node in changes {
+        h.state_mut().session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+    }
+    for kind in [RunKind::Generate, RunKind::FromHere] {
+        ask(&mut h, chosen.clone(), kind);
+        assert_eq!(count(&h, "Black Forest Labs needs an API key before this can run"), 1, "{kind:?}");
+        assert_eq!((count(&h, "in the way"), count(&h, "blockers")), (0, 0), "{kind:?}: {:?}", h.state().run_confirm.as_ref().unwrap().told());
+    }
+    // What else is wrong is still said, although it is the last card's.
+    chosen.push(N);
+    ask(&mut h, chosen, RunKind::Generate);
+    assert_eq!((count(&h, "in the way"), count(&h, "blockers")), (1, 0));
+    assert_eq!(count(&h, "“By moonlight” needs a result from “Warmer”, which has none. Run “Warmer” first."), 1);
+}
+
 /// With every paid card bypassed the rest is free, and says so; the bypassed card says that it isn't run.
 #[test]
 fn a_run_whose_only_paid_card_is_bypassed_is_free() {

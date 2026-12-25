@@ -340,7 +340,11 @@ fn blocked_reasons(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<String>
     use nodecraft_exec::planner::{Reason, TargetReason};
     let mut bytes = 0usize;
     let mut out = Vec::new();
-    for blocker in blockers.iter().take(if blockers.len() > 100 { 99 } else { 100 }) {
+    // Cards without a provider come last: what to do about them is one thing, however many they are, and
+    // they mustn't push out what is only said here.
+    let mut ordered: Vec<_> = blockers.iter().collect();
+    ordered.sort_by_cached_key(|blocker| lacks_provider(&blocker.reason));
+    for blocker in ordered.iter().take(if blockers.len() > 100 { 99 } else { 100 }) {
         let (code, text) = match &blocker.reason {
             Reason::NoResult => ("input_unavailable", "an input has no result yet; run the card before it first"),
             Reason::Bypassed => {
@@ -368,10 +372,22 @@ fn blocked_reasons(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<String>
     if out.len() < blockers.len() {
         // Pre-reserved fixed trailer space is within the conservative per-row allowance.
         if bytes + 80 <= BLOCKED_BYTES {
-            out.push(format!("[blockers_omitted]: {} additional blockers", blockers.len() - out.len()));
+            // Marked as the ones it stands for, if they all only lack a provider.
+            let same = if ordered.iter().skip(out.len()).all(|blocker| lacks_provider(&blocker.reason)) { " [endpoint_missing]" } else { "" };
+            out.push(format!("[blockers_omitted]{same}: {} additional blockers", blockers.len() - out.len()));
         }
     }
     out
+}
+
+/// Whether all that is wrong is that no provider is set up for the card.
+fn lacks_provider(reason: &nodecraft_exec::planner::Reason) -> bool {
+    use nodecraft_exec::planner::{Reason, TargetReason};
+    match reason {
+        Reason::ProviderTarget(TargetReason::MissingSelection) => true,
+        Reason::Invalid(_) | Reason::PublicInvalid(_) => reason.validation_message().ends_with(nodecraft_nodes::generation::NO_ROUTE),
+        _ => false,
+    }
 }
 
 /// What the run would read from cards it doesn't run and can't take, or takes as they are (#1258):
