@@ -12,7 +12,7 @@ use super::generate::{Quote, RunKind};
 use super::shell::changed_price::Changed;
 use super::*;
 use crate::card::states::Cost;
-use crate::controls::Price;
+use crate::controls::{self, Price};
 use nodecraft_engine::{generation_catalog::GenerationCatalogStamp, provider_routing::RoutingStamp, run_cmds::quote_ahead};
 use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
@@ -38,7 +38,7 @@ struct Key {
 /// An amount that is neither the most it can be nor a part of the whole is an estimate, and says so.
 pub(super) fn on_card(price: &str) -> Cost {
     match price {
-        "Free" => Cost::Free,
+        controls::FREE => Cost::Free,
         "Unknown price" => Cost::Unknown,
         price if price.ends_with(" so far") || price.starts_with("Up to ") => {
             Cost::Said(price.strip_prefix("Up to ").map_or_else(|| price.to_owned(), |most| format!("up to {most}")))

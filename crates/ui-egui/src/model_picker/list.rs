@@ -290,7 +290,7 @@ fn server_row(ui: &mut egui::Ui, server: &ServerSection, row: Row, lit: bool, lo
         }
         Row::ServerModel(g, e) => {
             let Some(entry) = server.groups.get(g).and_then(|group| group.entries.get(e)) else { return nothing };
-            let free = if entry.unavailable.is_none() { "Free" } else { "" };
+            let free = if entry.unavailable.is_none() { controls::FREE } else { "" };
             let row = ObjectRow {
                 picture: Tile::Letter(&entry.name),
                 name: &entry.name,

@@ -380,7 +380,7 @@ pub(super) fn amounts(totals: impl Iterator<Item = nodecraft_types::Money>, comp
 /// What amounts come to: all of the price when it is `complete`, and at most that when it is `up_to`.
 pub(super) fn price_words(totals: &[String], complete: bool, up_to: bool) -> String {
     match (totals.is_empty(), complete) {
-        (true, true) => "Free".into(),
+        (true, true) => controls::FREE.into(),
         (true, false) => "Unknown price".into(),
         (false, true) if up_to => format!("Up to {}", totals.join(" + ")),
         (false, true) => totals.join(" + "),

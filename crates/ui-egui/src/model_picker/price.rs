@@ -1,5 +1,6 @@
 //! What a model costs, from its catalog rate: in full, and in the two short parts a row has room for.
 //! These are rates, never a run's price: that is quoted when it is started.
+use crate::controls;
 use nodecraft_catalog::{ModelDescriptor, Pricing, pricing::Unit};
 use nodecraft_exec::cost::format_money as amount;
 use nodecraft_types::Money;
@@ -16,7 +17,7 @@ pub(super) fn price_label(model: &ModelDescriptor) -> String {
 
 fn rate(model: &ModelDescriptor) -> String {
     match &model.pricing {
-        Pricing::Free => "Free".into(),
+        Pricing::Free => controls::FREE.into(),
         Pricing::ByUsage { currency } => format!("Usage based ({})", String::from(*currency)),
         Pricing::PerCall { price } => format!("{} / call", amount(price.0)),
         Pricing::PerUnit { unit, price, .. } => format!("{} / {}", amount(price.0), unit_label(*unit)),
@@ -82,7 +83,7 @@ pub(super) fn price_parts(model: &ModelDescriptor) -> [String; 2] {
     };
     let per = |unit: Unit| format!("per {}", unit_label(unit));
     match &model.pricing {
-        Pricing::Free => ["Free".into(), String::new()],
+        Pricing::Free => [controls::FREE.into(), String::new()],
         Pricing::ByUsage { .. } => ["Usage based".into(), String::new()],
         Pricing::PerCall { price } => [bound(price.0, false), "per call".into()],
         Pricing::PerUnit { unit, price, .. } => [bound(price.0, false), per(*unit)],

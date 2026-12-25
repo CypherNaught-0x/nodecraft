@@ -30,7 +30,7 @@ pub use entry::{Entry, entry, entry_buttons, entry_row, fold, note, standing};
 pub use field::{Field, Setting, search_field, setting_row, slider_row};
 pub(crate) use field::{select_all, typed_row};
 pub use part::{PartPress, PartRow, PartTool, part_head};
-pub use price::{KeyState, Price, price_key, price_key_height, price_key_width};
+pub use price::{FREE, KeyState, Price, price_key, price_key_height, price_key_width};
 pub(crate) use rows::TILE_INSET;
 pub use rows::{ChoiceRow, MenuRow, ObjectRow, StartRow, Tile, first_head, name_link, rows_in_view, section_head, section_height, tile};
 pub use scrub::scrubber;

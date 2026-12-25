@@ -193,7 +193,7 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
             (Some(text), _) if step["node"].as_str().is_some_and(|node| up_to.iter().any(|id| id == node)) => format!("up to {text}"),
             (Some(text), _) => text.to_owned(),
             (None, Some(why)) => format!("priced during the run: {why}"),
-            (None, None) => "no charge".to_owned(),
+            (None, None) => "free".to_owned(),
         };
         out.push_str(&format!("  {}  {price}\n", name(&step["node"])));
     }
@@ -203,7 +203,7 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
     let totals: Vec<String> = quote["totals"].as_object().into_iter().flatten().filter_map(|(_, t)| t["text"].as_str().map(str::to_owned)).collect();
     let complete = quote["complete"] == true;
     let total = match (totals.is_empty(), complete) {
-        (true, true) => "No charge".to_owned(),
+        (true, true) => "Free".to_owned(),
         (true, false) => "Unknown price".to_owned(),
         (false, true) if !up_to.is_empty() => format!("up to {}", totals.join(" + ")),
         (false, true) => totals.join(" + "),
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(quote["steps"].as_array().map(Vec::len), Some(1), "{quote}");
         assert!(quote["totals"]["USD"]["micros"].as_u64().is_some_and(|m| m > 0), "{quote}");
         let text = quote_text(&session, CANVAS, &quote);
-        assert!(text.contains("1 step:") && !text.contains("Total: No charge") && !text.contains("Unknown"), "{text}");
+        assert!(text.contains("1 step:") && !text.contains("Total: Free") && !text.contains("Unknown"), "{text}");
     }
 
     #[test]
