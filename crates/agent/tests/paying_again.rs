@@ -20,7 +20,7 @@ use nodecraft_exec::{
 use nodecraft_graph::{Canvas, Change, Project};
 use nodecraft_providers::llm::{ChatResponse, Message, Part, Role, StopReason, Tool};
 use nodecraft_providers::{BoxFuture, Completed, ErrorKind, JobHandle, JobProgress, Output, Provider, ProviderError, ProviderJob, Submission, Usage};
-use nodecraft_types::{CanvasId, Currency, Error, NodeId, ProjectId, Value as Typed};
+use nodecraft_types::{CanvasId, Currency, EdgeId, Error, NodeId, ProjectId, Value as Typed};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 
 const C: CanvasId = CanvasId::from_bytes([1; 16]);
 const WRITER: NodeId = NodeId::from_bytes([2; 16]);
+/// The text the writer works on, and the card that goes on with what it wrote.
+const NOTES: NodeId = NodeId::from_bytes([4; 16]);
+const EDITOR: NodeId = NodeId::from_bytes([5; 16]);
 
 /// Takes every request and bills it; the first reply is lost. It would bill a key it knows once more.
 #[derive(Default)]
@@ -87,7 +90,7 @@ struct Desk {
 
 impl Toolbox for Desk {
     fn tools(&self) -> Vec<Tool> {
-        ["run.quote", "run.start"]
+        ["run.quote", "run.start", "run.from_here", "node.bypass_set"]
             .map(|name| Tool { name: name.into(), description: "a command".into(), input_schema: json!({"type": "object"}), strict: false })
             .into()
     }
@@ -123,8 +126,14 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
         let mut project = Project::new(ProjectId::from_bytes([3; 16]), "Paying again").unwrap();
         Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
         let params = [("model".into(), Typed::Text("fixture.writer".into())), ("prompt".into(), Typed::Text("Describe the sea".into()))].into();
-        let node = kinds.get(nodecraft_nodes::generation::TEXT_KIND).unwrap().instantiate_instance(WRITER, Default::default(), &params).unwrap();
-        Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+        for (id, kind, params) in [
+            (WRITER, nodecraft_nodes::generation::TEXT_KIND, &params),
+            (EDITOR, nodecraft_nodes::generation::TEXT_KIND, &params),
+            (NOTES, "source.text", &[("text".into(), Typed::Text("Waves at dusk".into()))].into()),
+        ] {
+            let node = kinds.get(kind).unwrap().instantiate_instance(id, Default::default(), params).unwrap();
+            Change::AddNode { canvas: C, node }.apply(&mut project).unwrap();
+        }
         let mut resources = Resources::default();
         resources.insert(snapshot.clone());
         resources.insert(snapshot.run_catalog());
@@ -140,18 +149,30 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
         let provider = Arc::new(Forgetful::default());
         let mut routing = ProviderRouting::new();
         let binding = routing.bind_default(provider.clone()).unwrap();
-        routing.select(WRITER, "mock", binding.target()).unwrap();
+        for card in [WRITER, EDITOR] {
+            routing.select(card, "mock", binding.target()).unwrap();
+        }
         let mut session = Session::with_registries(project, Registry::builtins().unwrap(), kinds).unwrap().with_resources(resources).with_services(services);
         session.set_provider_routing(routing).unwrap();
         host.install(&mut session);
+        for (n, from, to) in [(6, NOTES, WRITER), (7, WRITER, EDITOR)] {
+            let out = session.document().canvases()[&C].nodes()[&from].outputs[0].name.clone();
+            let edge = json!({"id": EdgeId::from_bytes([n; 16]), "from": {"node": from, "port": out}, "to": {"node": to, "port": "prompt"}, "order": 0});
+            session.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+        }
         Self { session, host, provider, budget }
     }
 
     /// `run.start` at the price of now, as the model would call it after `run.quote`.
     fn start(&mut self) -> Value {
-        let mut run = json!({"canvas": C, "mode": "selected", "nodes": [WRITER]});
+        self.start_as("selected")
+    }
+
+    /// The same in `mode`, from the writer.
+    fn start_as(&mut self, mode: &str) -> Value {
+        let mut run = json!({"canvas": C, "mode": mode, "nodes": [WRITER]});
         let quote = self.session.dispatch("run.quote", &run).unwrap();
-        run["accept"] = json!({"token": quote["token"], "amounts": {"USD": 10_000}});
+        run["accept"] = json!({"token": quote["token"], "amounts": {"USD": quote["totals"]["USD"]["micros"]}});
         run
     }
 
@@ -174,7 +195,11 @@ inputs = [{ role = "prompt", modality = "text", min = 1, max = 1, inline = true 
 }
 
 fn wants(id: &str, input: Value) -> Result<ChatResponse, ProviderError> {
-    let message = Message { role: Role::Assistant, parts: vec![Part::ToolUse { id: id.into(), name: "run.start".into(), input }] };
+    calls(id, "run.start", input)
+}
+
+fn calls(id: &str, command: &str, input: Value) -> Result<ChatResponse, ProviderError> {
+    let message = Message { role: Role::Assistant, parts: vec![Part::ToolUse { id: id.into(), name: command.into(), input }] };
     Ok(ChatResponse { text: message.text(), message, stop: StopReason::ToolUse, usage: Usage::default() })
 }
 
@@ -220,4 +245,37 @@ fn the_agent_doesnt_buy_a_possibly_charged_request_again_without_a_yes() {
         let charges: Vec<_> = desk.budget.log.lock().unwrap().entries().map(|entry| entry.status).collect();
         assert_eq!(charges, [Charge::Unresolved, Charge::Actual], "{mode:?}: each with a charge of its own");
     }
+}
+
+/// Past the card nothing is bought twice and a run needs no yes in auto mode; once the agent switches it back,
+/// the run from it does.
+#[test]
+fn a_bypass_and_a_run_from_here_are_no_way_round_the_yes() {
+    let mut desk = Desk::new();
+    let budget = BTreeMap::from([(Currency::USD, 1_000_000)]);
+    let mut agent = Agent::new(Config { model: "fixture".into(), mode: Mode::Auto, budget, max_tokens: None });
+    let Next::Send(ticket, _) = agent.ask("Write it", &Focus::default(), &desk).unwrap() else { panic!("it asks the model") };
+    let start = desk.start_as("from_here");
+    let Next::Send(ticket, _) = agent.on_reply(ticket, wants("1", start), &mut desk) else { panic!("the first run starts") };
+    desk.finish();
+    assert_eq!(desk.billed(), 1, "the writer's reply is lost, and the editor waits for it");
+
+    let bypass = |on: bool| json!({"canvas": C, "nodes": [WRITER], "bypassed": on});
+    let Next::Send(ticket, _) = agent.on_reply(ticket, calls("2", "node.bypass_set", bypass(true)), &mut desk) else { panic!("an edit") };
+    let start = desk.start_as("from_here");
+    let Next::Send(ticket, _) = agent.on_reply(ticket, wants("3", start), &mut desk) else { panic!("the editor alone runs without a yes") };
+    desk.finish();
+    assert_eq!(desk.billed(), 2);
+
+    let Next::Send(ticket, _) = agent.on_reply(ticket, calls("4", "node.bypass_set", bypass(false)), &mut desk) else { panic!("an edit") };
+    let look = json!({"canvas": C, "nodes": [WRITER]});
+    let Next::Send(ticket, _) = agent.on_reply(ticket, calls("5", "run.from_here", look), &mut desk) else { panic!("a price is only read") };
+    let start = desk.start_as("from_here");
+    assert_eq!(agent.on_reply(ticket, wants("6", start), &mut desk), Next::Approval);
+    let said: Vec<_> = asked(&agent).lines.into_iter().map(|line| line.text).collect();
+    assert!(said[0].starts_with("Runs 2 cards: ") && said[1].starts_with("Buys 1 request again that may already have been charged."), "{said:?}");
+    assert_eq!((said.len(), desk.billed()), (2, 2), "nothing is bought before the yes");
+    assert!(matches!(agent.approve(&mut desk), Next::Send(..)));
+    desk.finish();
+    assert_eq!(desk.billed(), 4);
 }

@@ -76,14 +76,23 @@ impl nodecraft_providers::Provider for Lossy {
 
 /// What `quote` says in a program of its own: the quote, and the same in words.
 fn quoted(settings: &Path) -> (Value, String) {
+    quoted_as(settings, false, false)
+}
+
+/// The same with `--from-here`, and with `--bypass` for the card itself.
+fn quoted_as(settings: &Path, from_here: bool, bypassed: bool) -> (Value, String) {
     let dir = tempfile::tempdir().unwrap();
     let config = paid_config(dir.path());
     let (target, rows) = prompted(dir.path(), &config, &[vec!["fox"]]);
     let mut session = session(&target, &rows[0], Services::default()).unwrap();
     let wanted = targets(&session, &target).unwrap();
-    crate::quote::prepare(&mut session, target.canvas, &wanted, &mut |_| Ok(Arc::new(paints()) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
+    if bypassed {
+        session.dispatch("node.bypass_set", &json!({"canvas": target.canvas, "nodes": wanted, "bypassed": true})).unwrap();
+    }
+    let cards = || if from_here { crate::quote::Cards::FromHere(&wanted) } else { (&wanted).into() };
+    crate::quote::prepare(&mut session, target.canvas, cards(), &mut |_| Ok(Arc::new(paints()) as Arc<dyn nodecraft_providers::Provider>)).unwrap();
     crate::run::show_caps_in(&mut session, Ok(settings.to_path_buf()));
-    let quote = crate::quote::quote(&mut session, target.canvas, &wanted).unwrap();
+    let quote = crate::quote::quote(&mut session, target.canvas, cards()).unwrap();
     let text = crate::quote::quote_text(&session, target.canvas, &quote);
     (quote, text)
 }
@@ -112,6 +121,12 @@ fn a_request_an_earlier_program_lost_is_warned_of_before_it_is_bought_again() {
     let (quote, text) = quoted(settings.path());
     assert_eq!(quote["may_pay_again"][0]["requests"], 1, "{quote}");
     assert!(text.contains(WARNED), "{text}");
+    // From the card on it is the same card, and a bypassed one buys nothing.
+    for bypassed in [false, true] {
+        let (quote, text) = quoted_as(settings.path(), true, bypassed);
+        let warns = (quote["may_pay_again"] != json!([]), text.contains(WARNED));
+        assert_eq!(warns, (!bypassed, !bypassed), "bypassed {bypassed}: {text}");
+    }
     assert_eq!(files(settings.path()), before, "a price changes nothing");
 
     let mut command = Command::new(std::env::current_exe().unwrap());

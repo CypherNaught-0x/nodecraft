@@ -469,3 +469,82 @@ fn a_run_from_here_past_a_bypassed_card_goes_on_with_a_higher_limit() {
     assert_eq!((f.meter.of("reader 1"), f.meter.of("film 1"), f.spent()), (1, 1, 2 * EACH));
     assert!(!stale(&f, FILM) && !stale(&f, READER));
 }
+
+/// What is open about the film's charge: the cards that may have been charged, and what the quote of a run in
+/// `mode` from `nodes` says it buys again and asks for again.
+fn doubts(f: &mut Limited, mode: &str, nodes: &[NodeId]) -> (bool, Json, Json) {
+    let film = (C, FILM);
+    assert_eq!(f.host.open_charges().contains(&film), f.host.possibly_charged().contains(&film));
+    let quoted = f.s.dispatch("run.quote", &json!({"canvas": C, "mode": mode, "nodes": nodes})).unwrap();
+    (f.host.open_charges().contains(&film), quoted["may_pay_again"].clone(), quoted["asked_again"].clone())
+}
+
+/// A result that comes for the other side of a bypass, or is held while its project is closed and the card
+/// before it is bypassed meanwhile, was paid for like any other, however it gets onto its card: nothing is left
+/// open about it.
+#[test]
+fn a_result_for_the_other_side_of_a_bypass_leaves_no_doubt_about_its_charge() {
+    for closed in [false, true] {
+        let mut f = told_film();
+        *f.meter.slow.lock().unwrap() = true;
+        f.start(&[FILM], None);
+        while f.meter.billed() < 1 {
+            f.host.pump(&mut f.s);
+        }
+        switch(&mut f, SWAP, true);
+        *f.meter.slow.lock().unwrap() = false;
+        if closed {
+            let mut other = Session::new(Project::new(ProjectId::from_bytes([72; 16]), "Other").unwrap()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while f.host.is_busy() {
+                f.host.pump(&mut other);
+                assert!(Instant::now() < deadline, "the run never finished");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let held = f.host.held_results();
+            assert!(held.len() == 1 && held[0].paid, "{held:?}");
+            assert_eq!(doubts(&mut f, "selected", &[FILM]), (false, json!([]), json!([])));
+            // By hand, on the side it wasn't made for.
+            f.s.dispatch("run.held_retry", &json!({"id": held[0].id})).unwrap();
+        }
+        f.settle();
+        assert!(f.host.held_results().is_empty() && results(&f, FILM).len() == 1, "closed: {closed}");
+        for bypassed in [true, false] {
+            switch(&mut f, SWAP, bypassed);
+            assert_eq!(doubts(&mut f, "selected", &[FILM]), (false, json!([]), json!([])), "closed: {closed}, bypassed: {bypassed}");
+        }
+        assert!(!stale(&f, FILM));
+        assert_eq!((f.meter.billed(), f.spent()), (1, EACH));
+    }
+}
+
+/// A lost request is told alike on either side of a bypass, also in a run from the card before; a bypassed card
+/// buys nothing, so there is nothing to say of it until it is back.
+#[test]
+fn a_lost_request_is_told_of_the_cards_that_run_whatever_is_bypassed() {
+    let mut f = told_film();
+    f.meter.lose("film 1", Lost::Reply);
+    f.run(&[FILM], None);
+    let again = json!([{"node": FILM, "requests": 1}]);
+    for replaced in [false, true] {
+        if replaced {
+            f.host.keys_replaced(&mut f.s, &["mock".to_owned()]);
+        }
+        let told = if replaced { (true, again.clone(), json!([])) } else { (true, json!([]), json!([FILM])) };
+        for bypassed in [true, false] {
+            switch(&mut f, SWAP, bypassed);
+            for (mode, from) in [("selected", FILM), ("from_here", SWAP), ("from_here", FILM), ("pending", FILM)] {
+                assert_eq!(doubts(&mut f, mode, &[from]), told, "{mode}, replaced: {replaced}, bypassed: {bypassed}");
+            }
+        }
+        // The film itself: the charge stays open, and no run pays for it.
+        switch(&mut f, FILM, true);
+        for (mode, from) in [("from_here", SWAP), ("pending", FILM)] {
+            assert_eq!(doubts(&mut f, mode, &[from]), (true, json!([]), json!([])), "{mode}, replaced: {replaced}");
+        }
+        switch(&mut f, FILM, false);
+    }
+    *f.meter.lost.lock().unwrap() = None;
+    assert_eq!((f.run(&[FILM], None), f.meter.billed()), (1, 2), "bought again, as it said");
+    assert_eq!(doubts(&mut f, "selected", &[FILM]).1, json!([]));
+}
