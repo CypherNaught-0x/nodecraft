@@ -12,6 +12,7 @@ fn free() -> String {
 fn dune(catalog: &str, make: Make) -> Harness<'static, NodeCraftApp> {
     let mut h = scene_in(catalog, "mock-square", make, |_, _| {});
     let app = h.state_mut();
+    app.key_accounts.remember(&nodecraft_engine::secrets::Account::new("mock").unwrap());
     for (command, params) in [
         ("node.title", json!({"canvas": C, "id": N, "title": "Dune at dusk"})),
         (

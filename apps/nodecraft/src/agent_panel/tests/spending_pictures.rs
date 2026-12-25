@@ -4,6 +4,14 @@ use super::*;
 use egui_kittest::Harness;
 use nodecraft_ui_egui::theme::ThemeKind;
 
+/// The window as it is with a folder for its files and a key for `provider`.
+fn window(ctx: &egui::Context, dir: &std::path::Path, store: nodecraft_engine::settings::SettingsStore, provider: &str) -> NodeCraftApp {
+    let storage = nodecraft_ui_egui::app::storage::StorageSetup { recovery: dir.join("recovery/session.journal"), locks: None, open: None };
+    let mut app = NodeCraftApp::with_settings_and_storage(ctx, store, Some(storage)).unwrap();
+    app.key_accounts.remember(&nodecraft_engine::secrets::Account::new(provider).unwrap());
+    app
+}
+
 #[test]
 #[ignore = "pictures to look at; NODECRAFT_SHOTS names the folder"]
 fn pictures_of_what_the_agent_costs() {
@@ -15,7 +23,7 @@ fn pictures_of_what_the_agent_costs() {
         let (mut store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf()));
         store.update(|all| all.agent = settings.clone());
         let ctx = egui::Context::default();
-        let mut app = NodeCraftApp::with_settings(&ctx, store).unwrap();
+        let mut app = window(&ctx, dir.path(), store, "anthropic");
         let picture = std::env::var_os("NODECRAFT_SAMPLE_PICTURE").map(|file| std::fs::read(file).unwrap());
         if let Some(bytes) = &picture {
             let files = [nodecraft_engine::import::Incoming { name: "Dune reference.png", bytes }];
@@ -63,7 +71,7 @@ fn pictures_of_what_the_agent_asks_before_paying_again() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf()));
         let ctx = egui::Context::default();
-        let mut app = NodeCraftApp::with_settings(&ctx, store).unwrap();
+        let mut app = window(&ctx, dir.path(), store, "fal");
         let (canvas, card) = (app.canvas, NodeId::from_bytes([0x31; 16]));
         app.session.dispatch("node.create", &json!({"canvas": canvas, "id": card, "kind": "generation.image", "pos": {"x": 0.0, "y": 180.0}})).unwrap();
         let mut model = json!({"canvas": canvas, "nodes": [card], "model": "fal.ideogram-v3"});
