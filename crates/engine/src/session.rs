@@ -1935,7 +1935,16 @@ impl Session {
                     return Err(invalid("command must return a nonempty changeset"));
                 }
                 let gesture = move_key(&changes, gesture)?;
-                let staged = self.stage(source, &changes, &mut observation)?;
+                let mut staged = self.stage(source, &changes, &mut observation)?;
+                // A card given a model that its LiteLLM key doesn't offer gets one that does (#1282).
+                let recorded = if remote { None } else { crate::model_catalogs::recording(&self.resources, source, &staged.document, &changes) };
+                let changes = match recorded {
+                    Some(recorded) => {
+                        staged = self.stage(source, &recorded, &mut observation)?;
+                        recorded
+                    }
+                    None => changes,
+                };
                 self.validate_actual_redo(staged.actual_redo.as_ref(), assets)?;
                 let (document, inverse) = (staged.document, staged.inverse);
                 // Graph canonical sizing includes the operation array. History stores the full

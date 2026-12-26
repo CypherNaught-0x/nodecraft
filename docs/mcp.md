@@ -408,8 +408,12 @@ catalog's models name (the checkpoints the ComfyUI server in settings has, #529)
 bridge to the desktop app it works, while the standalone CLI reports it unavailable.
 
 **LiteLLM models:** `models.catalog_refresh` asks the host to read which models the LiteLLM server in
-settings offers and returns `{pending: id}`; `models.catalog_status` says how many it offers for text
-and image cards and what went wrong. They are `litellm.<name>` models from then on. As with option
+settings and those of the named LiteLLM keys offer and returns `{pending: id}`; `models.catalog_status`
+says how many they offer for text and image cards and what went wrong, in all and for each key under
+`last.sources` (`key` is `null` for the main one). Answers come server by server: a refresh is done
+once `last.id` has reached its id and `last.pending` is false. They are `litellm.<name>` models from then
+on. Giving a card one that its key doesn't offer also records a key that does, as `provider.key.use` would; a run of a
+card whose key doesn't offer its model is refused with a `[provider_key]` reason (#1282). As with option
 lists, only the desktop app reads them on request.
 
 **ComfyUI workflows:** `comfy.workflow.import` places a ComfyUI workflow file (API or UI

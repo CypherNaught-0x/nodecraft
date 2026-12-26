@@ -3394,7 +3394,7 @@ impl NodeCraftApp {
         self.start_at_once.forget_press();
         // Another key may use other models.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(lists) = self.model_lists.as_ref().filter(|_| accounts.iter().any(|account| account == crate::keys::LITELLM_ACCOUNT)) {
+        if let Some(lists) = self.model_lists.as_ref().filter(|_| accounts.iter().any(|account| crate::keys::is_litellm(account))) {
             lists.refresh();
         }
         if let Some(confirm) = &mut self.run_confirm {

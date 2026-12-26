@@ -38,13 +38,13 @@ pub(super) fn kept_in(free: Rect, rect: Rect) -> Pos2 {
 
 impl NodeCraftApp {
     /// Is any way to generate set up: a stored API key account, a ComfyUI server, a LiteLLM proxy
-    /// or a provider's own base URL (a local server needs no key)?
+    /// (also one of a named key) or a provider's own base URL (a local server needs no key)?
     pub(super) fn providers_ready(&self) -> bool {
         if !self.key_accounts.accounts().is_empty() {
             return true;
         }
         let settings = self.provider_settings();
-        !settings.comfy_servers().is_empty() || settings.litellm_url.as_deref().is_some_and(|url| !url.trim().is_empty()) || !settings.base_urls.is_empty()
+        !settings.comfy_servers().is_empty() || nodecraft_engine::model_catalogs::is_set_up(&settings) || !settings.base_urls.is_empty()
     }
 
     /// [`Self::providers_ready`], looked up at most once a second: settings are cloned to answer it.

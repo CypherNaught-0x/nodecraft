@@ -853,6 +853,8 @@ impl Runs {
         };
         // A technique node runs the nodes inlined for it.
         reached.extend(inner.iter().filter(|(_, owner)| reached.contains(owner)).map(|(id, _)| *id).collect::<Vec<_>>());
+        // A card whose key doesn't offer its model says so, before its provider is asked for a server.
+        nodecraft_engine::model_catalogs::check_keys(session, canvas, &reached)?;
         let needed: BTreeSet<String> = reached.iter().filter_map(|node| adapters.get(node).cloned()).collect();
         let mut pending = BTreeSet::new();
         let mut unready = Vec::new();

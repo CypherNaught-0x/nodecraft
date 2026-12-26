@@ -210,7 +210,8 @@ impl<'a> Importer<'a> {
             return self.plain();
         }
         let destination = self.catalog.model(kind, id).ok_or_else(|| invalid("that model is unavailable"))?;
-        let node = migrate(self.catalog, &blank_copy(&self.base.node, self.base.node.id), previous, destination)?.node;
+        let mut node = migrate(self.catalog, &blank_copy(&self.base.node, self.base.node.id), previous, destination)?.node;
+        crate::model_catalogs::rekey(self.c.resources, &self.base.node, &mut node);
         // The references every row has must have somewhere to go.
         let mut wired: BTreeMap<&str, usize> = BTreeMap::new();
         for wire in &self.base.wires {

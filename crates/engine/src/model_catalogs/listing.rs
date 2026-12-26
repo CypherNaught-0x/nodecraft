@@ -176,6 +176,10 @@ pub struct Models {
     pub skipped: usize,
     /// Of those offered, how many had their kind told from their name.
     pub guessed: usize,
+    /// The ids of those.
+    pub(super) unsure: BTreeSet<String>,
+    /// Models beyond the most that are ever offered; they aren't kept.
+    pub(super) over: usize,
 }
 
 pub(super) fn models(names: &[String], details: &Details) -> Models {
@@ -192,11 +196,16 @@ pub(super) fn models(names: &[String], details: &Details) -> Models {
             found.skipped += 1;
             continue;
         };
-        match kind {
-            Kind::Image => found.image += 1,
-            _ => found.text += 1,
-        }
+        let count = if kind == Kind::Image { &mut found.image } else { &mut found.text };
+        *count += 1;
         found.guessed += usize::from(guessed);
+        if *count > super::MAX_LISTED {
+            found.over += 1;
+            continue;
+        }
+        if guessed {
+            found.unsure.insert(model.id.clone());
+        }
         found.models.push(model);
     }
     found

@@ -454,6 +454,8 @@ fn built(adapter: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
                 .ok_or_else(|| {
                     let why = if cfg!(target_arch = "wasm32") {
                         "open Providers and save the LiteLLM server address; allow this page's origin in the server's CORS settings"
+                    } else if crate::model_catalogs::is_set_up(env.settings) {
+                        "this card runs on the main key, which has no server. Choose one of your named LiteLLM keys in the card's menu, under API key"
                     } else {
                         "add the LiteLLM server's address in API keys"
                     };

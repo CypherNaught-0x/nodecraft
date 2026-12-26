@@ -11,8 +11,10 @@ impl NodeCraftApp {
         if self.keys.open {
             let settings = self.store.is_some().then(|| self.provider_settings());
             self.keys.sync_endpoints(settings.as_ref());
-            let reading = self.model_lists.as_ref().is_some_and(super::model_lists::ListFetcher::is_waiting);
-            self.keys.sync_litellm(settings.as_ref().filter(|_| self.model_lists.is_some()), reading);
+            let lists = self.model_lists.as_ref();
+            let waiting = lists.is_some_and(super::model_lists::ListFetcher::is_waiting);
+            let reading = lists.map(super::model_lists::ListFetcher::reading).unwrap_or_default();
+            self.keys.sync_litellm(settings.as_ref().filter(|_| lists.is_some()), waiting, reading);
         }
         self.keys.waiting = self.waits_for_keys();
         let changes = self.keys.show(ctx, &mut self.session, &self.key_accounts, t);
