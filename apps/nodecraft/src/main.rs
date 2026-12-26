@@ -5,6 +5,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use nodecraft_engine::build_info::{APP_ID, APP_NAME};
 use std::process::ExitCode;
 
 mod agent_panel;
@@ -13,10 +14,6 @@ mod mcp_server;
 mod shell;
 mod storage_window;
 mod video_tools;
-
-/// Stable application id: the Wayland app id and X11 WM class, which must match the `.desktop`
-/// file name (packaging/linux) so the desktop finds the icon; also the macOS bundle id.
-const APP_ID: &str = "io.github.cyphernaught0x.nodecraft";
 
 /// The command line: `[--control [--root <folder>]… [--read-root <folder>]…] [--version] [--wait-for <pid>] [--finish-update <msi> <blake3> <exe>] [--perf-run <out.json>] [--join] [project]`.
 #[derive(Debug, Default, PartialEq)]
@@ -153,8 +150,9 @@ fn start(args: Args, diagnostics: &nodecraft_engine::diagnostics::Diagnostics) -
     nodecraft_engine::text_fonts::warm();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            // Must match the `.desktop` file's name (packaging/linux) so the desktop finds the icon.
             .with_app_id(APP_ID)
-            .with_title("NodeCraft")
+            .with_title(APP_NAME)
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([640.0, 400.0])
             .with_drag_and_drop(true),
@@ -163,11 +161,11 @@ fn start(args: Args, diagnostics: &nodecraft_engine::diagnostics::Diagnostics) -
     };
     let log = diagnostics.clone();
     let result = eframe::run_native(
-        "NodeCraft",
+        APP_NAME,
         options,
         Box::new(|cc| {
             // ⌘Q asks the app first, like the close button (macOS; no-op elsewhere).
-            if let Err(e) = craft_quit::install_app_menu(&cc.egui_ctx, "NodeCraft") {
+            if let Err(e) = craft_quit::install_app_menu(&cc.egui_ctx, APP_NAME) {
                 log::warn!("macOS app menu not installed, ⌘Q quits without asking: {e}");
             }
             let (mut store, report) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Auto);

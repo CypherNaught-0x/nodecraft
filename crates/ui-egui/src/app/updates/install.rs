@@ -26,7 +26,7 @@
 //! on `instances.lock` in the updates folder ([`Instance`]), since another copy's staged update
 //! or the old bundle it still runs from look the same. Only names this module makes are ever
 //! removed.
-use nodecraft_engine::build_info::VERSION;
+use nodecraft_engine::build_info::{CHANNEL, Channel, VERSION};
 use nodecraft_engine::update_install::Downloaded;
 use nodecraft_types::{Error, ErrorKind};
 use serde::{Deserialize, Serialize};
@@ -66,8 +66,12 @@ pub(crate) enum Kind {
     },
 }
 
-/// How this copy is installed, or why it can't update itself.
-pub(crate) fn detect() -> Result<Kind, String> {
+/// How this copy is installed, or why it can't update itself. Staging and swapping both need the
+/// [`Kind`], so a dev channel build, which never gets one, can't be replaced by a release.
+pub(crate) fn detect(channel: Channel) -> Result<Kind, String> {
+    if channel.is_dev() {
+        return Err("NodeCraft Dev is updated by installing it again from a checkout".into());
+    }
     let exe = std::env::current_exe().map_err(|e| format!("NodeCraft can't tell where it is installed ({e})"))?;
     if cfg!(target_os = "macos") {
         let bundle = exe.parent().and_then(Path::parent).and_then(Path::parent).filter(|b| b.extension().is_some_and(|e| e == "app"));
@@ -690,6 +694,11 @@ fn hold_checked(msi: &Path, blake3: &str) -> Result<std::fs::File, String> {
 /// a copy of the app from the updates folder, so the MSI can replace the installed executable.
 /// The MSI is run only while it is still the one the feed signed.
 pub fn finish_update(msi: &Path, blake3: &str, exe: &Path, pid: &str, project: Option<&Path>, control: bool, roots: (&[PathBuf], &[PathBuf])) {
+    // A dev channel build never starts this helper; run by hand it must not install a release.
+    if CHANNEL.is_dev() {
+        log::error!("NodeCraft Dev doesn't install releases");
+        return;
+    }
     let (read, write) = roots;
     wait_for_exit(pid);
     let to = msi.file_stem().map(|stem| stem.to_string_lossy().trim_start_matches("nodecraft-").to_owned()).unwrap_or_default();

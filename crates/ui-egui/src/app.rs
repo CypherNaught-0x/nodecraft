@@ -946,8 +946,9 @@ impl NodeCraftApp {
             }
         };
         // Updates are staged in, and their outcome recorded in, the settings folder (#540).
-        let mut updates = match updates::UpdateChecker::new(&mut services, store.dir().map(|d| d.join("updates"))) {
-            Ok(checker) => Some(checker),
+        let channel = nodecraft_engine::build_info::CHANNEL;
+        let mut updates = match updates::UpdateChecker::for_channel(channel, &mut services, store.dir().map(|d| d.join("updates"))) {
+            Ok(checker) => checker,
             Err(e) => {
                 log::warn!("updates can't be checked: {}", e.message);
                 None
