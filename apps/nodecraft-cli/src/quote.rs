@@ -196,6 +196,15 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
             (None, None) => "free".to_owned(),
         };
         out.push_str(&format!("  {}  {price}\n", name(&step["node"])));
+        // Something to go by, never this run's price.
+        let known = quote["usual"].as_array().into_iter().flatten().find(|known| step["price"].is_null() && known["node"] == step["node"]);
+        if let Some(last) = known.and_then(|known| known["last"]["text"].as_str()) {
+            let least = if known.is_some_and(|known| known["last"]["whole"] == true) { "" } else { "at least " };
+            out.push_str(&format!("    its last run cost {least}{last}\n"));
+        }
+        if let Some(listed) = known.and_then(|known| known["listed"]["text"].as_str()) {
+            out.push_str(&format!("    your LiteLLM server's list price, not a quote: {listed}\n"));
+        }
     }
     if u64::try_from(steps.len()).is_ok_and(|n| n < total_steps) {
         out.push_str(&format!("  … and {} more\n", total_steps.saturating_sub(u64::try_from(steps.len()).unwrap_or(0))));
@@ -317,6 +326,22 @@ mod tests {
         assert!(text.contains("Total: up to 0.67 USD so far; some steps are priced during the run\n"), "{text}");
         quote["up_to"] = json!([]);
         assert!(quote_text(&session, CANVAS, &quote).contains("Total: 0.67 USD so far;"));
+    }
+
+    #[test]
+    fn a_step_without_a_price_says_what_is_known_and_the_total_stays_unknown() {
+        let session = Session::new(project(1, "")).unwrap();
+        let mut quote = json!({
+            "steps": [{"node": NODE, "price": null, "unpriced": "usage based"}], "steps_total": 1, "totals": {}, "complete": false, "allowed": true,
+            "usual": [{"node": NODE, "listed": {"text": "0.04 USD per image"}, "last": {"text": "0.0412 USD", "whole": true}}],
+        });
+        let text = quote_text(&session, CANVAS, &quote);
+        assert!(text.contains("    its last run cost 0.0412 USD\n    your LiteLLM server's list price, not a quote: 0.04 USD per image\n"), "{text}");
+        assert!(text.contains("Total: Unknown price\n"), "{text}");
+        quote["usual"][0]["last"]["whole"] = json!(false);
+        assert!(quote_text(&session, CANVAS, &quote).contains("its last run cost at least 0.0412 USD\n"));
+        quote["usual"] = json!([{"node": NODE, "listed": null, "last": null}]);
+        assert!(!quote_text(&session, CANVAS, &quote).contains("cost"));
     }
 
     #[test]
