@@ -47,23 +47,27 @@ impl Http for Server {
 /// The app with settings in `dir`, `store` as its keychain and a fetch thread over `server`, which
 /// reads `memory` for the key.
 pub(in crate::app) fn app(dir: &std::path::Path, store: Arc<dyn SecretStore>, memory: Arc<MemoryStore>, server: Arc<Server>) -> App {
+    let mut h = harness();
+    *h.state_mut() = wired(dir, store, memory, server);
+    h
+}
+
+fn wired(dir: &std::path::Path, store: Arc<dyn SecretStore>, memory: Arc<MemoryStore>, server: Arc<Server>) -> NodeCraftApp {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let (fetcher, mut service) = ListFetcher::spawn(Box::new(move |settings| {
+    let (fetcher, mut service) = ListFetcher::spawn(Box::new(move |settings, tell| {
         let env = HostEnv { keys: memory.as_ref(), http: server.clone(), settings, now_ms: Arc::new(|| 0), progress: None };
-        runtime.block_on(model_catalogs::fetch(&env))
+        runtime.block_on(model_catalogs::fetch_each(&env, tell));
     }))
     .unwrap();
     let mut services = Services::default();
     services.register(SERVICE, move |request| service(request)).unwrap();
     let (worker, results) = KeyWorker::spawn(store).unwrap();
     register_key_worker(&mut services, worker).unwrap();
-    let mut h = harness();
-    let app = h.state_mut();
-    *app = NodeCraftApp::with_services(services).unwrap();
+    let mut app = NodeCraftApp::with_services(services).unwrap();
     app.store = Some(open(Location::Dir(dir.to_path_buf())).0);
     app.model_lists = Some(fetcher);
     app.key_results = Some(results);
-    h
+    app
 }
 
 pub(in crate::app) fn plain(dir: &std::path::Path) -> (App, Arc<MemoryStore>, Arc<Server>) {
@@ -311,9 +315,11 @@ fn a_new_address_without_a_key_says_that_the_stored_one_goes_there() {
 #[test]
 fn an_answer_from_the_address_before_is_dropped() {
     let (gate, held) = std::sync::mpsc::channel::<()>();
-    let (mut lists, _service) = ListFetcher::spawn(Box::new(move |settings| {
+    let (mut lists, _service) = ListFetcher::spawn(Box::new(move |settings, tell| {
         held.recv().unwrap();
-        Fetched { server: model_catalogs::configured(settings), listing: Listing::Failed(Error::new(ErrorKind::Network, "down")) }
+        for source in model_catalogs::sources(settings) {
+            tell(Read { source, listing: Listing::Failed(Error::new(ErrorKind::Network, "down")) });
+        }
     }))
     .unwrap();
     let mut h = harness();
@@ -354,3 +360,6 @@ fn the_keys_panel_offers_litellm_as_a_provider_with_an_address() {
     h.run_steps(8);
     assert!(h.query_by_label("Server address").is_some());
 }
+
+#[path = "named_tests.rs"]
+mod named;

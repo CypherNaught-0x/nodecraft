@@ -30,6 +30,8 @@ impl Routing {
         };
         let (selected, inner) = adapters_of(session, graph, &self.settings)?;
         reached.extend(inner.iter().filter(|(_, owner)| reached.contains(owner)).map(|(id, _)| *id).collect::<Vec<_>>());
+        // A card whose key doesn't offer its model says so, before its provider is asked for a server.
+        nodecraft_engine::model_catalogs::check_keys(session, canvas, &reached)?;
         let needed: BTreeSet<&str> = reached.iter().filter_map(|node| selected.get(node).map(String::as_str)).collect();
         // An empty/local-only estimate must not replace endpoint authority or earlier prices.
         if needed.is_empty() {

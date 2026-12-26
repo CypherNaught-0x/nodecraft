@@ -45,6 +45,7 @@ mod endpoints;
 pub use endpoints::EndpointChange;
 mod litellm;
 mod named;
+pub(crate) use litellm::is_litellm;
 pub use litellm::{ACCOUNT as LITELLM_ACCOUNT, LitellmChange};
 pub use named::NamedChange;
 
@@ -293,14 +294,21 @@ impl KeysPanel {
         accounts.into_iter().cloned().collect()
     }
 
-    /// Whether a key for `account` is on its way to the keychain, so the stored one is about to change.
-    pub(crate) fn is_saving(&self, account: &str) -> bool {
-        self.pending.values().any(|request| request.op == Op::Set && !request.overdue && request.account.as_str() == account)
+    /// Whether a LiteLLM key is on its way to the keychain, so a stored one is about to change.
+    pub(crate) fn is_saving_litellm(&self) -> bool {
+        self.pending.values().any(|request| request.op == Op::Set && !request.overdue && is_litellm(request.account.as_str()))
     }
 
-    /// Whether a new LiteLLM address waits for its key to be saved: none is set meanwhile.
+    /// Whether a new LiteLLM address, or a named LiteLLM key, waits for its key to be saved: none is set
+    /// meanwhile.
     pub(crate) fn litellm_waits(&self) -> bool {
-        self.litellm.is_parked()
+        self.litellm.is_parked() || self.named.waits_for(LITELLM_ACCOUNT)
+    }
+
+    /// Whether a key typed now for `address`, called `name`, has to wait for the read in progress.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn litellm_key_waits(&self, name: Option<&str>, address: &str) -> bool {
+        self.litellm.is_read_elsewhere(name, address)
     }
 
     /// Saves the `key` of the new LiteLLM `address`, once the host has cleared the address `before` in
@@ -551,11 +559,17 @@ impl KeysPanel {
         self.endpoints.take_changes()
     }
 
-    /// Shows the LiteLLM server `settings` name, and whether its models are being read. The host calls
-    /// it each frame the panel is open, where it can save the address; `None` leaves it out.
-    pub fn sync_litellm(&mut self, settings: Option<&nodecraft_engine::settings::ProviderSettings>, reading: bool) {
+    /// Shows the LiteLLM servers `settings` name, whether their models are `waiting` to be read, and which
+    /// servers are being asked now. The host calls it each frame the panel is open, where it can save the
+    /// address; `None` leaves them out.
+    pub fn sync_litellm(
+        &mut self,
+        settings: Option<&nodecraft_engine::settings::ProviderSettings>,
+        waiting: bool,
+        reading: &[nodecraft_engine::model_catalogs::Source],
+    ) {
         match settings {
-            Some(settings) => self.litellm.sync(settings, reading),
+            Some(settings) => self.litellm.sync(settings, waiting, reading),
             None => self.litellm.forget(),
         }
     }
@@ -745,7 +759,7 @@ impl KeysPanel {
         }
         let typed = !self.key.trim().is_empty();
         let empty = if named {
-            self.named.refuses(&own, typed)
+            self.litellm.refuses_named(&own, self.named.typed(&own), self.named.url(), typed).or_else(|| self.named.refuses(&own, typed))
         } else if litellm {
             self.litellm.refuses(typed)
         } else {

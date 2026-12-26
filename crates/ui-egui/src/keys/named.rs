@@ -64,6 +64,16 @@ impl Named {
         self.parked = Some(Parked { entry, before, seq });
     }
 
+    /// Whether an entry for `account`'s provider waits for its key.
+    pub(super) fn waits_for(&self, account: &str) -> bool {
+        self.parked.as_ref().is_some_and(|parked| parked.entry.provider == account)
+    }
+
+    /// The address typed.
+    pub(super) fn url(&self) -> &str {
+        self.url.trim()
+    }
+
     /// Request `seq` was answered: an entry that waited for it is used if its key was `saved`.
     pub(super) fn answered(&mut self, seq: u64, saved: bool) {
         if let Some(parked) = self.parked.take_if(|parked| parked.seq == seq) {

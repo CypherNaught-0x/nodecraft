@@ -245,7 +245,7 @@ Each key's jobs run beside the others' and are followed with it after a restart.
 at its own address. Removing a key removes its entry.
 
 Amazon Bedrock, Comfy Cloud, OpenRouter and ComfyUI servers don't take named keys. Voices and other
-lists a provider gives, and LiteLLM's models, are read with the main key.
+lists a provider gives are read with the main key; [LiteLLM](#litellm)'s models are read with every key.
 
 ### LiteLLM
 
@@ -262,6 +262,18 @@ its own takes the stored key along, which the panel says.
 - **What is read.** `GET /v1/models` for the names the key may use, then `GET /model/info` and, where
   the key may not read that or it leaves a kind out, `GET /model_group/info` for what each model
   makes. None of these cost anything. Redirects aren't followed.
+- **Several keys.** Named LiteLLM keys are read too, each with its own key at its own address (#1282). A
+  main server isn't needed. A model that several keys offer is shown once; if their servers disagree on
+  what it is, the main one counts, then the first in settings, and a key whose server means something else
+  by the name doesn't offer it. A server that is slow or fails hides no other's models, and what was read
+  from it before stays until it is removed or its address changes. The panel says for each key what was
+  read, or why not.
+- **Which key a card gets.** Giving a card a model that its key doesn't offer also gives it a key that does,
+  in the same undo step: the main one if it can, else the first in settings. A key you chose that offers
+  the model stays. Nothing is chosen when a card runs: one whose key doesn't offer its model, as in a
+  project from before, is refused before anything is sent, with the keys to choose from. A Technique
+  carries no key, so its cards run on the main one; to run one on a named key's server, make that server
+  the main one or detach the Technique.
 - **Where models appear.** Chat, completion and responses models on text cards, image generation models
   on image cards, each named as on the server (`litellm.<name>` in projects). Embeddings, speech,
   transcription, video and other kinds have no card that runs them through LiteLLM; the panel says how
@@ -280,7 +292,7 @@ its own takes the stored key along, which the panel says.
 - **When it can't be read**, the panel says why (the server can't be reached, it refused the key, or
   the reply is no model list), and the models read before stay for the session. The models of an
   address that was changed or removed go. Cards keep their model's name either way.
-- **CLI.** A command whose project names a `litellm.` model reads the list first. `serve` doesn't.
+- **CLI.** A command whose project names a `litellm.` model reads the lists of all LiteLLM keys first. `serve` doesn't.
 - **Browser.** The address can be saved in the Providers panel, but the models aren't offered yet.
 
 Select **Azure OpenAI deployment** on a text generation card and enter your exact Azure

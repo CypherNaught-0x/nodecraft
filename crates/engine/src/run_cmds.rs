@@ -336,6 +336,8 @@ const BLOCKED_BYTES: usize = 16 * 1024;
 /// Oversized-media and reshaped-mask reasons listed in a quote, together: each is at most about
 /// 310 bytes (a role is at most 128), so these fit in [`BLOCKED_BYTES`].
 const MAX_RUN_BLOCKS_LISTED: usize = 50;
+/// Cards with a key that doesn't offer their model, listed in a quote.
+const MAX_KEYS_LISTED: usize = 20;
 fn blocked_reasons(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<String> {
     use nodecraft_exec::planner::{Reason, TargetReason};
     let mut bytes = 0usize;
@@ -378,6 +380,24 @@ fn blocked_reasons(blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<String>
         }
     }
     out
+}
+
+/// Why cards among `nodes` can't run on the LiteLLM key they have (#1282), by the card.
+fn wrong_keys(c: &Context<'_>, expanded: &nodecraft_exec::technique::Expanded<'_>, nodes: impl IntoIterator<Item = NodeId>) -> BTreeMap<NodeId, String> {
+    let wrong = crate::model_catalogs::wrong_keys(c.resources, c.document.canvases(), expanded, nodes);
+    wrong.into_iter().take(MAX_KEYS_LISTED).map(|(id, why)| (id, format!("node {} [provider_key]: {why}", expanded.owner(id)))).collect()
+}
+
+/// [`blocked_reasons`], where a card without a provider that has the wrong key says that instead: the
+/// provider it lacks isn't the one to set up.
+fn blocked_with_keys(c: &Context<'_>, expanded: &nodecraft_exec::technique::Expanded<'_>, blockers: &[nodecraft_exec::planner::Blocker]) -> Vec<String> {
+    let lacking: BTreeSet<NodeId> = blockers.iter().filter(|blocker| lacks_provider(&blocker.reason)).map(|blocker| blocker.node).collect();
+    // What is wrong with a card inside a Technique is said of the Technique's card.
+    let inside = expanded.inner.iter().filter(|(_, owner)| lacking.contains(owner)).map(|(id, _)| *id);
+    let wrong = wrong_keys(c, expanded, lacking.iter().copied().chain(inside));
+    let said: BTreeSet<NodeId> = wrong.keys().map(|id| expanded.owner(*id)).collect();
+    let others: Vec<_> = blockers.iter().filter(|blocker| !(lacks_provider(&blocker.reason) && said.contains(&blocker.node))).cloned().collect();
+    wrong.into_values().chain(blocked_reasons(&others)).collect()
 }
 
 /// Whether all that is wrong is that no provider is set up for the card.
@@ -577,7 +597,7 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
         Planned::Blocked(blockers) => {
             // Native hook messages stay private. Built-in/planner validation text is bounded
             // separately; at most one hundred UUID/code records share the report byte cap.
-            let reasons = blocked_reasons(&blockers);
+            let reasons = blocked_with_keys(c, &expanded, &blockers);
             let reads = unread(&blockers);
             return Ok(told.refused(token, reasons, reads, Vec::new(), false));
         }
@@ -588,6 +608,10 @@ fn priced(c: &Context<'_>, p: &RunParams, token: String) -> Result<Priced, Error
     };
     let canvas = &*expanded.canvas;
     crate::generation_catalog::validate_plan(resources, kinds, canvas, run_plan.steps.iter().map(|s| s.node))?;
+    let wrong = wrong_keys(c, &expanded, run_plan.steps.iter().map(|step| step.node));
+    if !wrong.is_empty() {
+        return Ok(told.refused(token, wrong.into_values().collect(), reads, Vec::new(), false));
+    }
     // A job that couldn't send its media would fail after the cost was accepted (#675); a mask
     // over an image that changed shape would stretch its strokes (#546): ask first.
     let oversized = media_size::oversized(&run_plan, c.assets);
@@ -956,7 +980,7 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     nodecraft_exec::admission::measure::canvas(&expanded.canvas)?;
     let plan = match planned {
         Planned::Ready(plan) => plan,
-        Planned::Blocked(blockers) => return Err(invalid(blocked_reasons(&blockers).join("; "))),
+        Planned::Blocked(blockers) => return Err(invalid(blocked_with_keys(c, &expanded, &blockers).join("; "))),
     };
     let reused = reuse.map(reuse::Reuse::all).unwrap_or_default();
     let applied = reuse.filter(|reuse| !reuse.changes.is_empty()).map(|reuse| Changeset::new(reuse.changes.clone()));
@@ -969,6 +993,9 @@ fn run_start(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
         });
     }
     crate::generation_catalog::validate_plan(c.resources, c.kinds, &expanded.canvas, plan.steps.iter().map(|s| s.node))?;
+    if let Some(wrong) = wrong_keys(c, &expanded, plan.steps.iter().map(|step| step.node)).into_values().next() {
+        return Err(invalid(wrong));
+    }
     if let Some(oversized) = media_size::oversized(&plan, c.assets).first() {
         return Err(invalid(oversized.reason(expanded.owner(oversized.node))));
     }

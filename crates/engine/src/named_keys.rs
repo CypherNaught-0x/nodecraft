@@ -281,7 +281,7 @@ pub fn specs() -> Vec<CommandSpec> {
         shortcut: None,
         alternate_shortcuts: &[],
         input_schema: schema,
-        params_doc: "{canvas, id, key: string | null} -> {changed}; picks which of its provider's keys a card's model runs on, by the name it has in settings ([[providers.keys]]), or with null the provider's own. The key itself never goes through here. A card naming a key this computer doesn't have is refused when it runs. One undo step.",
+        params_doc: "{canvas, id, key: string | null} -> {changed}; picks which of its provider's keys a card's model runs on, by the name it has in settings ([[providers.keys]]), or with null the provider's own. Giving a card a model that its LiteLLM key doesn't offer picks one that does by itself (models.catalog_refresh). The key itself never goes through here. A card naming a key this computer doesn't have is refused when it runs. One undo step.",
         enabled,
         run,
     }]

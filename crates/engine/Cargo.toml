@@ -44,6 +44,8 @@ getrandom = { version = "=0.3.4", features = ["wasm_js"] }
 serde_path_to_error.workspace = true
 # Today's date (when a model retires) on the web too, where std's clock panics.
 web-time = "=1.1.0"
+# Several LiteLLM servers' model lists are read at once (#1282).
+futures.workspace = true
 # Element bundles (#765): one library entry and its images in a stored ZIP.
 zip.workspace = true
 

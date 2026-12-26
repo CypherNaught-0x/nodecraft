@@ -113,8 +113,8 @@ pub fn needs(adapter: &str, keys: &KeySettings, settings: &ProviderSettings) -> 
     match adapter {
         // Comfy Cloud runs workflows, not the catalog's models.
         "comfyui" => unless(settings.default_comfy().is_some_and(|server| !server.is_cloud()), Needs::Server),
-        // Its key is optional.
-        "litellm" | "litellm-images" => unless(given(&settings.litellm_url), Needs::Server),
+        // Its main key is optional, and a named one is as good: a card runs on whichever offers its model.
+        "litellm" | "litellm-images" => unless(crate::model_catalogs::is_set_up(settings), Needs::Server),
         "azure-openai" => unless(given(&settings.azure_openai_url), Needs::Setup).or_else(|| unless(has("azure-openai"), Needs::Key)),
         "bedrock" => {
             let key = has("bedrock") || has("bedrock:aws-access-key-id") && has("bedrock:aws-secret-access-key");
@@ -228,6 +228,19 @@ mod tests {
             assert!(ready(adapter, &keys, &settings), "{adapter}");
         }
         assert!(!ready("nobody", &keys, &settings));
+    }
+
+    /// #1282: a server of its own is enough; a named key with none, where there is no main one, isn't.
+    #[test]
+    fn a_named_litellm_key_is_as_good_as_the_main_server() {
+        let named = |url: Option<&str>| ProviderSettings {
+            keys: vec![crate::named_keys::NamedKey { provider: "litellm".into(), name: "studio".into(), url: url.map(Into::into) }],
+            ..Default::default()
+        };
+        for adapter in ["litellm", "litellm-images"] {
+            assert!(looks_ready(adapter, &KeySettings::default(), &named(Some("https://studio.example"))), "{adapter}");
+            assert_eq!(needs(adapter, &KeySettings::default(), &named(None)), Some(Needs::Server), "{adapter}");
+        }
     }
 
     #[test]

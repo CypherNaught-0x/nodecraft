@@ -59,15 +59,28 @@ fn read(wire: &Arc<Wire>) -> Fetched {
     read_with(wire, &at(SERVER), Some(KEY))
 }
 
+fn only(mut fetched: Fetched) -> Listing {
+    assert_eq!((fetched.sources.len(), fetched.read.len()), (1, 1));
+    fetched.read.remove(0).listing
+}
+
+fn main_source(server: &str) -> Source {
+    Source { key: None, server: Some(server.into()) }
+}
+
+fn of_main(server: &str, listing: Listing) -> Fetched {
+    Fetched { sources: vec![main_source(server)], read: vec![Read { source: main_source(server), listing }] }
+}
+
 fn listed(fetched: Fetched) -> Models {
-    match fetched.listing {
+    match only(fetched) {
         Listing::Listed(models) => models,
         other => panic!("{other:?}"),
     }
 }
 
 fn failed(fetched: Fetched) -> Error {
-    match fetched.listing {
+    match only(fetched) {
         Listing::Failed(error) => error,
         other => panic!("{other:?}"),
     }
@@ -234,12 +247,12 @@ fn hostile_lists_are_skipped_entry_by_entry() {
     let found = listed(read(&wire(&[("/v1/models", 200, data), ("/model/info", 200, info)])));
     assert!(found.models.iter().any(|model| model.id == "litellm.fine.model" && model.provider_model == "Fine:Model"));
     let mut session = session();
-    let report = finish(&mut session, 1, Fetched { server: Some(SERVER.into()), listing: Listing::Listed(found) });
+    let report = finish(&mut session, 1, of_main(SERVER, Listing::Listed(found)));
     assert_eq!((report.text, report.error), (1, None), "two names with one id: the first is offered");
 
     let many: Vec<String> = (0..5000).map(|n| format!("image-{n}")).collect();
     let found = listed(read(&wire(&[("/v1/models", 200, names(&many.iter().map(String::as_str).collect::<Vec<_>>()))])));
-    let report = finish(&mut session, 2, Fetched { server: Some(SERVER.into()), listing: Listing::Listed(found) });
+    let report = finish(&mut session, 2, of_main(SERVER, Listing::Listed(found)));
     assert!(report.error.is_none() && report.image > 0 && report.image <= MAX_LISTED && report.left_out > 0, "{report:?}");
 }
 
@@ -253,7 +266,7 @@ fn a_failed_read_keeps_the_models_and_another_server_drops_them() {
     assert!(offers(&session) && report.error.is_some() && report.image == 2, "{report:?}");
     assert_eq!(last(&session).map(|report| report.id), Some(2));
 
-    let elsewhere = Fetched { server: Some("https://other.example".into()), listing: Listing::Failed(Error::new(ErrorKind::Network, "down")) };
+    let elsewhere = of_main("https://other.example", Listing::Failed(Error::new(ErrorKind::Network, "down")));
     finish(&mut session, 3, elsewhere);
     assert!(!offers(&session), "they were another server's");
 
@@ -308,3 +321,6 @@ fn a_host_without_the_service_says_so() {
     assert!(session.dispatch("models.catalog_status", &json!({"extra": 1})).is_err());
     assert_eq!(session.dispatch("models.catalog_status", &json!({})).unwrap()["last"], Value::Null);
 }
+
+#[path = "named_tests.rs"]
+mod named;
