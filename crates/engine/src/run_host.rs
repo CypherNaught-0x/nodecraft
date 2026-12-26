@@ -1208,6 +1208,7 @@ impl RunHost {
     pub fn install(&self, session: &mut Session) {
         *lock(&self.mapping_running) = self.running();
         session.swap_resource(Some(MappingEditGuard { inbox: self.inbox.clone(), running: self.mapping_running.clone() }));
+        self.going(session.document().id()).publish(session);
         self.publish_following();
         self.hear();
         self.hear_last_runs();
@@ -1278,6 +1279,28 @@ impl RunHost {
     pub fn running(&self) -> BTreeSet<(CanvasId, NodeId)> {
         let resumed = self.resumes.live.values().map(|(entry, _)| (entry.canvas, entry.node));
         self.runs.iter().flat_map(|active| active.live.values().map(move |node| (active.canvas, *node))).chain(resumed).collect()
+    }
+
+    /// The runs of `project`'s steps that aren't done.
+    fn going(&self, project: ProjectId) -> crate::run_cmds::Going {
+        let run_of = |key: &str| nodecraft_exec::run::run_of_key(key).map(|(run, _)| run);
+        let mut going = crate::run_cmds::Going::default();
+        for active in self.runs.iter().filter(|active| active.project == project) {
+            let own = run_of(&format!("nodecraft:{}:0", active.id));
+            for job in active.live.keys() {
+                let Some(JobSpec::Generate { node, .. }) = active.run.work(*job) else { continue };
+                // One asked for again is charged to the run that sent it first.
+                let first = active.jobs.live.get(job).and_then(|view| view.charged_as.as_ref()).and_then(|(_, key)| run_of(key));
+                going.steps.extend(own.into_iter().chain(first).map(|run| (*node, run)));
+            }
+        }
+        let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
+        for entry in followed.filter(|entry| entry.project == project) {
+            // The step inside a Technique isn't in the journal; the usage log has it, by this key.
+            going.keys.insert(entry.sent_key());
+            going.steps.extend(run_of(&entry.key).map(|run| (entry.node, run)));
+        }
+        going
     }
 
     /// What the last pump brought that a person who looks elsewhere may want to be called back for.
@@ -1623,6 +1646,7 @@ impl RunHost {
             notices.extend(self.save(false));
         }
         *lock(&self.mapping_running) = self.running();
+        self.going(project).publish(session);
         self.publish_following();
         let waiting = self.parked.iter().filter(|entry| entry.project == project && !entry.stopped);
         let parked = waiting.map(|entry| ((entry.canvas, entry.node), entry.is_paid())).collect();

@@ -155,6 +155,8 @@ impl NodeCraftApp {
             _ => None,
         };
         picker = picker.with_current(exact_ids.iter().filter_map(used).collect(), exact_ids.len());
+        let cards: Vec<_> = exact_ids.iter().filter_map(|id| live.nodes().get(id)).collect();
+        picker = picker.with_list_prices(nodecraft_engine::model_catalogs::for_cards(&self.session, &cards));
         let settings = self.provider_settings();
         let needs = |provider: &str| nodecraft_engine::provider_guide::needs(provider, &self.key_accounts, &settings);
         let setups = crate::model_picker::Setups::of(snapshot.run_catalog().catalog(), needs);

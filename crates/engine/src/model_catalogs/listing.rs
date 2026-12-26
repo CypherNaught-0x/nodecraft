@@ -1,6 +1,6 @@
 //! Turning a LiteLLM proxy's model list into catalog models. The list is untrusted: every field is
 //! bounded and checked, and an entry that doesn't make a valid model is skipped on its own.
-use super::price;
+use super::price::{ListPrice, Rates};
 use nodecraft_catalog::ModelDescriptor;
 use nodecraft_providers::litellm_images;
 use nodecraft_types::{Error, ErrorKind};
@@ -36,9 +36,9 @@ pub(super) enum Kind {
 struct Detail {
     mode: Option<String>,
     endpoints: Vec<String>,
-    /// USD per token, as written.
-    input: Option<Value>,
-    output: Option<Value>,
+    /// It has an entry for what a token of text costs, whatever that says.
+    tokens: bool,
+    prices: Rates,
     reply_tokens: Option<u64>,
     vision: bool,
 }
@@ -51,8 +51,8 @@ impl Detail {
         Self {
             mode: info.get("mode").and_then(text),
             endpoints: info.get("supported_endpoints").and_then(Value::as_array).into_iter().flatten().take(32).filter_map(text).collect(),
-            input: info.get("input_cost_per_token").filter(|value| !value.is_null()).cloned(),
-            output: info.get("output_cost_per_token").filter(|value| !value.is_null()).cloned(),
+            tokens: ["input_cost_per_token", "output_cost_per_token"].iter().any(|field| info.get(field).is_some_and(|value| !value.is_null())),
+            prices: Rates::read(info),
             reply_tokens: info.get("max_output_tokens").and_then(whole),
             // Only `true` says anything: LiteLLM writes `false` for what it doesn't know as well.
             vision: info.get("supports_vision").and_then(Value::as_bool) == Some(true),
@@ -63,8 +63,9 @@ impl Detail {
         Self {
             mode: self.mode.or_else(|| other.mode.clone()),
             endpoints: if self.endpoints.is_empty() { other.endpoints.clone() } else { self.endpoints },
-            input: self.input.or_else(|| other.input.clone()),
-            output: self.output.or_else(|| other.output.clone()),
+            tokens: self.tokens || other.tokens,
+            // All of one deployment's: rates of two together would be nobody's price.
+            prices: if self.prices.is_empty() { other.prices.clone() } else { self.prices },
             reply_tokens: self.reply_tokens.or(other.reply_tokens),
             vision: self.vision || other.vision,
         }
@@ -72,7 +73,7 @@ impl Detail {
     /// Whether it says that this is a chat model rather than nothing: `/model_group/info` answers
     /// `chat` for a model LiteLLM doesn't know, which then has no price per token either.
     fn says_chat(&self) -> bool {
-        self.input.is_some() || self.output.is_some() || self.reply_tokens.is_some()
+        self.tokens || self.reply_tokens.is_some()
     }
 }
 
@@ -178,6 +179,8 @@ pub struct Models {
     pub guessed: usize,
     /// The ids of those.
     pub(super) unsure: BTreeSet<String>,
+    /// What the server lists its models at, by its own names for them.
+    pub(super) prices: BTreeMap<String, ListPrice>,
     /// Models beyond the most that are ever offered; they aren't kept.
     pub(super) over: usize,
 }
@@ -206,6 +209,8 @@ pub(super) fn models(names: &[String], details: &Details) -> Models {
         if guessed {
             found.unsure.insert(model.id.clone());
         }
+        let price = detail.and_then(|detail| if kind == Kind::Image { detail.prices.of_images() } else { detail.prices.of_text(detail.vision) });
+        found.prices.extend(price.map(|price| (name.clone(), price)));
         found.models.push(model);
     }
     found
@@ -234,9 +239,10 @@ fn shown(text: &str, max: usize) -> Option<String> {
     (!cut.is_empty()).then_some(cut)
 }
 
-fn description(cost: &str, guessed: bool) -> Option<String> {
+/// What a server lists a model at isn't told here: another key's server may list the same one at another.
+fn description(guessed: bool) -> Option<String> {
     let unsure = if guessed { " The server didn't say what this model makes, so NodeCraft went by its name." } else { "" };
-    shown(&format!("Served by your LiteLLM server. {cost}{unsure}"), MAX_DESCRIPTION)
+    shown(&format!("Served by your LiteLLM server. What a run costs is known only once it reports it.{unsure}"), MAX_DESCRIPTION)
 }
 
 fn descriptor(value: Value) -> Option<ModelDescriptor> {
@@ -245,34 +251,22 @@ fn descriptor(value: Value) -> Option<ModelDescriptor> {
     Some(model)
 }
 
-const UNPRICED: &str = "Its price is known only once a run reports it.";
-
 fn prompt() -> Value {
     json!({"role": "prompt", "modality": "text", "min": 1, "max": 1, "inline": true})
 }
 
-/// A chat model on a text card. What the server says a token costs is told, but prices no quote: it is
-/// the server's own bookkeeping (docs/decisions/2026-11-03-custom-endpoint-cost.md).
+/// A chat model on a text card. What the server says a token costs prices no quote: it is the server's
+/// own bookkeeping (docs/decisions/2026-11-03-custom-endpoint-cost.md).
 fn chat(name: &str, detail: &Detail, guessed: bool) -> Option<ModelDescriptor> {
     let max = detail.reply_tokens.filter(|n| *n > 0).map_or(MAX_REPLY_TOKENS, |n| n.min(MAX_REPLY_TOKENS));
-    let price = |value: &Option<Value>| value.as_ref().and_then(price::per_thousand_tokens);
-    let rates = price(&detail.input).zip(price(&detail.output)).filter(|(input, output)| input.0.micros > 0 || output.0.micros > 0);
     let mut modes = vec![json!({"id": "text-to-text", "output": "text", "inputs": [prompt()]})];
     if detail.vision {
         let image = json!({"role": "image", "modality": "image", "min": 1, "max": MAX_CHAT_IMAGES});
         modes.push(json!({"id": "image-to-text", "output": "text", "inputs": [prompt(), image]}));
     }
-    let cost = match rates {
-        Some((input, output)) => format!(
-            "It lists {} per million input tokens and {} per million output tokens. {UNPRICED}",
-            price::per_million_label(input),
-            price::per_million_label(output)
-        ),
-        None => UNPRICED.to_owned(),
-    };
     descriptor(json!({
         "id": catalog_id(name)?, "provider": "litellm", "provider_model": name,
-        "label": shown(name, MAX_LABEL)?, "description": description(&cost, guessed)?,
+        "label": shown(name, MAX_LABEL)?, "description": description(guessed)?,
         "latency_s": 20, "quality": LISTED_TIER, "modes": modes,
         "pricing": {"type": "by_usage", "currency": "USD"},
         "params": {"params": [{
@@ -294,7 +288,7 @@ fn image(name: &str, guessed: bool) -> Option<ModelDescriptor> {
     };
     descriptor(json!({
         "id": catalog_id(name)?, "provider": litellm_images::ID, "provider_model": name,
-        "label": shown(name, MAX_LABEL)?, "description": description(UNPRICED, guessed)?,
+        "label": shown(name, MAX_LABEL)?, "description": description(guessed)?,
         "latency_s": 30, "quality": LISTED_TIER, "pricing": {"type": "by_usage", "currency": "USD"},
         "modes": [{"id": "text-to-image", "output": "image", "inputs": [prompt()]}],
         "params": {"params": [

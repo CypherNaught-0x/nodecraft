@@ -126,7 +126,10 @@ fn listed_models_go_to_the_card_that_runs_their_kind() {
     assert_eq!((found.text, found.image, found.skipped, found.guessed), (1, 2, 1, 0));
     let chat = &found.models[0];
     assert_eq!(chat.modes.len(), 2, "it reads images too");
-    assert!(chat.description.contains("$0.25 per million input tokens and $2.00 per million output"), "{}", chat.description);
+    let listed = |name: &str| found.prices.get(name).and_then(|price| price.headline()).map(|parts| parts.join(" "));
+    assert_eq!(listed("gpt-5-mini").as_deref(), Some("0.25 / 2.00 USD per 1M tokens in / out"));
+    assert_eq!((listed("team/flux-pro").as_deref(), listed("picture-maker")), (Some("0.04 USD per image"), None));
+    assert!(found.models.iter().all(|model| !model.description.contains("USD")), "another key's server may list another price");
     assert_eq!(chat.params.params[0].default, Some(nodecraft_types::Value::Unsigned(nodecraft_types::Unsigned(4096))));
     assert!(found.models.iter().all(|model| matches!(model.pricing, Pricing::ByUsage { .. })), "the server's prices quote nothing");
 
@@ -254,6 +257,34 @@ fn hostile_lists_are_skipped_entry_by_entry() {
     let found = listed(read(&wire(&[("/v1/models", 200, names(&many.iter().map(String::as_str).collect::<Vec<_>>()))])));
     let report = finish(&mut session, 2, of_main(SERVER, Listing::Listed(found)));
     assert!(report.error.is_none() && report.image > 0 && report.image <= MAX_LISTED && report.left_out > 0, "{report:?}");
+}
+
+/// Prices that aren't any hide neither the model nor the prices of the others.
+#[test]
+fn a_bad_price_is_left_out_and_its_model_offered() {
+    for price in [json!(null), json!(0), json!(-0.04), json!("0.04"), json!("NaN"), json!(1e300), json!([1]), json!({"a": 1})] {
+        let info = json!({"data": [
+            {"model_name": "bad-paint", "model_info": {"mode": "image_generation", "output_cost_per_image": price, "output_cost_per_image_token": price}},
+            {"model_name": "bad-writer", "model_info": {"mode": "chat", "input_cost_per_token": price, "output_cost_per_token": price}},
+            {"model_name": "good-paint", "model_info": {"mode": "image_generation", "output_cost_per_image": 0.04}}
+        ]});
+        let found = listed(read(&wire(&[("/v1/models", 200, names(&["bad-paint", "bad-writer", "good-paint"])), ("/model/info", 200, info)])));
+        assert_eq!((found.image, found.text, found.guessed), (2, 1, 0), "{price}");
+        assert_eq!(found.prices.keys().collect::<Vec<_>>(), ["good-paint"], "{price}");
+    }
+}
+
+/// LiteLLM spreads one model over deployments: what is shown is one's price, never a mix of two.
+#[test]
+fn a_model_of_several_deployments_has_the_price_of_the_first_that_lists_one() {
+    let info = |prices: Value| json!({"model_name": "paint", "model_info": prices});
+    let info = json!({"data": [
+        info(json!({"mode": "image_generation", "output_cost_per_image": 0})),
+        info(json!({"output_cost_per_image_token": 3e-05})),
+        info(json!({"output_cost_per_image": 0.5, "input_cost_per_token": 5e-06}))
+    ]});
+    let found = listed(read(&wire(&[("/v1/models", 200, names(&["paint"])), ("/model/info", 200, info)])));
+    assert_eq!(found.prices["paint"].lines().collect::<Vec<_>>(), ["30.00 USD per 1M image output tokens"]);
 }
 
 #[test]

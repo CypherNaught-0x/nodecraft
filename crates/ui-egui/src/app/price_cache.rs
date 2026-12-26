@@ -13,7 +13,11 @@ use super::shell::changed_price::Changed;
 use super::*;
 use crate::card::states::Cost;
 use crate::controls::{self, Price};
-use nodecraft_engine::{generation_catalog::GenerationCatalogStamp, provider_routing::RoutingStamp, run_cmds::quote_ahead};
+use nodecraft_catalog::{Catalog, Pricing};
+use nodecraft_engine::run_cmds::{LastAsked, LastCost, StillGoing, last_asked, last_costs, quote_ahead, still_going};
+use nodecraft_engine::{generation_catalog::GenerationCatalogStamp, provider_routing::RoutingStamp};
+use nodecraft_exec::cost::UsageLog;
+use nodecraft_graph::Node;
 use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
     time::Duration,
@@ -66,12 +70,26 @@ struct Whole {
     jobs: usize,
 }
 
+/// What the last run of each card cost, read again once the log, the cards' models or what is still going changes.
+#[derive(Default)]
+struct LastRuns {
+    log: Option<Arc<UsageLog>>,
+    /// The session, canvas, revision and catalog `asked` was read from.
+    read: Option<(Arc<()>, CanvasId, u64, Option<GenerationCatalogStamp>)>,
+    asked: LastAsked,
+    going: StillGoing,
+    cost: BTreeMap<NodeId, LastCost>,
+}
+
 #[derive(Default)]
 pub(super) struct PriceCache {
     key: Option<Key>,
+    last: LastRuns,
     /// When the document last changed, in the frame clock's seconds.
     since: f64,
     entries: BTreeMap<NodeId, Entry>,
+    /// Whether the price last worked out for a card came to nothing known, and the model it had then.
+    unknown: BTreeMap<NodeId, (String, bool)>,
     whole: Whole,
     /// The confirmation was open last frame: while it is, providers may say their prices.
     asked: bool,
@@ -87,6 +105,27 @@ impl PriceCache {
         self.entries.get(&node).map_or(Price::Pending, |entry| entry.price.price())
     }
 
+    /// Whether `node`'s price isn't known, or isn't expected to be while it is worked out: as it was last
+    /// time with this model, or else where that is billed by usage. A card says then what there is to go by, and mustn't
+    /// say it for a moment after every edit where its price is known.
+    pub(super) fn unknown(&self, node: &Node, models: Option<&Catalog>) -> bool {
+        match self.shown(node.id) {
+            Price::Unknown => return true,
+            Price::Pending => {}
+            _ => return false,
+        }
+        let Some(model) = model_of(node) else { return false };
+        match self.unknown.get(&node.id).filter(|(of, _)| of == model) {
+            Some((_, unknown)) => *unknown,
+            None => models.and_then(|models| models.get(model)).is_some_and(|model| matches!(model.pricing, Pricing::ByUsage { .. })),
+        }
+    }
+
+    /// What `node`'s last run cost, if it said so. It isn't what the next one will.
+    pub(super) fn last(&self, node: NodeId) -> Option<LastCost> {
+        self.last.cost.get(&node).copied()
+    }
+
     /// What the button that runs what changed says.
     pub(super) fn changed(&self) -> &Changed {
         &self.whole.said
@@ -100,6 +139,32 @@ impl PriceCache {
 }
 
 impl NodeCraftApp {
+    /// Reads what the last runs cost, where that may have changed. Call before the cards are drawn.
+    pub(super) fn refresh_last_runs(&mut self) {
+        let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
+        let identity = self.session.view_identity();
+        let now = (identity, self.canvas, self.session.revision(), self.session.generation_catalog_stamp().ok());
+        let last = &mut self.prices.last;
+        let same_place = last.read.as_ref().is_some_and(|read| Arc::ptr_eq(&read.0, &now.0) && read.1 == now.1);
+        let mut same = same_place;
+        if !same_place || last.read.as_ref().is_none_or(|read| (read.2, &read.3) != (now.2, &now.3)) {
+            let asked = last_asked(&self.session, canvas);
+            same &= asked == last.asked;
+            (last.asked, last.read) = (asked, Some(now));
+        }
+        let log = self.session.usage_log();
+        same &= match (&last.log, log) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (old, new) => old.is_none() && new.is_none(),
+        };
+        // A run that goes on isn't the last one yet: what it has cost so far is said on the button.
+        let going = still_going(&self.session);
+        if same && going == last.going {
+            return;
+        }
+        (last.cost, last.going, last.log) = (last_costs(&self.session, &last.asked), going, log.cloned());
+    }
+
     /// Lets go of the prices the document has moved on from. Call before the cards are drawn.
     pub(super) fn refresh_prices(&mut self, now: f64) {
         let (session, revision) = (self.session.view_identity(), self.session.revision());
@@ -109,6 +174,7 @@ impl NodeCraftApp {
         let prices = &mut self.prices;
         if !prices.key.as_ref().is_some_and(|key| Arc::ptr_eq(&key.session, &session) && key.canvas == self.canvas) {
             prices.whole = Whole::default();
+            prices.unknown.clear();
         }
         if std::mem::replace(&mut prices.whole.jobs, jobs) != jobs {
             prices.whole.known = false;
@@ -181,7 +247,11 @@ impl NodeCraftApp {
         let request = json!({"canvas": self.canvas, "mode": RunKind::Generate.mode(), "nodes": [id]});
         let quote = quote_ahead(&self.session, &request, &self.provider_settings()).ok();
         let price = quote.as_ref().and_then(Quote::read).map_or(Cost::Unknown, |quote| on_card(&quote.price()));
-        let basis = self.session.document().canvases().get(&self.canvas).and_then(|canvas| Basis::of(canvas, &self.session).for_card(id));
+        let canvas = self.session.document().canvases().get(&self.canvas);
+        let basis = canvas.and_then(|canvas| Basis::of(canvas, &self.session).for_card(id));
+        if let Some(model) = canvas.and_then(|canvas| canvas.nodes().get(&id)).and_then(model_of) {
+            self.prices.unknown.insert(id, (model.to_owned(), matches!(price, Cost::Unknown)));
+        }
         self.prices.entries.insert(id, Entry { price, basis, old: false });
         #[cfg(test)]
         self.prices.quoted.push(id);
@@ -251,9 +321,17 @@ impl<'a> Basis<'a> {
     }
 }
 
-fn prompt(node: &nodecraft_graph::Node) -> Option<&str> {
-    match node.params.get(nodecraft_nodes::generation::PROMPT) {
-        Some(nodecraft_types::Value::Text(prompt)) => Some(prompt),
+fn prompt(node: &Node) -> Option<&str> {
+    text(node, nodecraft_nodes::generation::PROMPT)
+}
+
+fn model_of(node: &Node) -> Option<&str> {
+    text(node, nodecraft_nodes::generation::MODEL)
+}
+
+fn text<'a>(node: &'a Node, param: &str) -> Option<&'a str> {
+    match node.params.get(param) {
+        Some(nodecraft_types::Value::Text(text)) => Some(text),
         _ => None,
     }
 }

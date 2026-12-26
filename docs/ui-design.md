@@ -360,7 +360,9 @@ map where the window has room for that, then at the size it was left, and its li
 height. A model is one `ObjectRow`: its name and what it is for, its rate and usual time at the right,
 an outline and **In use** on the card's own. A click anywhere on the row chooses it. A rate that is
 only the start of a price says "From", one that is a limit "Up to", and the unit is below the figure;
-the words the provider's rate has in full are in the details. Under its provider's head a row doesn't
+the words the provider's rate has in full are in the details. A LiteLLM model has its server's list price there,
+with **listed** before the unit ("listed per 1M image tokens"), and the details give every rate after **Your LiteLLM
+server's list price, not a quote**; without one it is **Usage based**. Under its provider's head a row doesn't
 say the provider again, and its second line leaves out the model's name and ends where a phrase does; a
 screen reader and the hover have all of it.
 
@@ -572,7 +574,10 @@ Further out it is a poster. See the decisions on
     it must, so that it stays inside the canvas and the price in sight (`card/popover.rs`).
     What a run does that isn't seen
     there is said above the row: that no mode takes what is wired in, the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
-    Elements and mentions.
+    Elements and mentions. Where the price isn't known, so is what there is to go by: **Last run cost 0.0412 USD**
+    ("at least" where not every job said), and **List price 30.00 USD per 1M image tokens** from a LiteLLM server.
+    The button still says **Price not known**. A card whose price is known never says them, not even while it is
+    worked out again after an edit: its height stays.
 - **The price** on the run button is the one the confirmation will ask for, and says how
   sure it is: **0.04 USD est.**, **up to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**.
   **Free** is said wherever a price is, in **Run changed**, the question and the queue as well, and only where the whole price is known to be nothing.

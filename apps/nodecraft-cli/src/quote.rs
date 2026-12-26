@@ -188,6 +188,8 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
         n => format!("{n} steps:\n"),
     });
     let up_to = strings("up_to");
+    // It has the steps without a price, in their order. All of a Technique go by its own id.
+    let mut usual = quote["usual"].as_array().into_iter().flatten().peekable();
     for step in steps {
         let price = match (step["price"]["text"].as_str(), step["unpriced"].as_str()) {
             (Some(text), _) if step["node"].as_str().is_some_and(|node| up_to.iter().any(|id| id == node)) => format!("up to {text}"),
@@ -196,6 +198,12 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
             (None, None) => "free".to_owned(),
         };
         out.push_str(&format!("  {}  {price}\n", name(&step["node"])));
+        // Something to go by, never this run's price.
+        let models: Vec<_> = step["models"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let same = |known: &&Value| step["unpriced"].is_string() && known["node"] == step["node"] && known["model"] == models.join("+");
+        if let Some(listed) = usual.next_if(same).and_then(|known| known["listed"]["text"].as_str()) {
+            out.push_str(&format!("    your LiteLLM server's list price, not a quote: {listed}\n"));
+        }
     }
     if u64::try_from(steps.len()).is_ok_and(|n| n < total_steps) {
         out.push_str(&format!("  … and {} more\n", total_steps.saturating_sub(u64::try_from(steps.len()).unwrap_or(0))));
@@ -317,6 +325,119 @@ mod tests {
         assert!(text.contains("Total: up to 0.67 USD so far; some steps are priced during the run\n"), "{text}");
         quote["up_to"] = json!([]);
         assert!(quote_text(&session, CANVAS, &quote).contains("Total: 0.67 USD so far;"));
+    }
+
+    #[test]
+    fn a_step_without_a_price_says_what_is_known_and_the_total_stays_unknown() {
+        let session = Session::new(project(1, "")).unwrap();
+        let mut quote = json!({
+            "steps": [{"node": NODE, "models": ["litellm.paint"], "price": null, "unpriced": "usage based"}], "steps_total": 1, "totals": {},
+            "complete": false, "allowed": true, "usual": [{"node": NODE, "model": "litellm.paint", "listed": {"text": "0.04 USD per image"}, "last": null}],
+        });
+        let text = quote_text(&session, CANVAS, &quote);
+        assert!(text.contains("    your LiteLLM server's list price, not a quote: 0.04 USD per image\n"), "{text}");
+        assert!(text.contains("Total: Unknown price\n"), "{text}");
+        quote["usual"][0]["listed"] = Value::Null;
+        assert!(!quote_text(&session, CANVAS, &quote).contains("list price"));
+    }
+
+    /// The steps inside a Technique all go by its id.
+    #[test]
+    fn each_step_of_a_technique_has_the_list_price_of_its_own_model() {
+        let session = Session::new(project(1, "")).unwrap();
+        let step = |model: &str, unpriced: Value| json!({"node": NODE, "models": [model], "price": null, "unpriced": unpriced});
+        let usual = |model: &str, listed: Value| json!({"node": NODE, "model": model, "listed": listed});
+        let quote = json!({
+            "steps": [step("local.free", Value::Null), step("litellm.write", json!("usage based")), step("fal.other", json!("usage based")),
+                step("litellm.paint", json!("usage based"))],
+            "steps_total": 4, "totals": {}, "complete": false, "allowed": true,
+            "usual": [usual("litellm.write", json!({"text": "2.50 / 10.00 USD per 1M tokens in / out"})), usual("fal.other", Value::Null),
+                usual("litellm.paint", json!({"text": "0.04 USD per image"}))],
+        });
+        let text = quote_text(&session, CANVAS, &quote);
+        let lines: Vec<_> = text.lines().skip(1).map(|line| line.rsplit(": ").next().unwrap_or_default().trim()).collect();
+        assert!(
+            lines[0].ends_with("free") && lines[1..5] == ["usage based", "2.50 / 10.00 USD per 1M tokens in / out", "usage based", "usage based"],
+            "{text}"
+        );
+        assert_eq!(lines[5], "0.04 USD per image", "{text}");
+    }
+
+    /// A LiteLLM server that lists prices for two of its three models, from fixtures.
+    struct Listing;
+    impl nodecraft_providers::Http for Listing {
+        fn send(
+            &self,
+            _: nodecraft_providers::HttpRequest,
+        ) -> nodecraft_providers::BoxFuture<'_, Result<nodecraft_providers::HttpResponse, nodecraft_providers::ProviderError>> {
+            panic!("the key must not follow a redirect")
+        }
+        fn send_no_redirect(
+            &self,
+            request: nodecraft_providers::HttpRequest,
+        ) -> nodecraft_providers::BoxFuture<'_, Result<nodecraft_providers::HttpResponse, nodecraft_providers::ProviderError>> {
+            let body = match request.url.strip_prefix("https://litellm.example").unwrap() {
+                "/v1/models" => json!({"data": [{"id": "small"}, {"id": "large"}, {"id": "house"}]}),
+                "/model/info" => json!({"data": [
+                    {"model_name": "small", "model_info": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}},
+                    {"model_name": "large", "model_info": {"mode": "chat", "input_cost_per_token": 3e-6, "output_cost_per_token": 9e-6}},
+                    {"model_name": "house", "model_info": {"mode": "chat"}}]}),
+                other => panic!("asked {other}"),
+            };
+            Box::pin(async move { Ok(nodecraft_providers::HttpResponse { status: 200, headers: Vec::new(), body: serde_json::to_vec(&body).unwrap() }) })
+        }
+    }
+
+    /// The same with what `run.quote` really gives for a Technique placed twice beside a card.
+    #[test]
+    fn a_real_quote_of_techniques_names_each_steps_own_list_price() {
+        use nodecraft_engine::provider_setup::HostEnv;
+        use nodecraft_engine::secrets::{Account, MemoryStore, Secret, SecretStore};
+        let keys = MemoryStore::default();
+        keys.set(&Account::new("litellm").unwrap(), &Secret::new("sk-litellm-fixture-not-real").unwrap()).unwrap();
+        let settings = ProviderSettings { litellm_url: Some("https://litellm.example".into()), ..Default::default() };
+        let env = HostEnv { keys: &keys, http: Arc::new(Listing), settings: &settings, now_ms: Arc::new(|| 0), progress: None };
+        let fetched = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(nodecraft_engine::model_catalogs::fetch(&env));
+
+        let id = |n: u8| NodeId::from_bytes([n; 16]);
+        let mut session = Session::new(project(1, "")).unwrap();
+        assert_eq!(nodecraft_engine::model_catalogs::finish(&mut session, 1, fetched).text, 3);
+        session.dispatch("node.remove", &json!({"canvas": CANVAS, "id": NODE})).unwrap();
+        let inside = [(11, "large"), (12, "house"), (13, "small"), (14, "large"), (15, "house")];
+        for (n, model) in inside {
+            let values = [("prompt".into(), V::Text("a fox".into())), ("model".into(), V::Text(format!("litellm.{model}")))].into();
+            let writer = session.kinds().get(nodecraft_nodes::generation::TEXT_KIND).unwrap();
+            let node = writer.instantiate_instance(id(n), Default::default(), &values).unwrap();
+            session.dispatch("node.add", &json!({"canvas": CANVAS, "node": node})).unwrap();
+        }
+        let version = CanvasId::from_bytes([20; 16]);
+        let outputs: Vec<_> = inside.iter().map(|(n, _)| json!({"node": id(*n), "name": format!("Text {n}")})).collect();
+        let publish = json!({"canvas": CANVAS, "published": version, "seed": id(21), "technique": nodecraft_types::TechniqueId::from_bytes([22; 16]),
+            "name": "Five texts", "outputs": outputs});
+        session.dispatch("technique.publish", &publish).unwrap();
+        for (n, x) in [(31, 400.0), (32, 800.0)] {
+            session.dispatch("technique.place", &json!({"canvas": CANVAS, "version": version, "id": id(n), "pos": {"x": x, "y": 0.0}})).unwrap();
+        }
+
+        let (_, quote) = asked(&mut session, Cards::WithUpstream(&[id(31), id(13), id(32)]));
+        assert_eq!(quote["complete"], false, "a list price prices nothing: {quote}");
+        let text = quote_text(&session, CANVAS, &quote);
+        let mut lines = text.lines().skip(1).peekable();
+        let steps = quote["steps"].as_array().unwrap();
+        assert_eq!(quote["usual"].as_array().map(Vec::len), Some(11), "{quote}");
+        assert!(steps.len() > 11, "the Techniques' own steps are free: {quote}");
+        for step in steps {
+            let price = if step["unpriced"].is_string() { "priced during the run" } else { "free" };
+            assert!(lines.next().unwrap().contains(price), "{text}");
+            let listed = lines.next_if(|line| line.contains("list price")).map(|line| line.rsplit(": ").next().unwrap());
+            let own = match step["models"][0].as_str() {
+                Some("litellm.small") => Some("1.00 / 2.00 USD per 1M tokens in / out"),
+                Some("litellm.large") => Some("3.00 / 9.00 USD per 1M tokens in / out"),
+                _ => None,
+            };
+            assert_eq!(listed, own, "{step} in {text}");
+        }
+        assert!(lines.next().unwrap().starts_with("Total: Unknown price"), "{text}");
     }
 
     #[test]

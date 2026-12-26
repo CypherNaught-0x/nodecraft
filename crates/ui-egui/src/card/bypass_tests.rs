@@ -88,6 +88,8 @@ fn scene(kind: ThemeKind, zoom: f32) -> Harness<'static, Scene> {
                     wired: &[],
                     model: None,
                     price: crate::controls::Price::Pending,
+                    listed_price: None,
+                    last_cost: None,
                     status: &states::IDLE,
                     sketch: None,
                     mode: None,
