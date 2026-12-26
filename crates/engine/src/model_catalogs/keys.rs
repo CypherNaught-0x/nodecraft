@@ -3,8 +3,11 @@
 //!
 //! - **When a model is given to a card**, by whatever command, and the card's key doesn't offer it,
 //!   the same edit records one that does: the main one if it can, else the first in settings order
-//!   ([`recording`]). A copy of a card keeps the key of that card. The session does this for every edit made here, so that one undo takes both
+//!   ([`recording`]). The session does this for every edit made here, so that one undo takes both
 //!   back. Edits of other people in a shared project, undo and redo are left as they are.
+//! - **A card that arrives with a key keeps it**, pasted, copied or brought from another project: it
+//!   can't be told from one whose key a person chose. A command that makes cards out of another card and
+//!   gives them a different model says so itself ([`rekey`]).
 //! - **When a run is asked for**, nothing is picked: who pays isn't decided there. A card whose key
 //!   doesn't offer its model is refused before anything is sent, with the keys that do ([`wrong_keys`]).
 //!
@@ -33,20 +36,13 @@ fn model_of(node: &Node) -> Option<&str> {
 /// The key to record: a named one, or `None` for the main one.
 type Choice = Option<String>;
 
-/// Whether `document` has a card with the model and the key of `node`. Those of a Technique hold no choice.
-fn copied(document: &Project, node: &Node) -> bool {
-    let canvases = document.canvases().values().filter(|canvas| canvas.kind() != CanvasKind::Technique);
-    let same = |other: &Node| model_of(other) == model_of(node) && asked_of(ACCOUNT, other) == asked_of(ACCOUNT, node);
-    canvases.flat_map(|canvas| canvas.nodes().values()).any(same)
-}
-
 impl Listed {
     fn source(&self, key: Option<&str>) -> Option<&Known> {
         self.known.iter().find(|known| known.source.key.as_deref() == key)
     }
 
-    /// The key to record on `node`, which was `before` this edit of `document`; `None` where its key stays.
-    fn choice(&self, document: &Project, before: Option<&Node>, node: &Node) -> Option<Choice> {
+    /// The key to record on `node`, which was `before` this edit; `None` where its key stays.
+    fn choice(&self, before: Option<&Node>, node: &Node) -> Option<Choice> {
         let model = model_of(node)?;
         let offers = self.offers.get(model)?;
         if before.is_some_and(|before| model_of(before) == Some(model)) {
@@ -63,11 +59,11 @@ impl Listed {
             (Some(_), _) if unread => true,
             // Both were set by this edit.
             (Some(_), Some(before)) => before.config.get(KEY_CONFIG) != node.config.get(KEY_CONFIG),
-            // A key that isn't here, or a copy of a card: it runs where that one does. A new card may have
-            // its key from one with another model, as rows of a table do.
-            (Some(_), None) => known.is_none() || copied(document, node),
+            // It came with the card, perhaps as a person's choice, and says who pays.
+            (Some(_), None) => true,
+            // It may be a pasted card that runs on the main key, whose server may yet offer the model.
+            (None, None) => unread,
             // Whatever the main server says later, a card given its model now can run on the key found.
-            (None, None) => unread && copied(document, node),
             (None, Some(_)) => false,
         };
         if stays {
@@ -146,32 +142,43 @@ pub(crate) fn recording(resources: &Resources, before: &Project, after: &Project
         // A published version holds no choice of key.
         let Some(node) = after.canvases().get(&canvas).filter(|on| on.kind() != CanvasKind::Technique).and_then(|on| on.nodes().get(&id)) else { continue };
         let was = before.canvases().get(&canvas).and_then(|on| on.nodes().get(&id));
-        if let Some(choice) = listed.choice(before, was, node) {
+        if let Some(choice) = listed.choice(was, node) {
             record(made.get_or_insert_with(|| changes.clone()), canvas, node, choice);
         }
     }
     made
 }
 
-/// Has `changes` leave `node` with `choice`, in the change that sets the card if there is one.
-fn record(changes: &mut Changeset, canvas: CanvasId, node: &Node, choice: Choice) {
-    let write = |node: &mut Node| match &choice {
+/// Gives `node`, made out of `from` with another model, the key that `from` would get with that model.
+/// For commands that add such cards: afterwards the key looks like one a person chose.
+pub(crate) fn rekey(resources: &Resources, from: &Node, node: &mut Node) {
+    if let Some(choice) = resources.get::<Listed>().and_then(|listed| listed.choice(Some(from), node)) {
+        write(node, &choice);
+    }
+}
+
+fn write(node: &mut Node, choice: &Choice) {
+    match choice {
         Some(name) => {
             node.config.insert(KEY_CONFIG.into(), Value::Text(format!("{ACCOUNT}:{name}")));
         }
         None => {
             node.config.remove(KEY_CONFIG);
         }
-    };
+    }
+}
+
+/// Has `changes` leave `node` with `choice`, in the change that sets the card if there is one.
+fn record(changes: &mut Changeset, canvas: CanvasId, node: &Node, choice: Choice) {
     let set = changes.changes.iter_mut().rev().find_map(|change| match change {
         Change::AddNode { canvas: on, node: set } | Change::SetNode { canvas: on, node: set } if *on == canvas && set.id == node.id => Some(set),
         _ => None,
     });
     match set {
-        Some(set) => write(set),
+        Some(set) => write(set, &choice),
         None => {
             let mut node = node.clone();
-            write(&mut node);
+            write(&mut node, &choice);
             changes.changes.push(Change::SetNode { canvas, node });
         }
     }

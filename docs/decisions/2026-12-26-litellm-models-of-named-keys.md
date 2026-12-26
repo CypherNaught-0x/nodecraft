@@ -20,10 +20,14 @@ LiteLLM; the lists of other providers are still read with theirs.
   edit made here, in the same undo step: the picker, the CLI, MCP, new cards and templates alike.
   Opening a project isn't an edit: its cards are refused if they need another key. It takes the main key
   if that offers the model, else the first in settings. A named key that offers the model and one whose
-  server hasn't answered stay, and so does the key of a copied card. A new card whose key was copied from
-  one with another model, as in rows of a table, gets its own. While the main server hasn't answered, a
-  model chosen from a named key's list gets that key, which runs it whatever the main one says later.
-  Edits by others in a shared project, undo and redo aren't touched.
+  server hasn't answered stay. While the main server hasn't answered, a model chosen from a named key's
+  list gets that key, which runs it whatever the main one says later.
+- **A card that arrives with a key keeps it**, even one that doesn't offer its model: cut and pasted, or
+  brought from another project, it can't be told from a card whose key a person chose, and another key
+  means another account pays. For the same reason one that arrives without a key stays on the main one
+  while that server hasn't answered. Rows of a table start as a copy of another row, so the import itself
+  gives a row with another model the key that choosing the model there would.
+- **Edits by others in a shared project, undo and redo aren't touched.**
 - **A run never switches keys**, as that decides who pays. A card whose key doesn't offer its model is
   refused before anything is sent, with the keys that do.
 - **Techniques still carry no key.** Their cards run on the main one. Where that lacks the model, the

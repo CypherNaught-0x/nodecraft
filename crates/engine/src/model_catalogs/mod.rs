@@ -36,7 +36,7 @@ use crate::session::Session;
 use crate::settings::ProviderSettings;
 use futures::StreamExt as _;
 pub use keys::check_keys;
-pub(crate) use keys::{recording, wrong_keys};
+pub(crate) use keys::{recording, rekey, wrong_keys};
 pub use listing::Models;
 use nodecraft_catalog::ModelDescriptor;
 use nodecraft_providers::base_url::ServerUrl;

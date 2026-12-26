@@ -426,10 +426,10 @@ fn chosen_early(main: &str) {
     choose(&mut session, &[CARD], "litellm.studio-paint");
     assert_eq!(key_of(&session, CARD).as_deref(), Some("studio"));
 
-    // A card from before is on the main key, and so is a copy of it.
+    // A pasted card from before is on the main key and stays there, with no other card like it here.
     let old = NodeId::from_bytes([3; 16]);
     add(&mut session, old, Some("litellm.studio-paint"));
-    session.dispatch("provider.key.use", &json!({"canvas": C, "id": old, "key": null})).unwrap();
+    assert_eq!(key_of(&session, old), None);
     let says = blocked(&mut session, old);
     assert!(says.contains("hasn't said yet"), "{says}");
     let copy = NodeId::from_bytes([4; 16]);
@@ -439,6 +439,29 @@ fn chosen_early(main: &str) {
     finish(&mut session, 1, all);
     assert!(check_keys(&session, C, &[CARD].into()).is_ok());
     assert_eq!(check_keys(&session, C, &[old, copy].into()).is_ok(), main == "studio-paint");
+}
+
+/// A key chosen by hand says who pays. It stays on a card that is cut and pasted, or that comes from another
+/// project, with no other card left to tell it by: the run is refused, and doesn't go to another account.
+#[test]
+fn a_pasted_card_keeps_the_key_it_had() {
+    let named = [("studio", Some(STUDIO)), ("lab", Some(LAB))];
+    let lists = vec![(MAIN, list(&[("main-paint", IMAGE)])), (STUDIO, list(&[("studio-paint", IMAGE)])), (LAB, list(&[("lab-paint", IMAGE)]))];
+    let (mut session, _) = session_of(&with(Some(MAIN), &named), &["main", "studio", "lab"], lists.clone());
+    add(&mut session, CARD, Some("litellm.studio-paint"));
+    session.dispatch("provider.key.use", &json!({"canvas": C, "id": CARD, "key": "lab"})).unwrap();
+    let mut card = node(&session, CARD).clone();
+    card.id = NodeId::from_bytes([60; 16]);
+    session.dispatch("node.remove", &json!({"canvas": C, "id": CARD})).unwrap();
+
+    let (mut elsewhere, _) = session_of(&with(Some(MAIN), &named), &["main", "studio", "lab"], lists);
+    for session in [&mut session, &mut elsewhere] {
+        assert!(session.document().canvases()[&C].nodes().is_empty());
+        session.dispatch("canvas.paste", &json!({"canvas": C, "nodes": [card]})).unwrap();
+        assert_eq!(key_of(session, card.id).as_deref(), Some("lab"));
+        let says = blocked(session, card.id);
+        assert!(says.contains("your LiteLLM key “lab” doesn't offer “studio-paint”"), "{says}");
+    }
 }
 
 /// New rows copy the row before them, with its key, and may then get another model.
