@@ -3,7 +3,7 @@
 //!
 //! - **When a model is given to a card**, by whatever command, and the card's key doesn't offer it,
 //!   the same edit records one that does: the main one if it can, else the first in settings order
-//!   ([`recording`]). The session does this for every edit made here, so that one undo takes both
+//!   ([`recording`]). A copy of a card keeps the key of that card. The session does this for every edit made here, so that one undo takes both
 //!   back. Edits of other people in a shared project, undo and redo are left as they are.
 //! - **When a run is asked for**, nothing is picked: who pays isn't decided there. A card whose key
 //!   doesn't offer its model is refused before anything is sent, with the keys that do ([`wrong_keys`]).
@@ -33,13 +33,20 @@ fn model_of(node: &Node) -> Option<&str> {
 /// The key to record: a named one, or `None` for the main one.
 type Choice = Option<String>;
 
+/// Whether `document` has a card with the model and the key of `node`. Those of a Technique hold no choice.
+fn copied(document: &Project, node: &Node) -> bool {
+    let canvases = document.canvases().values().filter(|canvas| canvas.kind() != CanvasKind::Technique);
+    let same = |other: &Node| model_of(other) == model_of(node) && asked_of(ACCOUNT, other) == asked_of(ACCOUNT, node);
+    canvases.flat_map(|canvas| canvas.nodes().values()).any(same)
+}
+
 impl Listed {
     fn source(&self, key: Option<&str>) -> Option<&Known> {
         self.known.iter().find(|known| known.source.key.as_deref() == key)
     }
 
-    /// The key to record on `node`, which was `before` this edit; `None` where its key stays.
-    fn choice(&self, before: Option<&Node>, node: &Node) -> Option<Choice> {
+    /// The key to record on `node`, which was `before` this edit of `document`; `None` where its key stays.
+    fn choice(&self, document: &Project, before: Option<&Node>, node: &Node) -> Option<Choice> {
         let model = model_of(node)?;
         let offers = self.offers.get(model)?;
         if before.is_some_and(|before| model_of(before) == Some(model)) {
@@ -49,26 +56,30 @@ impl Listed {
         if offers.contains(&asked) {
             return None;
         }
-        match &asked {
-            Some(name) => {
-                // A key that came with the card, as on a copy of one, was chosen for this model.
-                let came_along = before.is_none_or(|before| before.config.get(KEY_CONFIG) != node.config.get(KEY_CONFIG));
-                // Nor is one given up whose server hasn't said what it offers.
-                if came_along || self.source(Some(name)).is_some_and(|known| known.models.is_none()) {
-                    return None;
-                }
-            }
-            // The main server may turn out to offer it.
-            None if self.source(None).is_some_and(|known| known.state == State::Pending && known.models.is_none()) => return None,
-            None => {}
+        let known = self.source(asked.as_deref());
+        let unread = known.is_some_and(|known| known.models.is_none());
+        let stays = match (&asked, before) {
+            // A choice isn't given up while its server hasn't said what it offers.
+            (Some(_), _) if unread => true,
+            // Both were set by this edit.
+            (Some(_), Some(before)) => before.config.get(KEY_CONFIG) != node.config.get(KEY_CONFIG),
+            // A key that isn't here, or a copy of a card: it runs where that one does. A new card may have
+            // its key from one with another model, as rows of a table do.
+            (Some(_), None) => known.is_none() || copied(document, node),
+            // Whatever the main server says later, a card given its model now can run on the key found.
+            (None, None) => unread && copied(document, node),
+            (None, Some(_)) => false,
+        };
+        if stays {
+            return None;
         }
         // The main key is the first of the sources.
         offers.first().cloned()
     }
 
     /// Why `node` can't run on the key it has; `None` when it can, or when only the server can tell.
-    /// `technique` is the name of the Technique that runs it.
-    fn refusal(&self, node: &Node, technique: Option<&str>, label: &str) -> Option<String> {
+    /// `technique` is the name of the Technique that runs it; a row of a `sheet` has no card menu.
+    fn refusal(&self, node: &Node, technique: Option<&str>, sheet: bool, label: &str) -> Option<String> {
         let offers = self.offers.get(model_of(node)?)?;
         let asked = asked_of(ACCOUNT, node);
         if offers.contains(&asked) {
@@ -97,6 +108,10 @@ impl Listed {
                 "{whose}. The Technique “{name}” runs it on the main key: in API keys, make the server of the key {keys} the main one, or detach the Technique, \
                  whose card then runs on that key"
             ),
+            None if sheet => {
+                let keys = if main { "the main key".to_owned() } else { keys };
+                format!("{whose}. A row's key comes with its model: give it another model and then this one again to run it on {keys}")
+            }
             None => {
                 let way = match (main, names.is_empty()) {
                     (true, true) => "the main key".to_owned(),
@@ -131,7 +146,7 @@ pub(crate) fn recording(resources: &Resources, before: &Project, after: &Project
         // A published version holds no choice of key.
         let Some(node) = after.canvases().get(&canvas).filter(|on| on.kind() != CanvasKind::Technique).and_then(|on| on.nodes().get(&id)) else { continue };
         let was = before.canvases().get(&canvas).and_then(|on| on.nodes().get(&id));
-        if let Some(choice) = listed.choice(was, node) {
+        if let Some(choice) = listed.choice(before, was, node) {
             record(made.get_or_insert_with(|| changes.clone()), canvas, node, choice);
         }
     }
@@ -181,7 +196,7 @@ pub(crate) fn wrong_keys(
         });
         let label = catalog.as_ref().and_then(|catalog| Some(catalog.catalog().get(model_of(node)?)?.label.clone()));
         let label = label.map_or_else(|| "this model".to_owned(), |label| format!("“{label}”"));
-        Some((id, listed.refusal(node, technique, &label)?))
+        Some((id, listed.refusal(node, technique, expanded.canvas.kind() == CanvasKind::Sheet, &label)?))
     };
     nodes.into_iter().filter_map(refused).collect()
 }

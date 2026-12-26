@@ -146,6 +146,8 @@ pub struct Report {
     pub left_out: usize,
     /// Why a list wasn't read; the models read before are kept.
     pub error: Option<String>,
+    /// Some source hasn't answered this request yet; its models from before are still offered.
+    pub pending: bool,
     /// What each key's server lists, the main one first.
     pub sources: Vec<SourceReport>,
 }
@@ -159,7 +161,7 @@ pub struct SourceReport {
     pub image: usize,
     pub skipped: usize,
     pub guessed: usize,
-    /// It hasn't answered yet.
+    /// It hasn't answered this request yet; what is counted was read before.
     pub pending: bool,
     pub error: Option<String>,
 }
@@ -193,12 +195,18 @@ impl SourceReport {
     pub fn label(&self) -> String {
         key_label(self.key.as_deref())
     }
+    fn offers(&self) -> bool {
+        self.text > 0 || self.image > 0
+    }
     /// One line for a person, without the key's name.
     pub fn summary(&self) -> String {
         match &self.error {
             Some(error) => format!("couldn't be read: {error}"),
-            None if self.pending => "not read yet".to_owned(),
-            None => counted(self.text, self.image, [(self.skipped, OTHER_KINDS), (self.guessed, BY_NAME), (0, "")]),
+            None if self.pending && !self.offers() => "hasn't answered yet".to_owned(),
+            None => {
+                let line = counted(self.text, self.image, [(self.skipped, OTHER_KINDS), (self.guessed, BY_NAME), (0, "")]);
+                if self.pending { format!("{line}; being read again") } else { line }
+            }
         }
     }
 }
@@ -206,7 +214,7 @@ impl SourceReport {
 impl Report {
     /// One line for a person.
     pub fn summary(&self) -> String {
-        let answered = self.sources.iter().any(|source| source.error.is_none() && !source.pending);
+        let answered = self.sources.iter().any(|source| source.error.is_none() && (!source.pending || source.offers()));
         if let Some(error) = self.error.as_ref().filter(|_| !answered) {
             return format!("LiteLLM's models couldn't be read: {error}");
         }
@@ -240,6 +248,8 @@ enum State {
 struct Known {
     source: Source,
     state: State,
+    /// The request it answered last.
+    answered: Option<u64>,
     models: Option<Models>,
 }
 
@@ -261,7 +271,7 @@ impl Listed {
             .iter()
             .map(|source| match before.iter().position(|known| known.source == *source) {
                 Some(at) => before.swap_remove(at),
-                None => Known { source: source.clone(), state: State::Pending, models: None },
+                None => Known { source: source.clone(), state: State::Pending, answered: None, models: None },
             })
             .collect();
     }
@@ -338,8 +348,11 @@ impl Listed {
         for known in &self.known {
             let found = known.models.as_ref();
             let of = |count: fn(&Models) -> usize| found.map(count).unwrap_or_default();
+            let pending = known.answered != Some(id);
+            report.pending |= pending;
             let error = match &known.state {
-                State::Failed(why) => Some(why.clone()),
+                // Of an earlier request: this one may go well.
+                State::Failed(why) if !pending => Some(why.clone()),
                 _ => None,
             };
             if let Some(why) = &error {
@@ -352,7 +365,7 @@ impl Listed {
                 image: of(|found| found.image),
                 skipped: of(|found| found.skipped),
                 guessed: of(|found| found.guessed),
-                pending: known.state == State::Pending,
+                pending,
                 error,
             });
         }
@@ -445,8 +458,11 @@ fn at(keys: &dyn SecretStore, settings: &ProviderSettings, named: bool) -> Resul
 /// Reads the models of every source, several at once, and tells each one's answer as it comes. What went
 /// wrong is part of the answer.
 pub async fn fetch_each(env: &HostEnv<'_>, mut tell: impl FnMut(Read)) {
-    let reads = sources(env.settings).into_iter().map(|source| async move {
-        let listing = match server(env, &source) {
+    // Every key is taken before anything is asked: these settings say where each goes, and another window
+    // may give a key a new address while a slow server is waited for.
+    let servers: Vec<_> = sources(env.settings).into_iter().map(|source| (server(env, &source), source)).collect();
+    let reads = servers.into_iter().map(|(server, source)| async move {
+        let listing = match server {
             Ok(server) => server.models(env).await.map_or_else(Listing::Failed, Listing::Listed),
             Err(error) => Listing::Failed(error),
         };
@@ -507,6 +523,7 @@ pub fn finish(session: &mut Session, id: u64, fetched: Fetched) -> Report {
     listed.follow(&fetched.sources);
     for Read { source, listing } in fetched.read {
         let Some(known) = listed.known.iter_mut().find(|known| known.source == source) else { continue };
+        known.answered = Some(id);
         known.state = match listing {
             Listing::Listed(found) => {
                 known.models = Some(found);
@@ -587,7 +604,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: schema,
-            params_doc: "{} -> {last: {id, configured, text, image, skipped, guessed, left_out, error, sources: [{key: string | null, text, image, skipped, guessed, pending, error}]} | null}; what the last models.catalog_refresh found: models offered by what they make, those of other kinds, those sorted by name, and why a list couldn't be read; under `sources` the same for each key, the main one (null) first.",
+            params_doc: "{} -> {last: {id, configured, text, image, skipped, guessed, left_out, error, pending, sources: [{key: string | null, text, image, skipped, guessed, pending, error}]} | null}; what the last models.catalog_refresh found: models offered by what they make, those of other kinds, those sorted by name, and why a list couldn't be read; under `sources` the same for each key, the main one (null) first. Answers are published as they come: the refresh that returned {pending: N} is done once id is N or more and `pending` is false. A source still `pending` counts what was read from it before.",
             enabled: enabled_status,
             run: status,
         },

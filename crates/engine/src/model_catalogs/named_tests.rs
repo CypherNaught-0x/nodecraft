@@ -170,6 +170,7 @@ fn a_named_key_alone_offers_its_models_under_their_kinds() {
     assert_eq!(report.summary(), "LiteLLM: 1 text and 1 image models; 1 of other kinds aren't offered");
     let status = session.dispatch("models.catalog_status", &json!({})).unwrap();
     let source = json!({"key": "studio", "text": 1, "image": 1, "skipped": 1, "guessed": 0, "pending": false, "error": null});
+    assert_eq!(status["last"]["pending"], false);
     assert_eq!((&status["last"]["sources"], &status["last"]["configured"], &status["last"]["image"]), (&json!([source]), &json!(true), &json!(1)));
     let (_, none) = session_of(&with(None, &[]), &[], Vec::new());
     assert_eq!(none.summary(), "No LiteLLM server is set up; add its address in API keys.");
@@ -228,9 +229,52 @@ fn a_slow_server_holds_up_no_other() {
     let mut session = session();
     let report = finish(&mut session, 1, fetched.clone());
     assert_eq!((offered(&session, KIND), report.sources[0].pending, report.error.clone()), (vec!["studio-paint".to_owned()], true, None));
-    assert_eq!(report.sources[0].summary(), "not read yet");
-    let late = Fetched::with_rest_failed(&settings, fetched.read, &Error::new(ErrorKind::Timeout, "too late"));
-    assert_eq!(finish(&mut session, 1, late).error.as_deref(), Some("main key: too late"));
+    assert_eq!((report.sources[0].summary().as_str(), report.pending), ("hasn't answered yet", true));
+    let late = |fetched: &Fetched| Fetched::with_rest_failed(&settings, fetched.read.clone(), &Error::new(ErrorKind::Timeout, "too late"));
+    let report = finish(&mut session, 1, late(&fetched));
+    assert_eq!((report.error.as_deref(), report.pending), (Some("main key: too late"), false));
+
+    // The next request says what it knows, not what the one before found.
+    let (all, _) = read_all(&settings, &store(&["main", "studio"]), vec![(MAIN, list(&[("x", CHAT)])), (STUDIO, Err(401))]);
+    let part = |main: bool| Fetched { read: all.read.iter().filter(|read| read.source.key.is_none() == main).cloned().collect(), ..all.clone() };
+    let early = finish(&mut session, 2, part(true));
+    assert_eq!((early.id, early.pending, early.error.clone(), early.sources[0].pending), (2, true, None, false));
+    assert_eq!((early.sources[1].pending, early.sources[1].image, early.sources[1].error.clone()), (true, 1, None));
+    assert_eq!(early.sources[1].summary(), "1 image model; being read again");
+    assert_eq!(session.dispatch("models.catalog_status", &json!({})).unwrap()["last"]["pending"], true);
+    let whole = finish(&mut session, 2, part(false));
+    assert!(!whole.pending && whole.sources[1].error.as_deref().is_some_and(|error| error.contains("refused the key")), "{whole:?}");
+    // One that failed before isn't said to fail while it is asked again.
+    let again = finish(&mut session, 3, part(true));
+    assert_eq!((again.pending, again.error), (true, None));
+}
+
+/// Another window gives the last of many keys a new address while the first servers are waited for.
+#[test]
+fn a_key_changed_while_others_are_read_isnt_sent_to_the_address_before() {
+    struct Changing(Arc<MemoryStore>, Net);
+    impl Http for Changing {
+        fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            self.1.send(request)
+        }
+        fn send_no_redirect(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, ProviderError>> {
+            self.0.set(&Account::new("litellm:key:last").unwrap(), &Secret::new("sk-for-the-new-address").unwrap()).unwrap();
+            self.1.send_no_redirect(request)
+        }
+    }
+    let names: Vec<String> = (0..AT_ONCE).map(|n| format!("key{n}")).collect();
+    let mut named: Vec<(&str, Option<&str>)> = names.iter().map(|name| (name.as_str(), Some(STUDIO))).collect();
+    named.push(("last", Some(LAB)));
+    let mut stored: Vec<&str> = names.iter().map(String::as_str).collect();
+    stored.push("last");
+    let keys = Arc::new(store(&stored));
+    let lists = vec![(STUDIO, list(&[("a", IMAGE)])), (LAB, list(&[("b", IMAGE)]))];
+    let http = Arc::new(Changing(keys.clone(), Net { lists, asked: Mutex::default() }));
+    let settings = with(None, &named);
+    block_on(fetch(&HostEnv { keys: &*keys, http: http.clone(), settings: &settings, now_ms: Arc::new(|| 0), progress: None }));
+    let asked = http.1.asked.lock().unwrap();
+    let to_lab: Vec<_> = asked.iter().filter(|(host, _)| host == LAB).collect();
+    assert!(!to_lab.is_empty() && to_lab.iter().all(|asked| **asked == went(LAB, "last")), "{to_lab:?}");
 }
 
 #[test]
@@ -361,23 +405,73 @@ fn a_technique_carries_no_key_and_says_how_to_run() {
     assert!(!cards.is_empty() && cards.iter().all(|id| key_of(&session, **id).as_deref() == Some("studio")));
 }
 
-/// Nothing is assumed of a server that hasn't answered.
+/// What is offered while the main server hasn't answered can be run whatever it answers.
 #[test]
-fn a_main_server_that_hasnt_answered_may_offer_the_model() {
+fn a_model_chosen_before_the_main_server_answers_runs_on_the_key_known_to_offer_it() {
+    for main in ["studio-paint", "main-paint"] {
+        chosen_early(main);
+    }
+}
+
+fn chosen_early(main: &str) {
     let settings = with(Some(MAIN), &[("studio", Some(STUDIO))]);
-    let lists = vec![(MAIN, list(&[("studio-paint", IMAGE)])), (STUDIO, list(&[("studio-paint", IMAGE)]))];
+    let lists = vec![(MAIN, list(&[(main, IMAGE)])), (STUDIO, list(&[("studio-paint", IMAGE)]))];
     let (all, _) = read_all(&settings, &store(&["main", "studio"]), lists);
     let mut early = all.clone();
     early.read.retain(|read| read.source.key.is_some());
     let (mut session, _) = two();
     session.swap_resource::<Listed>(None);
     finish(&mut session, 1, early);
-    add(&mut session, CARD, Some("litellm.studio-paint"));
-    assert_eq!(key_of(&session, CARD), None);
-    let says = blocked(&mut session, CARD);
+    add(&mut session, CARD, None);
+    choose(&mut session, &[CARD], "litellm.studio-paint");
+    assert_eq!(key_of(&session, CARD).as_deref(), Some("studio"));
+
+    // A card from before is on the main key, and so is a copy of it.
+    let old = NodeId::from_bytes([3; 16]);
+    add(&mut session, old, Some("litellm.studio-paint"));
+    session.dispatch("provider.key.use", &json!({"canvas": C, "id": old, "key": null})).unwrap();
+    let says = blocked(&mut session, old);
     assert!(says.contains("hasn't said yet"), "{says}");
+    let copy = NodeId::from_bytes([4; 16]);
+    add(&mut session, copy, Some("litellm.studio-paint"));
+    assert_eq!(key_of(&session, copy), None);
+
     finish(&mut session, 1, all);
     assert!(check_keys(&session, C, &[CARD].into()).is_ok());
+    assert_eq!(check_keys(&session, C, &[old, copy].into()).is_ok(), main == "studio-paint");
+}
+
+/// New rows copy the row before them, with its key, and may then get another model.
+#[test]
+fn rows_of_a_table_get_the_keys_of_their_own_models() {
+    let named = [("studio", Some(STUDIO)), ("lab", Some(LAB))];
+    let lists = vec![
+        (MAIN, list(&[("main-paint", IMAGE)])),
+        (STUDIO, list(&[("studio-paint", IMAGE), ("both-paint", IMAGE)])),
+        (LAB, list(&[("lab-paint", IMAGE), ("both-paint", IMAGE)])),
+    ];
+    let (mut session, _) = session_of(&with(Some(MAIN), &named), &["main", "studio", "lab"], lists);
+    let sheet = CanvasId::from_bytes([50; 16]);
+    session.dispatch("sheet.create", &json!({"canvas": sheet, "title": "Shots"})).unwrap();
+    let import = |session: &mut Session, seed: u8, models: &[&str]| -> Vec<NodeId> {
+        let rows: Vec<_> = models.iter().map(|model| json!(["A pier", model])).collect();
+        let params = json!({"canvas": sheet, "seed": NodeId::from_bytes([seed; 16]), "columns": [{"to": "prompt"}, {"to": "model"}], "rows": rows});
+        serde_json::from_value(session.dispatch("sheet.rows_import", &params).unwrap()["rows"].clone()).unwrap()
+    };
+    let key = |session: &Session, id: &NodeId| asked(litellm_images::ID, session.document().canvases()[&sheet].nodes().get(id).unwrap());
+    let first = import(&mut session, 51, &["litellm.lab-paint"]);
+    assert_eq!(key(&session, &first[0]).as_deref(), Some("lab"));
+    let rows = import(&mut session, 52, &["litellm.main-paint", "litellm.studio-paint", "litellm.both-paint", ""]);
+    let keys: Vec<_> = rows.iter().map(|id| key(&session, id)).collect();
+    assert_eq!(keys, [None, Some("studio".into()), Some("lab".into()), Some("lab".into())], "a key that offers the model stays");
+    assert!(check_keys(&session, sheet, &rows.iter().copied().collect()).is_ok());
+
+    // A row whose key was changed by hand keeps it in copies, and says what can be done on a sheet.
+    session.dispatch("provider.key.use", &json!({"canvas": sheet, "id": rows[3], "key": "studio"})).unwrap();
+    let copies = import(&mut session, 53, &[""]);
+    assert_eq!(key(&session, &copies[0]).as_deref(), Some("studio"));
+    let says = check_keys(&session, sheet, &copies.iter().copied().collect()).unwrap_err().message;
+    assert!(says.contains("give it another model and then this one again to run it on “lab”"), "{says}");
 }
 
 /// Jobs of a card that got its key with its model are found again after a restart, at the server they went to.
