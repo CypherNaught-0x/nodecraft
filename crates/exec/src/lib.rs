@@ -9,6 +9,7 @@ mod partial;
 mod payload;
 
 pub mod admission;
+pub mod chosen;
 pub mod cost;
 pub mod driver;
 pub mod fanout;

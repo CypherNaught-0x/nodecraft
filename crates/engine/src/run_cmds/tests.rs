@@ -1663,7 +1663,9 @@ fn a_requested_node_made_current_by_a_reused_upstream_result_is_not_run() {
     select(&mut s, 40);
     s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(2), "enabled": true})).unwrap();
     record_current(&mut s, 2, 24);
-    select(&mut s, 41);
+    // Shown without a person's choice, which would stay (#1285).
+    let other = Change::SetActiveGeneration { canvas: C, id: id(4), generation: Some(GenerationId::from_bytes([41; 16])) };
+    s.apply_remote(nodecraft_graph::Changeset::new(vec![other])).unwrap();
     let upstream = json!({"canvas": C, "mode": "with_upstream", "nodes": [id(2)]});
     let quote = s.dispatch("run.quote", &upstream).unwrap();
     assert_eq!((quote["reused"].clone(), quote["steps"].clone()), (json!([id(2), id(4)]), json!([])));
@@ -1672,6 +1674,51 @@ fn a_requested_node_made_current_by_a_reused_upstream_result_is_not_run() {
     assert_eq!(s.dispatch("run.start", &start).unwrap(), json!({"reused": [id(2), id(4)]}));
     assert_eq!((node_of(&s, 4).active, node_of(&s, 2).active), (Some(GenerationId::from_bytes([40; 16])), Some(GenerationId::from_bytes([24; 16]))));
     assert!(started.lock().unwrap().is_empty());
+}
+
+/// A run uses the result a person chose on a card before the paid one, named with it or not; the card alone
+/// is brought up to date (#1285).
+#[test]
+fn a_run_uses_the_chosen_result_and_a_run_of_that_card_alone_ends_the_choice() {
+    let chosen = GenerationId::from_bytes([41; 16]);
+    for cached in [None, Some(false)] {
+        for request in
+            [json!({"canvas": C, "mode": "with_upstream", "nodes": [id(2)]}), request(&[2, 4]), json!({"canvas": C, "mode": "from_here", "nodes": [id(4)]})]
+        {
+            let (mut s, started) = chain_with_a_cached_write();
+            s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(4), "enabled": cached})).unwrap();
+            s.dispatch("history.select", &json!({"canvas": C, "id": id(4), "generation": GenerationId::from_bytes([40; 16])})).unwrap();
+            s.dispatch("history.select", &json!({"canvas": C, "id": id(4), "generation": chosen})).unwrap();
+            let quote = s.dispatch("run.quote", &request).unwrap();
+            let steps: Vec<Value> = quote["steps"].as_array().unwrap().iter().map(|step| step["node"].clone()).collect();
+            assert_eq!(steps, vec![json!(id(2))], "{request}: {quote}");
+            let mut start = request.clone();
+            start["accept"] = json!({"token": quote["token"], "amounts": {"USD": 1_000_000}});
+            s.dispatch("run.start", &start).unwrap();
+            assert_eq!(node_of(&s, 4).active, Some(chosen));
+            let prepared = started.lock().unwrap().pop().unwrap();
+            let (run, progress) = s.authorize_prepared_run(prepared, run_options()).unwrap();
+            let (_, job) = crate::generate::provider_job(run.work(progress.jobs[0].id).unwrap(), "fixture").unwrap();
+            assert!(format!("{:?}", job.inputs).contains("result 41"), "{:?}", job.inputs);
+        }
+    }
+    let (mut s, started) = chain_with_a_cached_write();
+    s.dispatch("history.select", &json!({"canvas": C, "id": id(4), "generation": GenerationId::from_bytes([40; 16])})).unwrap();
+    s.dispatch("history.select", &json!({"canvas": C, "id": id(4), "generation": chosen})).unwrap();
+    // Kept while it is only wanted where it is out of date.
+    let mut kept = request(&[4]);
+    kept["if_outdated"] = json!([id(4)]);
+    assert_eq!(s.dispatch("run.quote", &kept).unwrap()["reused"], json!([id(4)]));
+    let quote = s.dispatch("run.quote", &request(&[4])).unwrap();
+    s.dispatch("run.start", &with_accept(&[4], json!({"token": quote["token"]}))).unwrap();
+    assert!(started.lock().unwrap().is_empty(), "its result was there already");
+    let write = node_of(&s, 4);
+    assert_eq!(write.active, Some(GenerationId::from_bytes([40; 16])));
+    assert!(!write.config.contains_key(nodecraft_exec::chosen::CHOSEN_CONFIG));
+    // With caching off there is something to run.
+    s.dispatch("history.select", &json!({"canvas": C, "id": id(4), "generation": chosen})).unwrap();
+    s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(4), "enabled": false})).unwrap();
+    assert_eq!(s.dispatch("run.quote", &request(&[4])).unwrap()["steps_total"], json!(1));
 }
 
 #[test]

@@ -137,7 +137,7 @@ fn timeline_cache_copies_rebind_source_versions_to_the_recipients_clip_ids() {
     generation.source_versions.push(SourceVersion { role: auto(SOURCE), hash: asset.hash, item: None });
     Change::AddGeneration { canvas: CANVAS, id: BLUR, index: 0, generation }.apply(&mut p).unwrap();
     Change::SetActiveGeneration { canvas: CANVAS, id: BLUR, generation: Some(id) }.apply(&mut p).unwrap();
-    let hits = super::hits(&p, CANVAS, &kinds, [TWIN], || Ok(GenerationId::from_bytes([9; 16]))).unwrap();
+    let hits = super::hits(&p, CANVAS, &kinds, [TWIN], &Default::default(), || Ok(GenerationId::from_bytes([9; 16]))).unwrap();
     let [super::Hit::Copy { generation, .. }] = hits.as_slice() else { panic!("one cached copy") };
     assert_eq!(generation.source_versions, vec![SourceVersion { role: auto(source2), hash: asset.hash, item: None }]);
 }
@@ -233,7 +233,7 @@ fn a_copied_fanned_result_keeps_its_item_tags() {
     };
     nodecraft_graph::Change::AddGeneration { canvas: CANVAS, id: BLUR, index: 0, generation }.apply(&mut project).unwrap();
     let mut n = 50u8;
-    let found = super::hits(&project, CANVAS, &kinds, [TWIN], || {
+    let found = super::hits(&project, CANVAS, &kinds, [TWIN], &Default::default(), || {
         n += 1;
         Ok(nodecraft_types::GenerationId::from_bytes([n; 16]))
     })
@@ -276,7 +276,7 @@ fn a_copied_result_was_billed_nothing() {
         incomplete: None,
     };
     nodecraft_graph::Change::AddGeneration { canvas: CANVAS, id: BLUR, index: 0, generation }.apply(&mut project).unwrap();
-    let found = super::hits(&project, CANVAS, &kinds, [TWIN], || Ok(nodecraft_types::GenerationId::from_bytes([51; 16]))).unwrap();
+    let found = super::hits(&project, CANVAS, &kinds, [TWIN], &Default::default(), || Ok(nodecraft_types::GenerationId::from_bytes([51; 16]))).unwrap();
     let [super::Hit::Copy { generation, .. }] = found.as_slice() else { panic!("{found:?}") };
     assert_eq!(
         generation.settings,

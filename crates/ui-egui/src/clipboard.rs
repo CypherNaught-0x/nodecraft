@@ -81,13 +81,16 @@ fn build(project: ProjectId, canvas: &Canvas, selection: &Selection) -> Option<P
             #[cfg(test)]
             PROJECTED_NODES.with(|n| n.set(n.get() + 1));
             let Node { id, kind, title, pos, params, config, inputs, outputs, history: _, active: _, tag, field } = node;
+            // No result comes along, so neither does which one was chosen (#1285).
+            let mut config = config.clone();
+            config.remove(nodecraft_exec::chosen::CHOSEN_CONFIG);
             Node {
                 id: *id,
                 kind: kind.clone(),
                 title: title.clone(),
                 pos: *pos,
                 params: params.clone(),
-                config: config.clone(),
+                config,
                 inputs: inputs.clone(),
                 outputs: outputs.clone(),
                 history: Vec::new(),

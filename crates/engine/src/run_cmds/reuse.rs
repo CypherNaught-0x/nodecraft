@@ -11,9 +11,14 @@
 //! A node a run names in `if_outdated` keeps a result that is still right whether or not it has
 //! caching on, a technique node too: nobody asked for another take of it. It is there because it
 //! lies between two nodes of the run, and has to run after the first of them when that one does.
+//!
+//! A node that shows a result chosen for what it reads now (#1285) keeps it when another step of the run
+//! reads it, so the run uses what the card shows. Named with nothing after it, it is asked for itself: the
+//! choice ends and it is brought up to date.
 
 use super::{MAX_REQUESTED, ModeParam, RunParams, invalid};
-use crate::cache::{self, Hit};
+use crate::cache::{self, Hit, Judged};
+use nodecraft_exec::chosen;
 use nodecraft_exec::planner::RunPlan;
 use nodecraft_graph::{Change, Changeset, Project};
 use nodecraft_nodes::{Registry, technique};
@@ -127,10 +132,24 @@ pub(super) fn find(
         .filter(|id| !plan.inner.contains_key(id) && on.nodes().get(id).is_some_and(|node| node.kind != technique::ID && cache::enabled(node, kinds)))
         .collect();
     let judged: BTreeSet<NodeId> = plan.steps.iter().map(|step| step.node).filter(|id| kept.contains(id) && !candidates.contains(id)).collect();
-    if candidates.is_empty() && judged.is_empty() {
+    let ended: BTreeSet<NodeId> = plan
+        .steps
+        .iter()
+        .map(|step| step.node)
+        .filter(|id| !kept.contains(id) && on.nodes().get(id).is_some_and(|node| chosen::under(kinds, node).is_some()))
+        .filter(|id| !plan.steps.iter().any(|step| step.after.contains(id)))
+        .collect();
+    let chosen: BTreeSet<NodeId> = plan
+        .steps
+        .iter()
+        .map(|step| step.node)
+        .filter(|id| may(*id) && !ended.contains(id) && !candidates.contains(id) && !judged.contains(id))
+        .filter(|id| on.nodes().get(id).is_some_and(|node| chosen::under(kinds, node).is_some()))
+        .collect();
+    if candidates.is_empty() && judged.is_empty() && chosen.is_empty() {
         return Ok(None);
     }
-    let found = cache::lookup(document, canvas, kinds, candidates, &judged, cache::fresh_id)?;
+    let found = cache::lookup(document, canvas, kinds, candidates, &Judged { kept: &judged, chosen: &chosen, ended: &ended }, cache::fresh_id)?;
     if found.hits.is_empty() && found.current.is_empty() {
         return Ok(None);
     }

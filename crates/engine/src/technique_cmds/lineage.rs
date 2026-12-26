@@ -288,9 +288,10 @@ pub(super) fn changes(c: &Context<'_>, source: &Canvas, last: &Last<'_>, built: 
     first
 }
 
-/// What of a card's configuration a version has: not which key it runs on (#1272).
+/// What of a card's configuration a version has: not which key it runs on (#1272), or which result was chosen
+/// on it (#1285).
 fn own_config(node: &nodecraft_graph::Node) -> Vec<(&String, &nodecraft_types::Value)> {
-    node.config.iter().filter(|(key, _)| *key != crate::named_keys::KEY_CONFIG).collect()
+    node.config.iter().filter(|(key, _)| *key != crate::named_keys::KEY_CONFIG && *key != nodecraft_exec::chosen::CHOSEN_CONFIG).collect()
 }
 
 /// What is different inside: cards added, taken away and changed, and their wires.

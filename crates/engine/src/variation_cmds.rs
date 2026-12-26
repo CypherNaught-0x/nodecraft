@@ -138,6 +138,7 @@ pub(crate) fn card_changes(
     node.config.remove(VARIATIONS_CONFIG);
     // It holds a result of its own, even when its card has been bypassed since the run started.
     nodecraft_nodes::bypass::clear(&mut node);
+    nodecraft_exec::chosen::clear(&mut node);
     node.history = Vec::new();
     node.active = None;
     let wires = canvas.edges().values().filter(|edge| edge.to.node == source.id).map(|edge| {

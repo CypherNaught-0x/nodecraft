@@ -28,6 +28,7 @@
 //! changed: it is reported **stale** (re-running refreshes it). Deliberately conservative: a
 //! result is never shown as fresh when we can't vouch for it.
 
+use crate::chosen::{self, CHOSEN_CONFIG};
 use crate::variations::VARIATIONS_CONFIG;
 use nodecraft_graph::{Canvas, Node};
 use nodecraft_nodes::bypass::{BYPASS_CONFIG, SHOWN_CONFIG};
@@ -444,9 +445,10 @@ impl InputHasher {
         // the shader library version (#90) a custom shader came from, and the template expansion
         // a sheet row came from (#163) don't change what it makes (the shader itself is hashed):
         // leave them out, so changing them never makes a result stale. Nor does the bypass switch
-        // (#1258): switched back on, the card's own result is what it was. Nor does the key it runs on (#1272).
+        // (#1258): switched back on, the card's own result is what it was. Nor does the key it runs on (#1272),
+        // or which result was chosen on it (#1285).
         let pinned = node.kind == nodecraft_nodes::shader::ID && node.config.contains_key(nodecraft_nodes::shader::FROM_CONFIG);
-        const APART: [&str; 6] = [CACHE_CONFIG, VARIATIONS_CONFIG, PROVENANCE_CONFIG, BYPASS_CONFIG, SHOWN_CONFIG, KEY_CONFIG];
+        const APART: [&str; 7] = [CACHE_CONFIG, VARIATIONS_CONFIG, PROVENANCE_CONFIG, BYPASS_CONFIG, SHOWN_CONFIG, KEY_CONFIG, CHOSEN_CONFIG];
         if APART.iter().any(|key| node.config.contains_key(*key)) || pinned {
             let mut config = node.config.clone();
             for key in APART {
@@ -855,7 +857,9 @@ fn input_hash_within(canvas: &Canvas, kinds: &Registry, id: NodeId, budget: usiz
 /// Nodes whose active result is stale: its recorded input hash differs from the current one, or
 /// a node upstream of it is stale (it was built on out-of-date data), or it is partial (#480). Nodes without a result, or
 /// whose result recorded no hash (made before hashing), or that their kind rejects, are never
-/// stale themselves; nor is a bypassed card (#1258), which nothing reads. "Upstream" is what a plan reads ([`crate::routing::incoming`]): wires with
+/// stale themselves; nor is a bypassed card (#1258), which nothing reads, nor one that shows a result
+/// chosen for what it reads now (#1285), and what is out of date before that one goes no further: the cards after
+/// it read the chosen result. "Upstream" is what a plan reads ([`crate::routing::incoming`]): wires with
 /// routers resolved and the cards a prompt mentions, but not an Element's sheet card that has no
 /// result yet. The set is transitive, as `planner::plan` expects, except past a source: a
 /// source is read for what it holds, never for a result a run left on it, so that result being
@@ -901,6 +905,7 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
     let mut query = if details { InputHasher::for_report(canvas, kinds, budget)? } else { InputHasher::new(canvas, kinds, budget)? };
     let none = BTreeMap::new();
     let mut stale = BTreeSet::new();
+    let mut held = BTreeSet::new();
     let mut unknown_total = 0usize;
     let mut first_unknown = None;
     for node in canvas.nodes().values() {
@@ -908,6 +913,13 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
             continue;
         }
         let active = node.active.and_then(|active| node.history.iter().find(|g| g.id == active));
+        // Chosen for just what the card reads now (#1285): it stays, whatever it was made from.
+        if let Some(under) = chosen::under(kinds, node)
+            && matches!(query.hash_detailed(canvas, kinds, node.id, &none)?, HashResult::Ready(now) if now == under)
+        {
+            held.insert(node.id);
+            continue;
+        }
         // A partial result (#480) waits to be completed, whatever its inputs.
         if active.is_some_and(nodecraft_graph::Generation::is_partial) {
             stale.insert(node.id);
@@ -943,7 +955,7 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
             continue;
         }
         for next in downstream.get(&id).into_iter().flatten() {
-            if !query.bypassed.contains(next) && seen.insert(*next) {
+            if !query.bypassed.contains(next) && !held.contains(next) && seen.insert(*next) {
                 if canvas.nodes().get(next).is_some_and(has_result) {
                     stale.insert(*next);
                 }

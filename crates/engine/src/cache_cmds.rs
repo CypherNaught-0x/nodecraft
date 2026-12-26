@@ -6,6 +6,7 @@ use nodecraft_graph::{Change, Changeset};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value as Wire};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,8 +51,11 @@ fn reuse(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
     if p.nodes.as_ref().is_some_and(|n| n.len() > 10_000) {
         return Err(Error::new(ErrorKind::InvalidInput, "look at 10,000 nodes at most"));
     }
+    let alone = p.nodes.is_some();
     let nodes: Vec<NodeId> = p.nodes.unwrap_or_else(|| canvas.nodes().keys().copied().collect());
-    let hits = crate::cache::hits(c.document, p.canvas, c.kinds, nodes, crate::cache::fresh_id)?;
+    // A result chosen on a card (#1285) stays, unless that card alone is asked for.
+    let ended = if alone && nodes.len() == 1 { nodes.iter().copied().collect() } else { BTreeSet::new() };
+    let hits = crate::cache::hits(c.document, p.canvas, c.kinds, nodes, &ended, crate::cache::fresh_id)?;
     let reused: Vec<NodeId> = hits.iter().map(crate::cache::Hit::node).collect();
     if hits.is_empty() {
         return Ok(Effect::None { result: json!({"reused": reused}) });
@@ -88,7 +92,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: reuse_schema,
-            params_doc: "{canvas, nodes?: [NodeId]}; gives every node with caching on whose inputs match a result already made (its own, or another node's of the same kind) that result, as one undo step. Free: nothing runs. run.quote and run.start do this themselves for the nodes they would run. Returns {reused: [NodeId]}.",
+            params_doc: "{canvas, nodes?: [NodeId]}; gives every node with caching on whose inputs match a result already made (its own, or another node's of the same kind) that result, as one undo step. Free: nothing runs. run.quote and run.start do this themselves for the nodes they would run. An older result chosen on a card that updates itself stays, unless `nodes` names that card alone. Returns {reused: [NodeId]}.",
             enabled: always,
             run: reuse,
         },
