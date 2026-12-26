@@ -93,7 +93,8 @@ fn a_wire_between_cards_side_by_side_keeps_between_them_and_can_be_clicked() {
     h.hover_at(middle);
     h.run();
     h.drag_at(middle);
-    h.run();
+    // One frame: each counts as a quarter of a second, and a press of more than 0.8 s is no click.
+    h.step();
     h.drop_at(middle);
     h.run();
     let app = h.state();
