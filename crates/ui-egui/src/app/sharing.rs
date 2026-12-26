@@ -86,6 +86,9 @@ impl<T> MaybeSend for T {}
 enum Event {
     /// Connection `n` is open; its first frame is the app's hello.
     Connected(u64),
+    /// The relay took the session into its room on connection `n`. Said by the worker, once for each
+    /// connection: one that is only open may be to a relay that is full, or doesn't answer.
+    Answered(u64),
     Frame(Vec<u8>),
     /// More has come of a large frame that isn't here whole yet. The browser doesn't say.
     #[cfg(not(target_arch = "wasm32"))]
@@ -144,8 +147,13 @@ struct Shared {
 #[derive(Debug, Clone, PartialEq)]
 enum State {
     Connecting,
+    /// The relay has answered on this connection, not only accepted it.
     Connected(u64),
-    Reconnecting { why: String, at: Instant },
+    /// Until the relay answers again: `at` is when the next try starts.
+    Reconnecting {
+        why: String,
+        at: Instant,
+    },
 }
 
 struct Live {
@@ -854,9 +862,10 @@ impl NodeCraftApp {
             for event in report.events {
                 match event {
                     // The relay forgets links while the room is empty; each connection tells it again.
-                    Event::Connected(n) => {
+                    Event::Connected(_) => live.worker.queue(desk.links.again())?,
+                    // Only now has it heard any of that.
+                    Event::Answered(n) => {
                         live.state = State::Connected(n);
-                        live.worker.queue(desk.links.again())?;
                         live.links_unsaid = false;
                     }
                     Event::Dropped { why, retry } => live.state = State::Reconnecting { why, at: Instant::now() + retry },
@@ -1299,8 +1308,9 @@ fn shared(
         State::Connected(_) if live.joining => state(ui, t, Icon::Clock, t.text_muted, "Connected; waiting for the project…"),
         State::Connected(_) => state(ui, t, Icon::Success, t.done, "Connected."),
         State::Reconnecting { why, at } => {
-            let secs = at.saturating_duration_since(Instant::now()).as_secs();
-            state(ui, t, Icon::Warning, t.stale, &format!("Disconnected: {why}. Trying again in {secs} s; your changes here are kept."));
+            let left = at.saturating_duration_since(Instant::now());
+            let when = if left.is_zero() { "now".to_owned() } else { format!("in {} s", left.as_secs()) };
+            state(ui, t, Icon::Warning, t.stale, &format!("Disconnected: {why}. Trying again {when}; your changes here are kept."));
         }
     };
     let role = live.status.role;

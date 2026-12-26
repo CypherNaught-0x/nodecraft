@@ -109,7 +109,7 @@ pub(super) enum Keeper {}
 /// What the thread tells the window.
 #[derive(Default)]
 pub(super) struct Report {
-    /// The connection opened or dropped, in order.
+    /// The connection opened, was answered or dropped, in order.
     pub(super) events: Vec<Event>,
     /// The answers to turns, in order: one turn may be handed over before the last is answered,
     /// and only the first plan holds what came from the others.
@@ -205,7 +205,7 @@ impl Worker {
         std::thread::Builder::new()
             .name("nodecraft-share-merge".into())
             .spawn(move || match make() {
-                Ok(collab) => run(Thread { connection, n: None, document: None, sealed, keeper }, collab, &inbox, &outbox, &*wake),
+                Ok(collab) => run(Thread { connection, n: None, answered: false, document: None, sealed, keeper }, collab, &inbox, &outbox, &*wake),
                 Err(error) => {
                     let _ = outbox.send(Report { ended: Some(error.message), ..Report::default() });
                     wake();
@@ -308,7 +308,7 @@ impl Worker {
         }
         if let Some((make, connection)) = inline.start.take() {
             match make() {
-                Ok(collab) => inline.running = Some((Thread { connection, n: None, document: None }, collab)),
+                Ok(collab) => inline.running = Some((Thread { connection, n: None, answered: false, document: None }, collab)),
                 Err(error) => {
                     inline.ended = true;
                     return Ok(vec![Report { ended: Some(error.message), ..Report::default() }]);
@@ -487,6 +487,8 @@ struct Thread {
     connection: Connection,
     /// The open connection's number.
     n: Option<u64>,
+    /// The relay has answered on it.
+    answered: bool,
     /// The session's document as of the last turn.
     document: Option<Project>,
     /// Where a seal says what came of it.
@@ -505,19 +507,21 @@ impl Thread {
                     match event {
                         Event::Connected(n) => {
                             self.n = Some(n);
+                            self.answered = false;
                             self.send(vec![collab.hello()])?;
                             report.dirty = true;
                             report.events.push(Event::Connected(n));
                         }
                         Event::Frame(bytes) => {
-                            if self.n.is_none() {
-                                continue;
-                            }
+                            let Some(n) = self.n else { continue };
                             let frame = Frame::decode(&bytes)?;
                             // Where the others are changes nothing to settle.
                             let moved = matches!(frame, Frame::Person(_) | Frame::Gone(_));
                             let replies = collab.receive(frame)?;
                             report.entered = true;
+                            if !std::mem::replace(&mut self.answered, true) {
+                                report.events.push(Event::Answered(n));
+                            }
                             self.send(replies)?;
                             if moved {
                                 report.moved = true;
@@ -527,6 +531,8 @@ impl Thread {
                         }
                         #[cfg(not(target_arch = "wasm32"))]
                         Event::Arriving => collab.arriving(),
+                        // Said here, not by the connection.
+                        Event::Answered(_) => {}
                         Event::Dropped { why, retry } => {
                             self.n = None;
                             report.events.push(Event::Dropped { why, retry });

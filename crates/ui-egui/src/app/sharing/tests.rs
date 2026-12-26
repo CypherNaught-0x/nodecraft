@@ -28,7 +28,8 @@ fn relay_refusing(refusals: usize) -> (String, Peers) {
     relay_that(refusals, Arc::default())
 }
 
-/// [`relay_refusing`], that once `hush` is set drops every connection and answers no new one.
+/// [`relay_refusing`], that once `hush` is set drops every connection and answers no new one: who
+/// says hello then is among the peers, but not in the room.
 fn relay_that(refusals: usize, hush: Arc<AtomicBool>) -> (String, Peers) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("ws://{}/", listener.local_addr().unwrap());
@@ -80,7 +81,9 @@ fn serve(peer: Peer, stream: TcpStream, peers: &Peers, hush: &AtomicBool) {
             return;
         }
         match socket.read() {
-            Ok(tungstenite::Message::Binary(_)) if hushed => {}
+            Ok(tungstenite::Message::Binary(_)) if hushed => {
+                peers.lock().unwrap().1.entry(peer).or_insert_with(|| sender.clone());
+            }
             Ok(tungstenite::Message::Binary(bytes)) => {
                 let frame = Frame::decode(&bytes).unwrap();
                 let mut peers = peers.lock().unwrap();
@@ -484,9 +487,14 @@ fn relay_asking_for(token: &'static str) -> String {
             let wanted = wanted.clone();
             std::thread::spawn(move || {
                 let Ok(Frame::Hello { token, .. }) = Frame::decode(&socket.read().unwrap().into_data()) else { panic!("a hello comes first") };
-                if token.expect("whoever shares says whether they have one") != wanted {
-                    let refusal = Frame::Refused("this relay needs an access token to share a project".into());
-                    socket.send(tungstenite::Message::binary(refusal.encode().unwrap())).unwrap();
+                let answers = if token.expect("whoever shares says whether they have one") == wanted {
+                    Room::new().join_as(0, None, true)
+                } else {
+                    vec![Out::Close(0, Frame::Refused("this relay needs an access token to share a project".into()))]
+                };
+                for out in answers.into_iter().flat_map(Out::apart) {
+                    let (Out::Send(_, frame) | Out::Close(_, frame)) = out else { continue };
+                    socket.send(tungstenite::Message::binary(frame.encode().unwrap())).unwrap();
                 }
                 while socket.read().is_ok() {}
             });
@@ -1608,7 +1616,7 @@ fn who_may_keep_a_copy_is_remembered_while_reconnecting() {
         hush.store(true, Ordering::SeqCst);
         until(&mut [&mut joiner], |apps| {
             let live = apps[0].sharing.as_ref().unwrap().live.as_ref().unwrap();
-            matches!(live.state, State::Connected(_)) && live.status.role.is_none()
+            matches!(live.state, State::Reconnecting { .. }) && live.status.role.is_none()
         });
         joiner.session.dispatch("share.stop", &json!({})).unwrap();
         let ctx = egui::Context::default();
