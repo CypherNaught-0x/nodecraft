@@ -32,4 +32,15 @@ for script in macos/package.sh linux/package.sh web/package.sh linux/flatpak-bun
   said="$(NODECRAFT_CHANNEL=dev "$HERE/$script" 2>&1)" && fail "$script ran with the dev channel"
   case "$said" in *NODECRAFT_CHANNEL*) ;; *) fail "$script failed for another reason: $said" ;; esac
 done
+
+# A dev channel build that --skip-build finds in the target folder. `lipo` is only on macOS.
+mkdir -p "$TMP/bin" "$TMP/target/aarch64-apple-darwin/release"
+printf '#!/bin/sh\necho arm64\n' >"$TMP/bin/lipo"
+for bin in nodecraft nodecraft-cli; do
+  printf '#!/bin/sh\necho "%s 1.2.3 (NodeCraft Dev, abc, 2026-01-01)"\n' "$bin" >"$TMP/target/aarch64-apple-darwin/release/$bin"
+done
+chmod +x "$TMP/bin/lipo" "$TMP/target/aarch64-apple-darwin/release"/*
+said="$(PATH="$TMP/bin:$PATH" "$HERE/macos/package.sh" --skip-build 2>&1)" && fail "macos/package.sh packaged a dev channel build"
+case "$said" in *"a dev channel build, not a release"*) ;; *) fail "macos/package.sh failed for another reason: $said" ;; esac
+if [ -e "$TMP/target/macos-package/NodeCraft.app" ]; then fail "macos/package.sh assembled an app from a dev channel build"; fi
 echo "release channel ok"

@@ -4,7 +4,8 @@
 //! `NODECRAFT_CONFIG_DIR` variable (empty means in-memory only), a `portable.txt` next to the
 //! executable (settings go in `config/` beside it; the Windows portable zip ships one), then the
 //! platform folder (`~/.config/nodecraft`, `~/Library/Application Support/nodecraft`,
-//! `%APPDATA%\nodecraft`). A dev channel build has `nodecraft-dev` there, and the same variable.
+//! `%APPDATA%\nodecraft`). A dev channel build has `nodecraft-dev` there and `config-dev` in
+//! portable mode, with the same variable and marker.
 //! Opening never fails: a damaged file is moved aside and defaults are used, a bad section falls
 //! back to its defaults, and the [`LoadReport`] says what happened.
 //! Hand edits, comments and unknown keys survive saves, and so does what another open window
@@ -408,6 +409,7 @@ impl craft_settings::Settings for NodeCraftSettings {
     const APP_ID: &'static str = crate::build_info::CHANNEL.settings_name();
     const SCHEMA_VERSION: u32 = 2;
     const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt"];
+    const PORTABLE_DIR: &'static str = crate::build_info::CHANNEL.portable_dir();
 
     fn migrate(from: u32, doc: &mut DocumentMut) -> Result<(), MigrateError> {
         // Add a step for each version, with a test reading a file of the version before.
@@ -639,7 +641,7 @@ const CONFIG_DIR_VAR: &str = "NODECRAFT_CONFIG_DIR";
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve(channel: crate::build_info::Channel, probe: craft_settings::Probe) -> craft_settings::Resolved {
     use craft_settings::Settings;
-    let portable = craft_settings::Portable { markers: NodeCraftSettings::PORTABLE_MARKERS, dir: NodeCraftSettings::PORTABLE_DIR };
+    let portable = craft_settings::Portable { markers: NodeCraftSettings::PORTABLE_MARKERS, dir: channel.portable_dir() };
     let name = channel.settings_name();
     craft_settings::paths::resolve(name, &portable, &Location::Auto, &with_config_dir_var(name, probe))
 }
@@ -1183,8 +1185,12 @@ mod tests {
         }
         std::fs::create_dir(base.path().join("bin")).unwrap();
         std::fs::write(base.path().join("bin").join("portable.txt"), "").unwrap();
-        assert_eq!(resolve(Channel::Dev, probe(None)).dir, Some(base.path().join("bin").join("config")), "a portable copy stays one");
-        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 1, "looking makes nothing");
+        // Both apps beside one marker, as in ~/Applications: portable, and still apart.
+        for (channel, folder) in [(Channel::Release, "config"), (Channel::Dev, "config-dev")] {
+            assert_eq!(resolve(channel, probe(None)).dir, Some(base.path().join("bin").join(folder)));
+        }
+        assert_eq!(<NodeCraftSettings as craft_settings::Settings>::PORTABLE_DIR, crate::build_info::CHANNEL.portable_dir(), "the store's is the same");
+        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 1, "the platform folder isn't touched");
     }
 
     #[test]

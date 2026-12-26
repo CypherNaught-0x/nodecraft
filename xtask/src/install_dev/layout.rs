@@ -9,6 +9,9 @@ pub const SETTINGS_NAME: &str = "nodecraft-dev";
 /// Tells an install of ours from anything else of that name, on Linux and Windows. Its first line is
 /// [`APP_ID`]; a macOS bundle has its bundle id instead.
 pub const MARKER: &str = "install.txt";
+/// The folder of the marker on Linux. Not [`SETTINGS_NAME`]: `XDG_DATA_HOME` and `XDG_CONFIG_HOME`
+/// may be one folder, and this one is replaced and removed as a whole.
+const MARKER_FOLDER: &str = "nodecraft-dev-install";
 /// The sizes in assets/app-icon/dev/hicolor.
 const ICON_SIZES: [&str; 8] = ["16x16", "24x24", "32x32", "48x48", "64x64", "128x128", "256x256", "512x512"];
 
@@ -68,7 +71,7 @@ impl Layout {
                 };
                 let (app, cli) = (base.join("bin").join("nodecraft-dev"), base.join("bin").join("nodecraft-cli-dev"));
                 let icons = data.join("icons").join("hicolor");
-                let mut items = vec![data.join("nodecraft-dev"), app.clone(), cli.clone(), data.join("applications").join(format!("{APP_ID}.desktop"))];
+                let mut items = vec![data.join(MARKER_FOLDER), app.clone(), cli.clone(), data.join("applications").join(format!("{APP_ID}.desktop"))];
                 items.extend(ICON_SIZES.iter().map(|size| icons.join(size).join("apps").join(format!("{APP_ID}.png"))));
                 items.push(icons.join("scalable").join("apps").join(format!("{APP_ID}.svg")));
                 Self { os, bases: vec![base, data], items, app, cli }
@@ -125,7 +128,26 @@ impl Layout {
             .as_deref()
                 == Some(APP_ID)
         });
-        if ours { Ok(true) } else { Err(format!("{} is there and isn't an install of {APP_NAME}; move it away or pass --dest <folder>", found.display())) }
+        if !ours {
+            return Err(format!("{} is there and isn't an install of {APP_NAME}; move it away or pass --dest <folder>", found.display()));
+        }
+        self.refuse_strangers()?;
+        Ok(true)
+    }
+
+    /// Refuses an install's folder that holds what the installer didn't put there, such as the
+    /// settings of a portable copy: it would go with the folder. A macOS bundle has its settings
+    /// beside it, not in it.
+    fn refuse_strangers(&self) -> Result<(), String> {
+        let (Os::Linux | Os::Windows, Some(folder)) = (self.os, self.items.first()) else { return Ok(()) };
+        let failed = |e: std::io::Error| format!("look in {}: {e}", folder.display());
+        for entry in std::fs::read_dir(folder).map_err(failed)? {
+            let path = entry.map_err(failed)?.path();
+            if path != folder.join(MARKER) && path != self.app && path != self.cli {
+                return Err(format!("{} isn't part of {APP_NAME} and would be removed with its folder; move it away, then run this again", path.display()));
+            }
+        }
+        Ok(())
     }
 }
 

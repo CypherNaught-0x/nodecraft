@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 // Not the names of the release's own updater (`.NodeCraft-update-…`), which removes what has those.
 const NEW: &str = ".nodecraft-dev-new-";
 const OLD: &str = ".nodecraft-dev-old-";
+const GONE: &str = ".nodecraft-dev-gone-";
 
 fn beside(dest: &Path, prefix: &str) -> PathBuf {
     let mut name = std::ffi::OsString::from(prefix);
@@ -22,6 +23,11 @@ pub fn staged(dest: &Path) -> PathBuf {
 /// Where the old copy of `dest` waits until the new one is in.
 pub fn aside(dest: &Path) -> PathBuf {
     beside(dest, OLD)
+}
+
+/// Where an uninstalled `dest` waits to be deleted. Nothing is brought back from here.
+pub fn gone(dest: &Path) -> PathBuf {
+    beside(dest, GONE)
 }
 
 /// Whether anything is at `path`, a dangling link included.
@@ -48,16 +54,23 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(from, to).map_err(|e| format!("move {} to {}: {e}", from.display(), to.display()))
 }
 
-/// Clears away what a run that was killed left: an old copy goes back where nothing took its place.
+/// Clears away what a run that was killed left: an old copy goes back where nothing took its place,
+/// unless an uninstall had set every item aside. That one is finished instead, as what it began to
+/// delete can't be made whole again.
 pub fn recover(dests: &[PathBuf]) -> Result<(), String> {
+    let mut uninstalled = false;
     for dest in dests {
-        if exists(&aside(dest))? && !exists(dest)? {
+        uninstalled |= exists(&gone(dest))?;
+    }
+    for dest in dests {
+        if !uninstalled && exists(&aside(dest))? && !exists(dest)? {
             rename(&aside(dest), dest)?;
         }
         remove(&aside(dest))?;
         remove(&staged(dest))?;
     }
-    Ok(())
+    // Last, as these say that the rest was to go.
+    dests.iter().try_for_each(|dest| remove(&gone(dest)))
 }
 
 /// Removes the staged copies when dropped, whatever happened. Those that were put in place are gone
@@ -79,6 +92,7 @@ struct Step<'a> {
     dest: &'a Path,
     set_aside: bool,
     placed: bool,
+    gone: bool,
 }
 
 /// Sets every destination's old copy aside and, unless this is an uninstall, puts the staged one in.
@@ -86,7 +100,7 @@ struct Step<'a> {
 pub fn swap(dests: &[PathBuf], uninstall: bool) -> Result<Vec<String>, String> {
     let mut steps: Vec<Step<'_>> = Vec::new();
     for dest in dests {
-        let mut step = Step { dest, set_aside: false, placed: false };
+        let mut step = Step { dest, set_aside: false, placed: false, gone: false };
         let done = (|| {
             if exists(dest)? {
                 rename(dest, &aside(dest))?;
@@ -103,11 +117,35 @@ pub fn swap(dests: &[PathBuf], uninstall: bool) -> Result<Vec<String>, String> {
             return Err(put_back(&steps, error));
         }
     }
-    Ok(dests.iter().filter_map(|dest| remove(&aside(dest)).err()).collect())
+    if !uninstall {
+        return Ok(dests.iter().filter_map(|dest| remove(&aside(dest)).err()).collect());
+    }
+    // From the first of these renames on, `recover` finishes the uninstall; deleting starts after the last.
+    let mut failed = None;
+    for step in steps.iter_mut().filter(|step| step.set_aside) {
+        match rename(&aside(step.dest), &gone(step.dest)) {
+            Ok(()) => step.gone = true,
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
+    }
+    if let Some(error) = failed {
+        return Err(put_back(&steps, error));
+    }
+    Ok(dests.iter().filter_map(|dest| remove(&gone(dest)).err()).collect())
 }
 
 fn put_back(steps: &[Step<'_>], mut error: String) -> String {
     let mut whole = true;
+    // All of these first: while one is left, `recover` would finish the uninstall.
+    for step in steps.iter().filter(|step| step.gone) {
+        if let Err(why) = rename(&gone(step.dest), &aside(step.dest)) {
+            whole = false;
+            error.push_str(&format!("\nand it couldn't be put back: {why}"));
+        }
+    }
     for step in steps.iter().rev() {
         let undone = (|| {
             if step.placed {

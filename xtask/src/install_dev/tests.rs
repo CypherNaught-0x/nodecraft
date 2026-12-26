@@ -1,6 +1,6 @@
 use super::layout::{MARKER, settings_folder};
 use super::package::{Source, desktop_entry, info_plist, marker_text, plist_string};
-use super::swap::{Staging, aside, exists, recover, staged, swap};
+use super::swap::{Staging, aside, exists, gone, recover, staged, swap};
 use super::*;
 use std::fs;
 
@@ -204,6 +204,97 @@ fn a_killed_run_is_cleared_up_after() {
     assert_eq!(tree(dir.path()), before);
 }
 
+/// Killed at any point, an uninstall leaves something the next run can go on from: the whole install
+/// or nothing, never a remnant that isn't recognised as ours.
+#[test]
+fn a_killed_uninstall_is_undone_or_finished() {
+    for os in SYSTEMS {
+        let count = layout_in(os, Path::new("/")).items.len();
+        // `n` items set aside, then those marked as gone, then those deleted, one per step.
+        for n in 0..=count * 3 {
+            let dir = tempfile::tempdir().unwrap();
+            let layout = layout_in(os, dir.path());
+            make_install(&layout, here, "old");
+            let before = tree(dir.path());
+            for item in layout.items.iter().take(n) {
+                fs::rename(item, aside(item)).unwrap();
+            }
+            for item in layout.items.iter().take(n.saturating_sub(count)) {
+                fs::rename(aside(item), gone(item)).unwrap();
+            }
+            for item in layout.items.iter().take(n.saturating_sub(count * 2)) {
+                swap::remove(&gone(item)).unwrap();
+            }
+            recover(&layout.items).unwrap();
+            let whole = n <= count;
+            assert_eq!(tree(dir.path()), if whole { before } else { Default::default() }, "{os:?} killed after {n}");
+            assert_eq!(layout.installed(), Ok(whole));
+            assert_eq!(swap(&layout.items, true), Ok(vec![]));
+            assert!(tree(dir.path()).is_empty());
+        }
+    }
+}
+
+#[test]
+fn an_uninstall_that_fails_late_puts_everything_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let layout = layout_in(Os::Linux, dir.path());
+    make_install(&layout, here, "old");
+    let before = tree(dir.path());
+    // A folder with something in it, which the last file can't be renamed to.
+    let blocked = gone(layout.items.last().unwrap());
+    write(&blocked.join("file"), "x");
+    assert!(swap(&layout.items, true).unwrap_err().contains("nothing was changed"));
+    fs::remove_dir_all(blocked).unwrap();
+    assert_eq!(tree(dir.path()), before);
+}
+
+/// The old copy can't be deleted, as a locked file in it does on macOS.
+#[cfg(unix)]
+#[test]
+fn an_uninstall_that_cannot_delete_all_does_not_come_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let layout = layout_in(Os::Mac, dir.path());
+    make_install(&layout, here, "old");
+    let locked = |item: &Path, mode| fs::set_permissions(item.join("Contents/locked"), fs::Permissions::from_mode(mode)).unwrap();
+    let item = &layout.items[0];
+    write(&item.join("Contents/locked/file"), "x");
+    locked(item, 0o555);
+    let warnings = swap(&layout.items, true).unwrap();
+    if warnings.is_empty() {
+        return; // root deletes it all the same
+    }
+    assert!(!item.exists());
+    assert!(recover(&layout.items).is_err() && !item.exists(), "said again, not brought back");
+    locked(&gone(item), 0o755);
+    recover(&layout.items).unwrap();
+    assert!(tree(dir.path()).is_empty() && !layout.installed().unwrap());
+}
+
+/// Settings are never in what an update or uninstall removes, wherever the system's folders are.
+#[test]
+fn settings_are_never_part_of_an_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = |_: &str| Some(dir.path().to_path_buf());
+    for os in SYSTEMS {
+        let layout = Layout::new(os, None, &one).unwrap();
+        let settings = PathBuf::from(settings_folder(os, &one));
+        assert!(layout.items.iter().all(|item| !settings.starts_with(item) && !item.starts_with(&settings)), "{os:?}");
+    }
+    // A portable copy's, in the folder that is replaced as a whole.
+    for os in [Os::Linux, Os::Windows] {
+        let layout = layout_in(os, &dir.path().join(format!("{os:?}")));
+        make_install(&layout, here, "old");
+        write(&layout.items[0].join("config-dev/config.toml"), "mine");
+        let before = tree(dir.path());
+        for refused in [uninstall(&layout), put_in(&fake(dir.path()), &layout).map(drop)] {
+            assert!(refused.unwrap_err().contains("config-dev isn't part of NodeCraft Dev"), "{os:?}");
+        }
+        assert_eq!(tree(dir.path()), before);
+    }
+}
+
 #[test]
 fn what_is_not_a_dev_install_is_never_replaced_or_removed() {
     for os in SYSTEMS {
@@ -299,7 +390,6 @@ fn a_whole_linux_install_is_staged_replaced_and_removed() {
     assert!(!dir.path().join("never").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn two_installs_in_one_place_wait_for_each_other() {
     let dir = tempfile::tempdir().unwrap();
@@ -308,6 +398,12 @@ fn two_installs_in_one_place_wait_for_each_other() {
     assert!(lock(&layout).unwrap_err().contains("another install-dev"));
     drop(held);
     assert!(lock(&layout).is_ok());
+    // Another place has its own lock, on Windows too.
+    let other = tempfile::tempdir().unwrap();
+    let _held = lock(&layout).unwrap();
+    assert!(lock(&layout_in(Os::Linux, other.path())).is_ok());
+    assert_ne!(lock_file(dir.path()), lock_file(other.path()));
+    assert_eq!(lock_file(Path::new("C:/Dev")), lock_file(Path::new("c:/dev")));
 }
 
 #[test]
@@ -336,10 +432,12 @@ not json
 }
 
 #[test]
-fn a_running_copy_is_found_by_its_whole_path() {
+fn a_running_copy_is_found_by_its_path_or_a_relative_one() {
     let app = Path::new("/a b/NodeCraft Dev.app/Contents/MacOS/NodeCraft Dev");
-    assert!(listed("/sbin/launchd\n/a b/NodeCraft Dev.app/Contents/MacOS/NodeCraft Dev\n", &[app]));
-    assert!(!listed("/Applications/NodeCraft.app/Contents/MacOS/NodeCraft\n/other/NodeCraft Dev\n", &[app]));
+    for running in ["/a b/NodeCraft Dev.app/Contents/MacOS/NodeCraft Dev", "./NodeCraft Dev", "NodeCraft Dev", "MacOS/NodeCraft Dev"] {
+        assert!(listed(&format!("/sbin/launchd\n{running}\n"), &[app]), "{running}");
+    }
+    assert!(!listed("/Applications/NodeCraft.app/Contents/MacOS/NodeCraft\n/other/NodeCraft Dev\n./NodeCraft\n-zsh\n\n", &[app]));
 }
 
 #[test]

@@ -12,7 +12,6 @@ mod swap;
 mod tests;
 
 use layout::{APP_ID, APP_NAME, Layout, Os};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -138,12 +137,22 @@ fn lock(layout: &Layout) -> Result<Option<std::fs::File>, String> {
     held(file, base)
 }
 
-/// Windows can't lock a folder: a file in the person's own temporary folder stands for every place.
+/// Windows can't lock a folder: a file in the person's own temporary folder stands for the place.
 #[cfg(not(unix))]
-fn lock(_: &Layout) -> Result<Option<std::fs::File>, String> {
-    let path = std::env::temp_dir().join("nodecraft-install-dev.lock");
+fn lock(layout: &Layout) -> Result<Option<std::fs::File>, String> {
+    let Some(base) = layout.bases.first() else { return Ok(None) };
+    let path = lock_file(base);
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
     held(file, &path)
+}
+
+/// The lock file of an install in `base`, whose name Windows compares without case.
+#[cfg(any(not(unix), test))]
+fn lock_file(base: &Path) -> PathBuf {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    base.to_string_lossy().to_lowercase().hash(&mut hasher);
+    std::env::temp_dir().join(format!("nodecraft-install-dev-{:016x}.lock", hasher.finish()))
 }
 
 fn held(file: std::fs::File, path: &Path) -> Result<Option<std::fs::File>, String> {
@@ -171,9 +180,13 @@ fn refuse_running(layout: &Layout) -> Result<(), String> {
     if running { Err(format!("{APP_NAME} is running from {}; quit it, then run this again", place(layout))) } else { Ok(()) }
 }
 
-/// Whether `ps` lists one of `programs`.
+/// Whether `ps` lists one of `programs`. It has the path a program was started by, so one that isn't
+/// absolute (`./NodeCraft Dev` in a terminal) may be any copy, and counts as this one. Not `lsof`,
+/// which would know: it hangs where a network volume doesn't answer.
 fn listed(ps: &str, programs: &[&Path]) -> bool {
-    ps.lines().any(|line| programs.iter().any(|program| program.as_os_str() == OsStr::new(line.trim())))
+    ps.lines()
+        .map(|line| Path::new(line.trim()))
+        .any(|started| programs.iter().any(|program| if started.is_absolute() { started == *program } else { started.file_name() == program.file_name() }))
 }
 
 fn in_use(layout: &Layout, error: String) -> String {

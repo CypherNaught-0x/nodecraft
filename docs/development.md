@@ -84,7 +84,8 @@ released app's settings and keys, as before.
 - Settings, and everything in that folder: libraries, plugins, crash recovery, logs, the control
   channel, and what was spent. **Spending caps are counted apart too**, so set them again in the dev
   build. The folder is `nodecraft-dev` beside the release's `nodecraft`. `NODECRAFT_CONFIG_DIR` has
-  the same name and meaning as in every other build.
+  the same name and meaning as in every other build. In portable mode (a `portable.txt` beside the
+  app) the folder is `config-dev`, where the release has `config`.
 - API keys, under the keychain service `io.github.cyphernaught0x.nodecraft.dev`. The release's keys are
   neither read nor copied.
 - The built-in MCP server's port: 41118, where the release has 41116.
@@ -101,6 +102,9 @@ The installer replaces or removes only an install of NodeCraft Dev, and refuses 
 link. On macOS and Windows, quit the dev app first. On macOS it signs with the `NodeCraft Dev`
 certificate from [the section above](#macos-keychain-prompts-on-rebuilds) when you have one. Without it
 the keychain asks again for each key after every install.
+
+An installed folder that holds something the installer didn't put there, such as portable settings in
+the Windows one, is neither replaced nor removed until you move that away.
 
 `--uninstall` leaves your settings and keys. To remove them by hand:
 

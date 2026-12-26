@@ -244,7 +244,7 @@ others and your own edits changed when you come back to it or open Settings. The
 Set `NODECRAFT_CONFIG_DIR` to use another folder, or to an empty value to keep settings in memory
 only. A window with its own folder doesn't know which projects your other windows have open; saving
 still refuses to replace a file that changed since it was opened. A `portable.txt` next to the executable (next to `NodeCraft.app` on macOS) turns on portable
-mode on any platform. A damaged file is renamed aside and the defaults are used; an invalid value
+mode on any platform. (An installed [dev build](development.md#installing-a-dev-build) then uses `config-dev` instead of `config`.) A damaged file is renamed aside and the defaults are used; an invalid value
 resets its section to the defaults, and the next save writes them over it.
 
 ```toml

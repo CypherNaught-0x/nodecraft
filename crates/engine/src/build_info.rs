@@ -80,6 +80,15 @@ impl Channel {
             Self::Dev => "nodecraft-dev",
         }
     }
+
+    /// The settings folder beside the app in portable mode. Both apps can stand beside one
+    /// `portable.txt`, so it isn't the same either.
+    pub const fn portable_dir(self) -> &'static str {
+        match self {
+            Self::Release => "config",
+            Self::Dev => "config-dev",
+        }
+    }
 }
 
 /// The full git commit this build was made from, when the build environment recorded it.

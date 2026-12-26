@@ -89,6 +89,8 @@ for bin in nodecraft nodecraft-cli; do
     exit 1
   fi
   lipo -info "$WORK/bin/$bin"
+  # Before it is signed: --skip-build takes what is in the target folder, maybe a dev channel build.
+  expect_version "$bin" "$WORK/bin/$bin" --version
 done
 
 # ---- signing helpers ---------------------------------------------------------------------------
@@ -188,6 +190,5 @@ ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # Gatekeeper looks the notarization up online when a quarantined copy first runs.
 if [ "$NOTARIZE" = 1 ]; then notarize "$CLI_ZIP"; fi
 
-"$WORK/bin/nodecraft-cli" --version
 echo "==> done (check the artifacts as shipped with packaging/macos/verify.sh --arch $ARCH)"
 ls -lh "$DMG" "$CLI_ZIP" "$APP_ZIP"
