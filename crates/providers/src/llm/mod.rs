@@ -777,8 +777,11 @@ pub struct KeySpend {
     pub max_budget: Option<Money>,
 }
 
-fn reported_cost(headers: &[(String, String)]) -> Option<Money> {
-    headers.iter().find(|(n, _)| n == "x-litellm-response-cost").and_then(|(_, v)| v.trim().parse::<f64>().ok()).and_then(usd)
+/// What a LiteLLM proxy says the request cost. It writes `0` for what it knows no price of, so a zero
+/// says nothing (#961).
+pub(crate) fn reported_cost(headers: &[(String, String)]) -> Option<Money> {
+    let cost = headers.iter().find(|(n, _)| n == "x-litellm-response-cost").and_then(|(_, v)| v.trim().parse::<f64>().ok()).and_then(usd);
+    cost.filter(|cost| cost.micros > 0)
 }
 
 /// Turns a provider job into a chat request: the conversation from its inputs (`system` text,

@@ -92,3 +92,22 @@ fn a_removed_key_ends_a_run_before_its_next_job_is_sent_and_says_so() {
     assert!(said.contains("needs an API key"), "{said}");
     assert_eq!(node(f.h.state()).history.len(), 1);
 }
+
+/// Its provider's address was changed since, and then the key: the new key is that server's, so it must not
+/// go to the one this run was started with.
+#[test]
+fn a_run_gets_no_key_that_was_saved_for_another_address() {
+    let mut f = going();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, _) = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf()));
+    store.update(|settings| {
+        settings.providers.base_urls.insert("mock".into(), "https://other.example".to_owned().into());
+    });
+    f.h.state_mut().store = Some(store);
+    *f.key.lock().unwrap() = Some(true);
+    f.h.state_mut().save_accounts(vec![AccountChange::Remember(account("mock"))]);
+    assert_eq!(f.finish(), (1, 0));
+    let said = f.h.state().notices.visible().map(|notice| notice.text.clone()).collect::<Vec<_>>().join(" | ");
+    assert!(said.contains("address and key changed"), "{said}");
+    assert_eq!(node(f.h.state()).history.len(), 1, "the job that was sent before is followed");
+}

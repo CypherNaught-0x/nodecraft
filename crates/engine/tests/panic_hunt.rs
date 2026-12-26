@@ -823,7 +823,7 @@ fn template(id: &str) -> (Session, Value) {
         "app.input_set" => json!({"canvas":canvas(),"id":node_id(0x65),"port":"brief","seed":node_id(0x66),"values":[{"type":"text","value":"a fox"}]}),
         "node.describe" => json!({"canvas":canvas(),"id":node_id(1)}),
         "node.options" => json!({"canvas":canvas(),"id":node_id(1),"param":"text"}),
-        "options.refresh" | "options.status" => json!({}),
+        "options.refresh" | "options.status" | "models.catalog_refresh" | "models.catalog_status" => json!({}),
         // No fetch service here: the refresh must be refused cleanly.
         "comfy.nodes.refresh" | "comfy.nodes.status" => json!({}),
         "comfy.server.use" => json!({"canvas":canvas(),"id":node_id(7),"server":"studio"}),
@@ -1285,6 +1285,8 @@ fn typed_template_panic_hunt() {
                             | "node.options"
                             | "options.refresh"
                             | "options.status"
+                            | "models.catalog_refresh"
+                            | "models.catalog_status"
                             | "comfy.nodes.refresh"
                             | "comfy.nodes.status"
                             | "comfy.models.list"

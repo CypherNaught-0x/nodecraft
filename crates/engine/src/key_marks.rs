@@ -169,9 +169,9 @@ fn part(hash: &mut blake3::Hasher, text: Option<&str>) {
 }
 
 /// Where `adapter`'s requests go, if a person set it: another server doesn't know what this one was sent.
-fn address<'a>(adapter: &str, settings: &'a ProviderSettings) -> Option<&'a str> {
+pub fn address<'a>(adapter: &str, settings: &'a ProviderSettings) -> Option<&'a str> {
     let set = match adapter {
-        "litellm" => settings.litellm_url.as_deref(),
+        "litellm" | "litellm-images" => settings.litellm_url.as_deref(),
         "azure-openai" => settings.azure_openai_url.as_deref(),
         "bedrock" => settings.bedrock_region.as_deref(),
         _ if adapter.starts_with("google-") => settings.google_cloud_location.as_deref(),

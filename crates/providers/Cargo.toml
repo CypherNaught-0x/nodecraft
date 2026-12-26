@@ -61,6 +61,8 @@ elevenlabs = []
 deepgram = []
 # First-party Stable Image, Audio and Fast 3D over the common task host.
 stability = []
+# Image generation through a LiteLLM proxy, in OpenAI's format, for any image model it serves.
+litellm-images = ["llm", "dep:base64"]
 # Magnific Precision V2: native image enhancement on its own asynchronous API.
 magnific = ["dep:base64"]
 # Comfy Cloud: workflows on Comfy-hosted GPUs through its v2 jobs and assets API.
@@ -104,6 +106,7 @@ all-adapters = [
     "stability",
     "magnific",
     "comfy-cloud",
+    "litellm-images",
 ]
 # Opt-in deterministic testing tools; never enabled by adapter defaults.
 testkit = ["dep:blake3"]

@@ -291,6 +291,8 @@ fn registration_rejects_invalid_or_duplicate_stable_ids() {
         "technique.remove",
         "node.describe",
         "node.options",
+        "models.catalog_refresh",
+        "models.catalog_status",
         "options.refresh",
         "options.status",
         "comfy.nodes.refresh",

@@ -407,6 +407,11 @@ catalog's models name (the checkpoints the ComfyUI server in settings has, #529)
 `node.options` for one parameter's list. Only a host with a fetch service runs it: through the
 bridge to the desktop app it works, while the standalone CLI reports it unavailable.
 
+**LiteLLM models:** `models.catalog_refresh` asks the host to read which models the LiteLLM server in
+settings offers and returns `{pending: id}`; `models.catalog_status` says how many it offers for text
+and image cards and what went wrong. They are `litellm.<name>` models from then on. As with option
+lists, only the desktop app reads them on request.
+
 **ComfyUI workflows:** `comfy.workflow.import` places a ComfyUI workflow file (API or UI
 format, passed as text) as one card: its file inputs become ports, its prompts, seeds, steps, CFG and dimensions (or the
 `node.input` names in `params`, such as `3.resize_type.width`) become parameters, each seed with a mode parameter

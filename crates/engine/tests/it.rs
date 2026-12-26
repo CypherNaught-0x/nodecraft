@@ -60,6 +60,8 @@ mod compaction;
 mod context_window1074;
 #[path = "custom_endpoints960.rs"]
 mod custom_endpoints960;
+#[path = "litellm_images1270.rs"]
+mod litellm_images1270;
 // The disk-usage sampler of the space calibrations (#367); its users reach it as `crate::disk_samples1172`.
 #[path = "disk_samples1172.rs"]
 mod disk_samples1172;

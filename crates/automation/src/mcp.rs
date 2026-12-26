@@ -176,6 +176,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "templates.clear_cache",
     "node.describe",
     "node.options",
+    "models.catalog_refresh",
+    "models.catalog_status",
     "options.refresh",
     "options.status",
     "comfy.nodes.refresh",
