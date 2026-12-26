@@ -25,7 +25,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils
       - name: shellcheck
         run: shellcheck --version && git ls-files -z 'packaging/*.sh' packaging/linux/AppRun | xargs -0 shellcheck --severity=warning
-      - name: Version check
+      - name: Version and channel check
         run: packaging/env-test.sh
       - name: AppRun
         run: packaging/linux/apprun-test.sh
@@ -38,3 +38,6 @@ jobs:
       - name: Windows shortcut icons
         shell: pwsh
         run: ./packaging/windows/check-icons.ps1
+      - name: Windows packages are releases
+        shell: pwsh
+        run: ./packaging/windows/channel-test.ps1

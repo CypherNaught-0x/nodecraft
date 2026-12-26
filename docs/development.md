@@ -54,6 +54,72 @@ To stop the prompts, sign dev builds with a certificate of your own. The keychai
 Don't set "Allow all applications to access this item" on the keys instead. Any program running
 as you could then read them without asking.
 
+## Installing a dev build
+
+```sh
+cargo xtask install-dev                 # build this checkout and install it as "NodeCraft Dev"
+cargo xtask install-dev --open          # and start it
+cargo xtask install-dev --uninstall
+```
+
+This installs your checkout for the current user beside the released app. It needs no admin rights.
+Run it again to update. `--debug` builds the dev profile, which builds faster and runs slower.
+`--dest <folder>` puts the whole install in a folder of your choice; pass the same `--dest` to
+`--uninstall`.
+
+| | Installed as |
+|---|---|
+| macOS | `~/Applications/NodeCraft Dev.app`, with the command line in `Contents/MacOS/nodecraft-cli` |
+| Linux | `~/.local/bin/nodecraft-dev` and `nodecraft-cli-dev`, with a desktop entry and icons in `~/.local/share` |
+| Windows | `%LOCALAPPDATA%\Programs\NodeCraft Dev` with `nodecraft-dev.exe` and `nodecraft-cli-dev.exe`, and a Start menu shortcut |
+
+The build is compiled with `NODECRAFT_CHANNEL=dev` (`crates/engine/src/build_info.rs`), which makes it
+an app of its own. Its icon is amber with a DEV band, the window and menus say NodeCraft Dev, and
+`--version` says `(NodeCraft Dev, <commit>, <date>)`, with `-dirty` after the commit when the checkout
+had uncommitted changes. A plain `cargo run` or `cargo build` isn't a dev channel build: it uses the
+released app's settings and keys, as before.
+
+**Separate from the released app:**
+
+- Settings, and everything in that folder: libraries, plugins, crash recovery, logs, the control
+  channel, and what was spent. **Spending caps are counted apart too**, so set them again in the dev
+  build. The folder is `nodecraft-dev` beside the release's `nodecraft`. `NODECRAFT_CONFIG_DIR` has
+  the same name and meaning as in every other build. In portable mode (a `portable.txt` beside the
+  app) the folder is `config-dev`, where the release has `config`.
+- API keys, under the keychain service `io.github.cyphernaught0x.nodecraft.dev`. The release's keys are
+  neither read nor copied.
+- The built-in MCP server's port: 41118, where the release has 41116.
+- The app id: macOS bundle id, Wayland app id and X11 window class. The window's size and place are kept
+  in a folder of that name, which `NODECRAFT_CONFIG_DIR` doesn't move (in any build).
+
+**Shared with it:** the locks on open projects, so the two can't write one project at once, and the
+clipboard, so cards can be pasted from one to the other.
+
+A dev build never looks for updates and can't install one. `.ncraft` files keep opening in the
+release; on macOS the dev build is offered under **Open With**.
+
+The installer replaces or removes only an install of NodeCraft Dev, and refuses to go through a symbolic
+link. On macOS and Windows, quit the dev app first. On macOS it signs with the `NodeCraft Dev`
+certificate from [the section above](#macos-keychain-prompts-on-rebuilds) when you have one. Without it
+the keychain asks again for each key after every install.
+
+An installed folder that holds something the installer didn't put there, such as portable settings in
+the Windows one, is neither replaced nor removed until you move that away.
+
+`--uninstall` leaves your settings and keys. To remove them by hand:
+
+| | Settings folder | Keys |
+|---|---|---|
+| macOS | `~/Library/Application Support/nodecraft-dev` | Keychain Access: search for `nodecraft.dev`, and delete those items |
+| Linux | `~/.config/nodecraft-dev` | Passwords and Keys (Seahorse) or KWalletManager: the same service name |
+| Windows | `%APPDATA%\nodecraft-dev` | Credential Manager › Windows Credentials: the same service name |
+
+The window's size and place are in `io.github.cyphernaught0x.nodecraft.dev`, in
+`~/Library/Application Support`, `~/.local/share` or `%APPDATA%`.
+
+The release's folder and keys are called `io.github.cyphernaught0x.nodecraft`, without `.dev`. Leave
+those: that folder also holds the project locks both apps share.
+
 ## Test
 
 ```sh
@@ -331,6 +397,7 @@ rather than reusing an old recorder-only nanosecond estimate.
 | `cargo xtask ci` | all of the above plus fmt, clippy and tests; stops at the first failure |
 | `cargo xtask ci --quick [--base REF]` | fmt, clippy, layers and the changed packages' tests without the slow ones ([Quick and full](#quick-and-full)) |
 | `cargo xtask slow-tests [--threshold SECS]` | time every test and regenerate the slow-test block of `.config/nextest.toml` |
+| `cargo xtask install-dev [--debug] [--open] [--dest DIR]` | build this checkout as NodeCraft Dev and install it beside the released app; `--uninstall` removes it ([Installing a dev build](#installing-a-dev-build)) |
 | `cargo xtask version [set X.Y.Z]` | print or set the workspace version (Cargo.toml + Cargo.lock) |
 | `cargo xtask shared -- <cargo args>` | run a supported Cargo command in the shared build directory, or remove the owned cache with `shared --clean` ([Sharing one build directory](#sharing-one-build-directory)) |
 
@@ -421,6 +488,10 @@ The safety policy is recorded in
 Set `NODECRAFT_BUILD_SHA` and `NODECRAFT_BUILD_DATE` at build time to stamp `--version` and the
 About box; the packaging scripts do this (`packaging/env.sh`). Without them a build reports
 `(dev build)`.
+
+`NODECRAFT_CHANNEL` picks the channel at build time: `dev` for
+[`install-dev`](#installing-a-dev-build), and unset or `release` for everything else. Any other value
+fails the build, and the packaging scripts refuse `dev`.
 
 
 ## Optional video service

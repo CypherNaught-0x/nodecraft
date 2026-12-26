@@ -371,3 +371,26 @@ fn the_last_updates_outcome_has_its_kind() {
         assert_eq!(checker.take_after_update(), None, "told once");
     }
 }
+
+#[test]
+fn a_dev_build_never_looks_for_a_release_and_says_how_it_is_updated() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut services = Services::default();
+    let checker = UpdateChecker::for_channel(Channel::Dev, &mut services, Some(dir.path().join("updates"))).unwrap();
+    assert!(checker.is_none(), "nothing to check with at startup, and no installer");
+    assert!(services.contains(UPDATE_SERVICE) && !services.contains(INSTALL_SERVICE) && !services.contains(APPLY_SERVICE));
+    assert!(!dir.path().join("updates").exists());
+    assert!(install::detect(Channel::Dev).is_err(), "nothing can be staged over it");
+
+    // The app without a checker, as a dev build has it.
+    let mut h = harness();
+    let app = h.state_mut();
+    app.session.register_host_service(UPDATE_SERVICE, |_| Err(Error::new(ErrorKind::Unsupported, update_check::DEV_UPDATES))).unwrap();
+    app.updates = None;
+    app.check_updates_at_startup(&UpdateSettings::default());
+    h.run();
+    assert_eq!(h.state().notice, None);
+    h.state_mut().dispatch_palette_command("app.check_updates");
+    h.run();
+    assert!(h.state().notice.as_deref().is_some_and(|said| said.contains("cargo xtask install-dev")), "{:?}", h.state().notice);
+}

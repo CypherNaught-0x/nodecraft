@@ -259,6 +259,10 @@ impl NodeCraftApp {
                 }
                 let mut first = true;
                 for section in Section::ALL {
+                    // A dev build never looks for updates.
+                    if section == Section::Updates && nodecraft_engine::build_info::CHANNEL.is_dev() {
+                        continue;
+                    }
                     let mut rows = settings.iter().filter(|setting| setting.section == section).peekable();
                     if rows.peek().is_none() {
                         continue;

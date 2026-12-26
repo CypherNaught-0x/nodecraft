@@ -10,15 +10,19 @@
 //! The banner also offers to install the release (#540, [`installer`]) when this copy can replace
 //! itself: a signed build installed as an app bundle, AppImage or MSI. Nothing is downloaded until
 //! the person asks, and nothing restarts until they ask again.
+//!
+//! A dev channel build ([`Channel`]) has none of this: a release isn't a newer dev build, and its
+//! payload must never replace one. An explicit check only says how such a build is updated.
 use super::notices::NoticeKind;
 use crate::controls::{self, Look, Size};
 use crate::type_roles::Role;
+use nodecraft_engine::Session;
+use nodecraft_engine::build_info::{CHANNEL, Channel, VERSION};
 use nodecraft_engine::commands::Services;
 use nodecraft_engine::settings::UpdateSettings;
 use nodecraft_engine::update_check::{self, Available, Check, Release, UPDATE_SERVICE};
 use nodecraft_engine::update_checks::{self, UpdateChecks};
 use nodecraft_engine::update_install::{self, APPLY_SERVICE, INSTALL_SERVICE, Install};
-use nodecraft_engine::{Session, build_info::VERSION};
 use nodecraft_providers::http::Http;
 use nodecraft_types::{Error, ErrorKind};
 use serde_json::json;
@@ -84,10 +88,20 @@ fn managed() -> Option<&'static str> {
 }
 
 impl UpdateChecker {
+    /// What this build's channel has: the checker, or in a dev channel build none, and an
+    /// `updates.fetch` that says how to update it.
+    pub(super) fn for_channel(channel: Channel, services: &mut Services, updates: Option<PathBuf>) -> Result<Option<Self>, Error> {
+        if channel.is_dev() {
+            services.register(UPDATE_SERVICE, |_| Err(Error::new(ErrorKind::Unsupported, update_check::DEV_UPDATES)))?;
+            return Ok(None);
+        }
+        Self::new(services, updates).map(Some)
+    }
+
     /// The check thread, over its own runtime and HTTP client, registered as `updates.fetch`,
     /// and the installer, registered as `updates.install` and `updates.apply`, when this copy can
     /// replace itself. `updates` is the updates folder in NodeCraft's settings folder.
-    pub(super) fn new(services: &mut Services, updates: Option<PathBuf>) -> Result<Self, Error> {
+    fn new(services: &mut Services, updates: Option<PathBuf>) -> Result<Self, Error> {
         // First, so this copy is counted as running even if the rest fails.
         let alone = updates.as_deref().is_some_and(install::hold_instance);
         let runtime = runtime("update check")?;
@@ -317,7 +331,7 @@ fn installable(managed: Option<&str>, updates: Option<&Path>) -> Result<Installa
     }
     let target = update_install::target().ok_or_else(|| Some("NodeCraft can't update itself on this platform.".to_owned()))?;
     let updates = updates.ok_or_else(|| Some("NodeCraft has no settings folder, so it can't install updates.".to_owned()))?;
-    let kind = install::detect().map_err(|why| Some(format!("To install it, download it from the releases page: {why}.")))?;
+    let kind = install::detect(CHANNEL).map_err(|why| Some(format!("To install it, download it from the releases page: {why}.")))?;
     Ok((kind, updates.to_path_buf(), keys, target))
 }
 
