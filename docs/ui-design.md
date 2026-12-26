@@ -382,6 +382,7 @@ when the picker opens and after an arrow key, a search or a change of the filter
 After the catalog's ComfyUI cards it shows a section headed **From ComfyUI server "name"**
 (#970). That section lists what the default server's last read reports, by type: checkpoints,
 LoRAs, VAEs, text encoders, diffusion models and upscalers. Only Generate image cards show it.
+Without a ComfyUI server in settings the section is left out: ComfyUI is optional (#1283).
 The heading says the list comes from the server, not the catalog, and **Refresh** beside it
 reads the server again. The open picker rebuilds the section, keeping the search text, the filter,
 the details and the highlighted choice, when a read lands or the default server

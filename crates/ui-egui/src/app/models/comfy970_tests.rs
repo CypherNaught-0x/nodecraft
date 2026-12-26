@@ -211,3 +211,27 @@ fn a_text_card_gets_no_server_section() {
     assert!(picker(&h).query_by_label("juggernaut_xl_v9.safetensors").is_none());
     assert!(picker(&h).query_by_label("Fox portrait").is_none(), "an image workflow isn't offered to a text card");
 }
+
+/// #1283: ComfyUI is optional, so without a server in settings the picker doesn't offer to read one.
+#[test]
+fn only_a_server_in_settings_is_offered_to_be_read() {
+    for servers in [vec![], vec![nodecraft_engine::settings::ComfyServer::new("studio", "http://gpu-box:8188")]] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new(ProjectId::from_bytes([0x97; 16]), "Public server models").unwrap();
+        Change::AddCanvas { canvas: Canvas::new(C, "Canvas") }.apply(&mut project).unwrap();
+        let mut session = Session::new(project).unwrap();
+        // The desktop can read a server, whether or not there is one.
+        session.register_host_service(nodecraft_engine::comfy_workflow_cmds::NODES_SERVICE, |_| Ok(json!({"pending": 1}))).unwrap();
+        let node = session.kinds().get("generation.image").unwrap().instantiate_instance(A, Default::default(), &ParamValues::new()).unwrap();
+        session.dispatch("node.add", &json!({"canvas": C, "node": node})).unwrap();
+        let mut app = NodeCraftApp::from_session(session, C).unwrap();
+        let mut store = nodecraft_engine::settings::open(nodecraft_engine::settings::Location::Dir(dir.path().to_path_buf())).0;
+        let offered = !servers.is_empty();
+        store.update(|settings| settings.providers.comfyui = servers.clone());
+        app.store = Some(store);
+        let mut h = Harness::builder().with_size(Vec2::new(1200.0, 900.0)).with_max_steps(120).build_ui_state(|ui, app: &mut NodeCraftApp| app.show(ui), app);
+        search(&mut h, "nothing is called this");
+        assert_eq!(picker(&h).query_by_label("From your ComfyUI server").is_some(), offered);
+        assert_eq!(picker(&h).query_by_label("Refresh server models").is_some(), offered);
+    }
+}

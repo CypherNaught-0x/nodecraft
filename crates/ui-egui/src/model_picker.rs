@@ -79,7 +79,7 @@ pub struct ServerSection {
     pub server: Option<String>,
     /// Whether the server's models were read at all.
     pub read: bool,
-    /// Whether this host can read the server again.
+    /// Whether there is a server in settings and this host can read it again.
     pub can_refresh: bool,
     /// Why the server's list couldn't be read, shown in the heading row.
     pub error: Option<String>,
