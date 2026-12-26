@@ -210,7 +210,8 @@ impl NodeCraftApp {
     }
 
     /// What the ComfyUI server lists and the imported workflows (#970), read from the engine as
-    /// data, and whether this host can read the server again.
+    /// data, and whether there is a server this host can read again: ComfyUI is optional, so
+    /// without one in settings nothing offers to read it (#1283).
     /// A list that can't be read is reported in the section's heading row, not hidden.
     fn list_server(&mut self, canvas: CanvasId, ids: &[NodeId]) -> (Result<Listed, String>, bool) {
         let listed = self
@@ -218,7 +219,8 @@ impl NodeCraftApp {
             .dispatch("comfy.models.list", &json!({"canvas": canvas, "nodes": ids}))
             .map_err(|error| error.message)
             .and_then(|value| serde_json::from_value(value).map_err(|_| "The ComfyUI server's model list could not be read.".to_owned()));
-        (listed, self.session.enabled("comfy.nodes.refresh", &json!({})).is_ok())
+        let can_refresh = self.provider_settings().default_comfy().is_some() && self.session.enabled("comfy.nodes.refresh", &json!({})).is_ok();
+        (listed, can_refresh)
     }
 
     /// A copy of the imported workflow card `id` beside the first target (#970).
