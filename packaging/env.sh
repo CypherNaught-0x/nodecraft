@@ -10,6 +10,13 @@
 #   NODECRAFT_BUILD_DATE    UTC build date, YYYY-MM-DD; falls back to BUILD_DATE, then today
 #   CARGO_TARGET_DIR        cargo's target dir (default: $ROOT/target)
 
+# A dev channel build is for `cargo xtask install-dev` only: it has other settings and keys, and never
+# updates itself.
+case "${NODECRAFT_CHANNEL:-}" in
+  "" | release) ;;
+  *) echo "error: NODECRAFT_CHANNEL is '$NODECRAFT_CHANNEL', but packages are releases; unset it" >&2; exit 1 ;;
+esac
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ROOT
 
@@ -62,7 +69,8 @@ sha256() {
 }
 
 # expect_version <binary name> <command…>: run a packaged binary's `--version` and fail unless it
-# starts and names this build's version. What it prints is `<name> <version> (<commit>, <date>)`.
+# starts, names this build's version and isn't a dev channel build. What it
+# prints is `<name> <version> (<commit>, <date>)`.
 expect_version() {
   local name="$1" out
   shift
@@ -72,6 +80,7 @@ expect_version() {
   fi
   printf '%s\n' "$out"
   case "$out" in
+    *"NodeCraft Dev"*) echo "error: a dev channel build, not a release: $out" >&2; return 1 ;;
     *"$name $VERSION ("*) ;;
     *) echo "error: expected $name $VERSION, got: $out" >&2; return 1 ;;
   esac

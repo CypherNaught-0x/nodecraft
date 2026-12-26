@@ -7,14 +7,22 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/app-icon/nodecraft.ico");
+    println!("cargo:rerun-if-changed=../../assets/app-icon/dev/nodecraft.ico");
     println!("cargo:rerun-if-env-changed=NODECRAFT_REQUIRE_WINRES");
+    println!("cargo:rerun-if-env-changed=NODECRAFT_CHANNEL");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // The names are those of `build_info::Channel`, which refuses any other channel.
+    let (icon, name, description) = if std::env::var("NODECRAFT_CHANNEL").as_deref() == Ok("dev") {
+        ("../../assets/app-icon/dev/nodecraft.ico", "NodeCraft Dev", "NodeCraft Dev generative media canvas")
+    } else {
+        ("../../assets/app-icon/nodecraft.ico", "NodeCraft", "NodeCraft generative media canvas")
+    };
     let mut res = winresource::WindowsResource::new();
-    res.set_icon("../../assets/app-icon/nodecraft.ico")
-        .set("ProductName", "NodeCraft")
-        .set("FileDescription", "NodeCraft generative media canvas")
+    res.set_icon(icon)
+        .set("ProductName", name)
+        .set("FileDescription", description)
         .set("CompanyName", "NodeCraft contributors")
         .set("LegalCopyright", "Copyright (c) the NodeCraft contributors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "nodecraft.exe")

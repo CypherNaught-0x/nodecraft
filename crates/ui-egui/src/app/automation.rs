@@ -94,7 +94,9 @@ fn busy() -> Error {
 
 /// What the client command looks like with `token` in it.
 fn client_command(url: &str, token: &str) -> String {
-    format!("claude mcp add --transport http nodecraft {url} --header \"Authorization: Bearer {token}\"")
+    // A dev build under a name of its own, so that adding it doesn't replace the release's entry.
+    let name = nodecraft_engine::build_info::CHANNEL.settings_name();
+    format!("claude mcp add --transport http {name} {url} --header \"Authorization: Bearer {token}\"")
 }
 
 /// The last four characters of `token`, for telling it apart without showing it.

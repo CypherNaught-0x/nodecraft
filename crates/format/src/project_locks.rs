@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 pub mod sweep;
 pub use sweep::{AppDataSweep, SweepReport};
 
+/// The release's id, on purpose in dev channel builds too, which else have a settings folder and
+/// keys of their own: locks in two folders would let both apps write one project at once.
 const APP_ID: &str = "io.github.cyphernaught0x.nodecraft";
 const FOLDER: &str = "project-locks-v1";
 const RETIRED: &str = "project-locks-v1-retired";

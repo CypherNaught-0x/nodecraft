@@ -28,6 +28,10 @@ param(
   [switch] $BuildOnly
 )
 $ErrorActionPreference = 'Stop'
+# A dev channel build is for `cargo xtask install-dev` only (packaging/env.sh refuses it the same way).
+if ($env:NODECRAFT_CHANNEL -and $env:NODECRAFT_CHANNEL -cne 'release') {
+  throw "NODECRAFT_CHANNEL is '$env:NODECRAFT_CHANNEL', but packages are releases; unset it"
+}
 if ($SkipBuild -and $BuildOnly) { throw '-BuildOnly and -SkipBuild exclude each other' }
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
@@ -184,6 +188,7 @@ if ($Arch -ne 'arm64' -or $HostArch -eq 'arm64') {
     Write-Output $Text
     if ($Process.ExitCode -ne 0) { throw "$Name.exe --version exited with $($Process.ExitCode)" }
     if (-not $Text.Contains("$Name $Version (")) { throw "$Name.exe --version did not report $Name $Version" }
+    if ($Text.Contains('NodeCraft Dev')) { throw "$Name.exe is a dev channel build, not a release" }
   }
 } else {
   Write-Output "skipping --version: an $Arch build doesn't run on this $HostArch machine"

@@ -122,8 +122,16 @@ pub fn target() -> Option<&'static str> {
     }
 }
 
-/// The keys built into this app; empty when it was built without one, so it can't install.
+/// The keys built into this app; empty when it was built without one, so it can't install. A dev
+/// channel build has none: a release payload must never replace it, or the release beside it.
 pub fn built_in_keys() -> Vec<VerifyingKey> {
+    keys_of(crate::build_info::CHANNEL)
+}
+
+fn keys_of(channel: crate::build_info::Channel) -> Vec<VerifyingKey> {
+    if channel.is_dev() {
+        return Vec::new();
+    }
     // A malformed line in the committed file is a build mistake the tests catch; here it is
     // skipped, and a build with no usable key only notifies.
     parse_keys(BUILT_IN_KEYS).unwrap_or_default()

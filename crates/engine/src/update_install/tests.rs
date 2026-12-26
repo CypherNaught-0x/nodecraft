@@ -312,3 +312,9 @@ fn the_commands_go_to_the_host_and_status_reports_the_install() {
     record(&mut session, None);
     assert_eq!(session.dispatch("app.update_status", &json!({})).unwrap()["install"], Value::Null);
 }
+
+#[test]
+fn a_dev_build_trusts_no_release_key() {
+    assert!(keys_of(crate::build_info::Channel::Dev).is_empty());
+    assert_eq!(keys_of(crate::build_info::Channel::Release), parse_keys(BUILT_IN_KEYS).unwrap());
+}
