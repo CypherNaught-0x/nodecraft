@@ -15,7 +15,8 @@ then the `docs/` page for your area. `CLAUDE.md` only points here.
 docs. Machine names are lowercase: crates `nodecraft-*`, binaries `nodecraft` and
 `nodecraft-cli`, `.ncraft` project files, `NODECRAFT_*` environment variables. The app id is
 `io.github.cyphernaught0x.nodecraft` (Wayland app id, macOS bundle id, Linux desktop/metainfo/
-Flatpak ids); never change it, desktops and installers key on it.
+Flatpak ids); never change it, desktops and installers key on it. Builds that
+`cargo xtask install-dev` installs are **NodeCraft Dev**, with that id followed by `.dev`.
 
 ## Start every session here
 

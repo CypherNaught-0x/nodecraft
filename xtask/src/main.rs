@@ -5,6 +5,7 @@
 
 mod browser;
 mod decisions;
+mod install_dev;
 mod layers;
 mod perf;
 mod shared_target;
@@ -57,6 +58,11 @@ commands:
   shared -- <cargo args>
                   run an explicit Cargo command in the shared build directory (needs
                   NODECRAFT_SHARED_TARGET). Use `shared --clean` to remove an owned cache.
+  install-dev [--debug] [--open] [--dest DIR]
+                  build this checkout as NodeCraft Dev and install it for the current user, beside the
+                  released app and with settings and keys of its own (docs/development.md,
+                  \"Installing a dev build\"). Run it again to update; `install-dev --uninstall`
+                  [--dest DIR] removes it
   version [set X.Y.Z[-pre]]
                   print the workspace version, or set it (Cargo.toml + Cargo.lock)
   update-key <secret file> | --check
@@ -88,15 +94,17 @@ fn main() -> ExitCode {
         };
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     // Held until main returns: the shared build directory stays locked for the whole command.
-    let shared = match args.first().map(String::as_str) {
-        Some("ci" | "wasm" | "browser" | "catalog-check" | "slow-tests") => match share() {
-            Ok(guard) => guard,
-            Err(error) => {
-                eprintln!("error: {error}");
-                return ExitCode::FAILURE;
-            }
-        },
-        _ => None,
+    let builds = match args.first().map(String::as_str) {
+        Some("ci" | "wasm" | "browser" | "catalog-check" | "slow-tests") => true,
+        Some("install-dev") => install_dev::builds(&rest),
+        _ => false,
+    };
+    let shared = match builds.then(share).transpose() {
+        Ok(guard) => guard.flatten(),
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
     };
     let result = match args.first().map(String::as_str) {
         Some("shared") => root().and_then(|root| cmd_shared(&root, &rest)),
@@ -115,7 +123,7 @@ fn main() -> ExitCode {
         }
         Some(
             command @ ("layers" | "wasm" | "browser" | "ci" | "catalog-check" | "decisions" | "slow-tests" | "version" | "web-boot" | "web-pack" | "update-key"
-            | "update-feed" | "template-key" | "template-sign"),
+            | "update-feed" | "template-key" | "template-sign" | "install-dev"),
         ) => root().and_then(|root| {
             eprintln!("xtask workspace: {}", root.display());
             match command {
@@ -132,6 +140,7 @@ fn main() -> ExitCode {
                 "update-feed" => update_feed::feed(&root, &rest),
                 "template-key" => template_sign::key(&root, &rest),
                 "template-sign" => template_sign::sign(&root, &rest),
+                "install-dev" => install_dev::run(&root, &rest),
                 _ => version::run(&root, &rest),
             }
         }),

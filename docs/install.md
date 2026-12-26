@@ -195,7 +195,9 @@ while that tab has changes of its own; save them first, or join in a new tab.
 
 ## Building from source
 
-See [`development.md`](development.md): `cargo run --release -p nodecraft`.
+See [`development.md`](development.md): `cargo run --release -p nodecraft`. To keep a build of your
+checkout installed beside the released app, with settings and keys of its own, use
+[`cargo xtask install-dev`](development.md#installing-a-dev-build).
 
 ## Updates
 
