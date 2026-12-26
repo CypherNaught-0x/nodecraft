@@ -8,8 +8,11 @@ use nodecraft_types::{EdgeId, PortType};
 
 /// Line segments per noodle for hit testing and box selection.
 pub const SAMPLES: usize = 24;
-/// Smallest horizontal pull of a control point, so short or backward noodles still curve.
+/// Horizontal pull of a control point where the ends aren't far apart sideways, so that steep and
+/// backward noodles still leave and arrive sideways.
 pub const MIN_PULL: f32 = 60.0;
+/// No pull is more than this much of the way between the ends, or a short noodle would be mostly hook.
+const PULL_OF_WAY: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Side {
@@ -52,9 +55,11 @@ pub fn port_anchor(node: &Node, card: Rect, side: Side, port: &str) -> Option<Po
     ports.iter().position(|p| p.name == port).map(|index| anchor(card, side, index, ports.len()))
 }
 
-/// Control points of the cubic bezier from an output anchor to an input anchor.
+/// Control points of the cubic bezier from an output anchor to an input anchor. Its bend grows with the
+/// way between them, from none at all to its full size at twice [`MIN_PULL`].
 pub fn bezier(from: Pos2, to: Pos2) -> [Pos2; 4] {
-    let pull = ((to.x - from.x).abs() * 0.5).max(MIN_PULL);
+    let least = (from.distance(to) * PULL_OF_WAY).min(MIN_PULL);
+    let pull = ((to.x - from.x).abs() * 0.5).max(least);
     [from, from + Vec2::new(pull, 0.0), to - Vec2::new(pull, 0.0), to]
 }
 
@@ -322,9 +327,65 @@ mod tests {
         assert!(samples(&curve).all(|p| p.distance(between) > 1.0));
         assert!(touches(&curve, Rect::from_center_size(between, Vec2::splat(1.0))));
         assert!(!touches(&curve, Rect::from_center_size(Pos2::new(100.0, 200.0), Vec2::splat(10.0))));
-        // Backward noodles keep a minimum pull so they loop rather than collapse.
-        let back = bezier(Pos2::new(100.0, 0.0), Pos2::new(0.0, 0.0));
+        // Backward noodles keep a minimum pull so they turn round rather than collapse.
+        let back = bezier(Pos2::new(100.0, 0.0), Pos2::new(0.0, 80.0));
         assert_eq!(back[1], Pos2::new(160.0, 0.0));
+    }
+
+    /// Every 15 degrees, back over the card included.
+    fn directions() -> impl Iterator<Item = Vec2> {
+        (0..24).map(|i| Vec2::angled(i as f32 * std::f32::consts::TAU / 24.0))
+    }
+
+    /// How far the curve goes past its ends, to either side.
+    fn strays(curve: &[Pos2; 4]) -> f32 {
+        let ends = Rect::from_two_pos(curve[0], curve[3]);
+        (0..=200).map(|i| ends.distance_to_pos(point(curve, i as f32 / 200.0))).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_short_noodle_bends_no_more_than_its_length_allows() {
+        let from = Pos2::new(40.0, -7.0);
+        assert_eq!(bezier(from, from), [from; 4], "nothing where it leads nowhere");
+        for way in [0.5, 2.0, 5.0, 10.0, 25.0, 60.0, 119.0] {
+            for direction in directions() {
+                let curve = bezier(from, from + direction * way);
+                assert!(strays(&curve) <= way * 0.15, "{way} {direction:?}: strays {}", strays(&curve));
+                assert!(Measured::of(&curve).length() <= way * 1.35, "{way} {direction:?}: {} long", Measured::of(&curve).length());
+                if direction.x >= 0.71 {
+                    assert!(strays(&curve) < 0.001, "{way} {direction:?}: straight out it never turns back");
+                }
+                // Clicks go by the same curve.
+                assert!(samples(&curve).all(|p| distance(&curve, p) < 0.001));
+            }
+        }
+    }
+
+    #[test]
+    fn a_noodle_grows_without_a_jump() {
+        for direction in directions() {
+            let mut before = bezier(Pos2::ZERO, Pos2::ZERO);
+            for step in 1..=800 {
+                let curve = bezier(Pos2::ZERO, (direction * step as f32 * 0.5).to_pos2());
+                let moved = before.iter().zip(&curve).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
+                assert!(moved <= 0.76, "{direction:?} at {}: {moved}", step as f32 * 0.5);
+                before = curve;
+            }
+        }
+    }
+
+    #[test]
+    fn a_longer_noodle_is_drawn_as_ever() {
+        for way in [120.5, 180.0, 400.0, 3000.0] {
+            for direction in directions() {
+                let to = (direction * way).to_pos2();
+                let pull = Vec2::new((to.x.abs() * 0.5).max(60.0), 0.0);
+                assert_eq!(bezier(Pos2::ZERO, to), [Pos2::ZERO, Pos2::ZERO + pull, to - pull, to], "{way} {direction:?}");
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            let _ = distance(&bezier(Pos2::ZERO, Pos2::new(bad, bad)), Pos2::ZERO);
+        }
     }
 
     #[test]
