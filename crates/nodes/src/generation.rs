@@ -31,6 +31,10 @@ pub const AUDIO_KIND: &str = "generation.audio";
 /// All catalog-backed generation kinds, including kinds without models in the current catalog.
 pub const KINDS: [&str; 6] = [KIND, TEXT_KIND, MESH_KIND, VIDEO_KIND, STYLE_KIND, AUDIO_KIND];
 pub const MODEL: &str = "model";
+/// The node config key naming which of its provider's keys a card runs on (#1272), as
+/// `<account>:<name>`: a card whose model is changed to another provider's doesn't keep it for that one.
+/// Who pays for a result isn't part of what it is.
+pub const KEY_CONFIG: &str = "provider.key";
 pub const PROMPT: &str = "prompt";
 /// Longest typed prompt a generation card holds, in bytes.
 pub const MAX_PROMPT_BYTES: usize = 1024 * 1024;

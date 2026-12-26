@@ -100,7 +100,10 @@ pub(crate) fn assumed(
                     Some(instance) => routing.bind_named(provider, instance)?,
                     None => continue,
                 },
-                None => routing.bind_default(provider)?,
+                None => match crate::named_keys::slot_instance(slot) {
+                    Some(instance) => routing.bind_named(provider, instance)?,
+                    None => routing.bind_default(provider)?,
+                },
             };
             bound.insert(slot, binding);
         }
@@ -122,6 +125,7 @@ impl Assumed {
     /// `None` where these settings refuse the provider.
     fn new(slot: &str, settings: &ProviderSettings) -> Option<Self> {
         let adapter = slot_adapter(slot);
+        let settings = &*crate::named_keys::settings_for(slot, settings).ok()?;
         if crate::custom_endpoints::shared_key_conflict(settings, adapter).is_some() {
             return None;
         }

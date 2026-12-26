@@ -151,9 +151,10 @@ pub fn comfy_slot_server(slot: &str) -> Option<&str> {
     slot.strip_prefix(COMFY_SLOT)
 }
 
-/// The adapter a setup key builds: `comfyui` for a server's slot, else the key itself.
+/// The adapter a setup key builds: `comfyui` for a server's slot, the provider's for one with a named
+/// key ([`crate::named_keys`]), else the key itself.
 pub fn slot_adapter(slot: &str) -> &str {
-    if comfy_slot_server(slot).is_some() { "comfyui" } else { slot }
+    if comfy_slot_server(slot).is_some() { "comfyui" } else { crate::named_keys::split_slot(slot).map_or(slot, |(adapter, _)| adapter) }
 }
 
 /// The node config key naming the ComfyUI server a card runs on (#864); without it the card
@@ -162,10 +163,11 @@ pub const COMFY_SERVER_CONFIG: &str = "comfyui.server";
 
 /// The setup key a card whose model runs on `adapter` uses: for ComfyUI, the slot of the server
 /// it names (when that server exists) or of the default server, else plain `comfyui`, whose
-/// readiness says to add one. Other adapters are their own key.
+/// readiness says to add one; for a card that names one of its provider's keys, the adapter with that
+/// key. Other adapters are their own key.
 pub fn slot_for(adapter: &str, node: &nodecraft_graph::Node, settings: &crate::settings::ProviderSettings) -> String {
     if adapter != "comfyui" {
-        return adapter.to_owned();
+        return crate::named_keys::asked(adapter, node).map_or_else(|| adapter.to_owned(), |name| crate::named_keys::slot(adapter, &name));
     }
     let named = match node.config.get(COMFY_SERVER_CONFIG) {
         Some(nodecraft_types::Value::Text(name)) => settings.comfy_server(name),
@@ -355,6 +357,19 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
         && let Some(server) = env.settings.default_comfy()
     {
         return comfy_profile::make(server, env);
+    }
+    if let Some((adapter, name)) = crate::named_keys::split_slot(slot) {
+        let settings = crate::named_keys::settings_for(slot, env.settings).map_err(Readiness::NotSetUp)?;
+        let own = key_account(adapter).unwrap_or(adapter);
+        let keys = crate::named_keys::Under { keys: env.keys, own, name };
+        let env = HostEnv { keys: &keys, http: env.http.clone(), settings: settings.as_ref(), now_ms: env.now_ms.clone(), progress: env.progress.clone() };
+        // LiteLLM's own key is optional. A named one says who pays, so it isn't run without.
+        let there = if own == "litellm" { needs_key(&keys, own).map(|_| ()) } else { Ok(()) };
+        return there.and_then(|()| make(adapter, &env)).map_err(|why| match why {
+            // It is this key that is missing, not the provider's own.
+            Readiness::NeedsKey { account } if account == own => Readiness::NeedsKey { account: crate::named_keys::account_of(own, name) },
+            why => why,
+        });
     }
     let adapter = slot;
     let env = &at_address(adapter, env)?;
@@ -631,7 +646,10 @@ impl ProviderSetup {
                         let limit = settings.comfy_server(name).and_then(crate::settings::ComfyServer::max_jobs);
                         RegisteredProvider::named_with_limit(provider.clone(), instance, limit)?
                     }
-                    None => RegisteredProvider::default_instance(provider.clone())?,
+                    None => match crate::named_keys::slot_instance(slot) {
+                        Some(instance) => RegisteredProvider::named(provider.clone(), instance)?,
+                        None => RegisteredProvider::default_instance(provider.clone())?,
+                    },
                 };
                 let binding = routing.bind(binding.with_keys(Arc::clone(keys)))?;
                 bound.insert(slot, binding);

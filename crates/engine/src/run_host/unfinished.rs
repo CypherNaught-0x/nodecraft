@@ -175,8 +175,9 @@ impl Shared {
 }
 
 /// Gives `spec` a key of its own when a partial result kept the key of a job that isn't asked for any more,
-/// so its item is bought again like a card alone: one whose charge a person decided, or that wasn't sent
-/// with the key in use now, as far as anybody knows ([`can_ask`]). Asked under its key, another account would
+/// so its item is bought again like a card alone: one whose charge a person decided, that went to another key
+/// or server of its provider than the card runs on now (#1272), or that wasn't sent with the key in use now, as
+/// far as anybody knows ([`can_ask`]). Asked under its key, another account would
 /// sell it again, and the usage log would have one charge for both, or all logs together would once the app
 /// has taken over those of other programs. Call after [`recall`].
 ///
@@ -189,11 +190,14 @@ pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut 
     }
     let Ok(binding) = active.run.binding(spec.id) else { return };
     let (target, key) = (binding.target(), &spec.idempotency_key);
-    let (kept, elsewhere, unread) = {
+    let other = |adapter: &str, instance| adapter == target.adapter() && instance != target.instance();
+    let (kept, moved, elsewhere, unread) = {
         let shared = lock(&active.shared);
         let kept = shared.unfinished.iter().find(|job| job.entry.target == *target && job.entry.key == *key).map(|job| can_ask(binding, &job.entry));
         let left = shared.left_elsewhere.contains(&(target.adapter().to_owned(), target.instance(), key.clone()));
-        (kept, left, shared.elsewhere_unread)
+        let moved = shared.unfinished.iter().any(|job| job.entry.key == *key && other(job.entry.target.adapter(), job.entry.target.instance()))
+            || shared.left_elsewhere.iter().any(|(adapter, instance, sent)| sent == key && other(adapter, *instance));
+        (kept, moved, left, shared.elsewhere_unread)
     };
     let gone = {
         let log = lock(&budget.log);
@@ -207,7 +211,12 @@ pub(super) fn leave_decided(active: &mut Active, budget: &JobBudget, spec: &mut 
             Some(status) => status == Charge::Unresolved,
             None => elsewhere || unread || log.unpriced().any(unknown),
         };
-        log.is_decided(target, key) || !kept.unwrap_or_else(|| !open())
+        let moved = || {
+            moved
+                || log.entries().chain(log.pending()).any(|entry| entry.idempotency_key == *key && other(&entry.provider, entry.instance))
+                || log.unpriced().any(|job| job.idempotency_key == *key && other(&job.provider, job.instance))
+        };
+        log.is_decided(target, key) || !kept.unwrap_or_else(|| !moved() && !open())
     };
     if gone && let Some(key) = active.run.job_afresh(spec.id) {
         spec.idempotency_key = key;

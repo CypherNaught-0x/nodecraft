@@ -1532,6 +1532,8 @@ fn an_item_stopped_while_it_was_sent_again_keeps_its_key_and_its_seed() {
 
 #[path = "batch_keys517/after_a_restart.rs"]
 mod after_a_restart;
+#[path = "batch_keys517/another_key.rs"]
+mod another_key;
 #[path = "batch_keys517/another_program.rs"]
 mod another_program;
 #[path = "batch_keys517/every_item_failed.rs"]

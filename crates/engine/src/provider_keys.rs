@@ -25,7 +25,12 @@ pub fn uses_account(slot: &str, settings: &ProviderSettings, account: &str) -> b
         None if slot == "comfyui" => settings.default_comfy(),
         // Its AWS credentials are several entries.
         None if slot == "bedrock" => return account == slot || account.strip_prefix(slot).is_some_and(|rest| rest.starts_with(':')),
-        None => return provider_setup::key_account(slot).unwrap_or(slot) == account,
+        None => {
+            return match crate::named_keys::split_slot(slot) {
+                Some((adapter, name)) => provider_setup::key_account(adapter).is_some_and(|own| crate::named_keys::account_of(own, name) == account),
+                None => provider_setup::key_account(slot).unwrap_or(slot) == account,
+            };
+        }
     };
     server.is_some_and(|server| {
         let hosted = server.is_cloud() || server.send_comfy_key;

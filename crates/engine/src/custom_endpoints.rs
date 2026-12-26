@@ -273,6 +273,9 @@ const LITELLM: &str = "litellm";
 /// Whether the key in keychain `account` is set up for a custom base URL: some provider that
 /// reads it has a base URL entry. `keys.test` doesn't send such a key to the provider's own API.
 pub fn account_redirected(settings: &ProviderSettings, account: &str) -> bool {
+    // A named key goes to its own address or its provider's (#1272); without its entry, nowhere.
+    let Some((account, settings)) = crate::named_keys::view_of(account, settings) else { return true };
+    let settings = settings.as_ref();
     if account == LITELLM {
         return crate::model_catalogs::configured(settings).is_some();
     }
@@ -284,6 +287,8 @@ pub fn account_redirected(settings: &ProviderSettings, account: &str) -> bool {
 /// account isn't redirected, when its providers name different addresses (no single place to
 /// check), or when one is unusable.
 pub fn account_base_url(settings: &ProviderSettings, account: &str) -> Option<BaseUrl> {
+    let (account, settings) = crate::named_keys::view_of(account, settings)?;
+    let settings = settings.as_ref();
     if account == LITELLM {
         let root = crate::model_catalogs::server_root(settings.litellm_url.as_deref()?).ok()??;
         return BaseUrl::parse(&format!("{root}/v1")).ok();

@@ -41,7 +41,7 @@ impl Routing {
             if self.setup.readiness(adapter).is_some_and(|state| state != &Readiness::Ready) {
                 self.setup.forget(adapter);
             }
-            if let Some(message) = self.setup.ensure(adapter, &mut *maker).message(adapter) {
+            if let Some(message) = self.setup.ensure(adapter, &mut *maker).message(nodecraft_engine::provider_setup::slot_adapter(adapter)) {
                 unready.push(message);
             }
         }

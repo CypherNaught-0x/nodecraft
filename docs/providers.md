@@ -223,6 +223,30 @@ The rules are recorded in
 [its extension to every provider](decisions/2026-12-25-endpoints-for-every-provider.md). Models that only the
 server offers can be used through [LiteLLM](#litellm).
 
+### Several keys for one provider
+
+A provider can have keys beside its main one (#1272), each with a name and, if it needs one, its own
+address. In the API keys panel choose the provider, enter a **Key name** (lowercase letters, digits,
+`-` and `_`), its **Key address** if it isn't for the provider's own API, and the key. The key is kept in
+the keychain as `<provider>:key:<name>`; the name and address are settings:
+
+```toml
+[[providers.keys]]
+provider = "openai"
+name = "studio"
+url = "https://gateway.example.com/v1"   # optional
+```
+
+A card runs on the main key unless its menu's **API key** (`provider.key.use`) names another. A card
+whose key isn't on this computer is refused; it never runs on another account's key. A named key
+goes to its own address or, without one, to the provider's own API, also when the main key has a custom
+address. LiteLLM and Azure OpenAI have no API of their own, so there a blank address is the main key's.
+Each key's jobs run beside the others' and are followed with it after a restart. **Test** checks a key
+at its own address. Removing a key removes its entry.
+
+Amazon Bedrock, Comfy Cloud, OpenRouter and ComfyUI servers don't take named keys. Voices and other
+lists a provider gives, and LiteLLM's models, are read with the main key.
+
 ### LiteLLM
 
 A LiteLLM server has its own address and key, beside OpenAI's, which stay as they are (#1270). In the
