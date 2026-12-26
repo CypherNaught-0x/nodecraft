@@ -57,7 +57,8 @@ fn float(h: &mut Harness<'static, NodeCraftApp>, label: &str, id: egui::Id, by: 
 
 fn click_at(h: &mut Harness<'static, NodeCraftApp>, pos: Pos2) {
     h.drag_at(pos);
-    h.run();
+    // One frame: each counts as a quarter of a second, and a press of more than 0.8 s is no click.
+    h.step();
     h.drop_at(pos);
     h.run();
 }
