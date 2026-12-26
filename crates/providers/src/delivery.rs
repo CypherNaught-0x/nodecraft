@@ -329,6 +329,10 @@ fn taint(root: &Arc<Mutex<Operation>>) {
     }
 }
 impl RequestContext {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self { root: Arc::default(), id: Arc::new(()), state: Mutex::default() }
+    }
     pub(crate) fn arm(&self) {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !s.closed {

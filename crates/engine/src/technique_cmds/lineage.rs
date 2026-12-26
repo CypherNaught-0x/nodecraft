@@ -288,6 +288,11 @@ pub(super) fn changes(c: &Context<'_>, source: &Canvas, last: &Last<'_>, built: 
     first
 }
 
+/// What of a card's configuration a version has: not which key it runs on (#1272).
+fn own_config(node: &nodecraft_graph::Node) -> Vec<(&String, &nodecraft_types::Value)> {
+    node.config.iter().filter(|(key, _)| *key != crate::named_keys::KEY_CONFIG).collect()
+}
+
 /// What is different inside: cards added, taken away and changed, and their wires.
 fn edited(source: &Canvas, last: &Last<'_>, nodes: &BTreeSet<NodeId>) -> Option<String> {
     let mut kept = BTreeSet::new();
@@ -296,7 +301,7 @@ fn edited(source: &Canvas, last: &Last<'_>, nodes: &BTreeSet<NodeId>) -> Option<
         match last.origin(copy.id).filter(|id| nodes.contains(id)).and_then(|id| source.nodes().get(&id)) {
             Some(node) => {
                 kept.insert(node.id);
-                if node.kind != copy.kind || *super::published_params(source, node) != copy.params || node.config != copy.config {
+                if node.kind != copy.kind || *super::published_params(source, node) != copy.params || own_config(node) != own_config(copy) {
                     changed = changed.saturating_add(1);
                 }
             }

@@ -29,6 +29,8 @@ pub(super) enum Action {
     Split(NodeId, u32, u32),
     #[cfg(not(target_arch = "wasm32"))]
     ComfyServer(NodeId, Option<String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    ProviderKey(NodeId, Option<String>),
     ComfyFields(NodeId),
     Read(NodeId),
     /// The editor of its kind, or the shader it holds put to use.
@@ -77,6 +79,8 @@ pub(super) struct CardMenu<'a> {
     pub library: &'a element_library_view::ElementLibraryView,
     #[cfg(not(target_arch = "wasm32"))]
     pub servers: &'a super::comfy_server::ServerChoices,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub keys: &'a super::named_key_menu::KeyChoices,
     pub split: Split<'a>,
     pub owner: egui::Id,
     pub allowed: Allowed,
@@ -195,6 +199,10 @@ impl CardMenu<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(server) = super::comfy_server::card_menu(ui, node, catalog, self.servers, t) {
             action = Some(Action::ComfyServer(id, server));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(key) = super::named_key_menu::card_menu(ui, node, catalog, self.keys, t) {
+            action = Some(Action::ProviderKey(id, key));
         }
         if node.kind == nodecraft_nodes::element::ID
             && let Some(chosen) = element_library_view::menu(ui, self.library, node)
@@ -363,6 +371,12 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             Action::ComfyServer(node, server) => {
                 if let Err(error) = self.use_comfy_server(node, server) {
+                    self.notice = self.notices.error(error.message);
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::ProviderKey(node, key) => {
+                if let Err(error) = self.use_provider_key(node, key) {
                     self.notice = self.notices.error(error.message);
                 }
             }

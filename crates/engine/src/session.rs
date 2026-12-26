@@ -403,6 +403,15 @@ impl Session {
         self.kinds = Arc::new(kinds);
         Ok(())
     }
+    /// Publishes the models a server lists ([`crate::model_catalogs`]) in place of the listed ones, as
+    /// many as the catalog holds, and returns how many. Changes no document: cards keep their models.
+    pub(crate) fn publish_listed_models(&mut self, models: Vec<nodecraft_catalog::ModelDescriptor>) -> Result<usize, Error> {
+        let (catalog, kept) = crate::generation_catalog::GenerationCatalog::current(&self.resources)?.with_listed_models(models)?;
+        let kinds = catalog.rebind(&self.kinds)?;
+        catalog.install(self);
+        self.kinds = Arc::new(kinds);
+        Ok(kept)
+    }
     #[cfg(test)]
     pub(crate) fn exhaust_execution_generation(&mut self) {
         self.execution.exhaust();

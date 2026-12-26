@@ -291,6 +291,12 @@ fn template(id: &str) -> (Session, Value) {
         let node = seed.kinds().get("generation.image").unwrap().instantiate_instance(node_id(7), Default::default(), &supplied).unwrap();
         nodecraft_graph::Change::AddNode { canvas: canvas(), node }.apply(&mut document).unwrap();
     }
+    if id == "provider.key.use" {
+        let seed = Session::new(document.clone()).unwrap();
+        let supplied = [("model".into(), nodecraft_types::Value::Text("openai-images.sunburst".into()))].into();
+        let node = seed.kinds().get("generation.image").unwrap().instantiate_instance(node_id(7), Default::default(), &supplied).unwrap();
+        nodecraft_graph::Change::AddNode { canvas: canvas(), node }.apply(&mut document).unwrap();
+    }
     if id == "comfy.server.use" || id.starts_with("comfy.models.") {
         let seed = Session::new(document.clone()).unwrap();
         let supplied = [("model".into(), nodecraft_types::Value::Text("comfyui.sdxl".into()))].into();
@@ -823,10 +829,11 @@ fn template(id: &str) -> (Session, Value) {
         "app.input_set" => json!({"canvas":canvas(),"id":node_id(0x65),"port":"brief","seed":node_id(0x66),"values":[{"type":"text","value":"a fox"}]}),
         "node.describe" => json!({"canvas":canvas(),"id":node_id(1)}),
         "node.options" => json!({"canvas":canvas(),"id":node_id(1),"param":"text"}),
-        "options.refresh" | "options.status" => json!({}),
+        "options.refresh" | "options.status" | "models.catalog_refresh" | "models.catalog_status" => json!({}),
         // No fetch service here: the refresh must be refused cleanly.
         "comfy.nodes.refresh" | "comfy.nodes.status" => json!({}),
         "comfy.server.use" => json!({"canvas":canvas(),"id":node_id(7),"server":"studio"}),
+        "provider.key.use" => json!({"canvas":canvas(),"id":node_id(7),"key":"studio"}),
         "comfy.models.list" => json!({"canvas":canvas(),"nodes":[node_id(7)]}),
         "comfy.models.preview" => json!({"canvas":canvas(),"nodes":[node_id(7)],"group":"checkpoints","name":"juggernaut_xl.safetensors"}),
         "comfy.models.use" => {
@@ -1285,6 +1292,8 @@ fn typed_template_panic_hunt() {
                             | "node.options"
                             | "options.refresh"
                             | "options.status"
+                            | "models.catalog_refresh"
+                            | "models.catalog_status"
                             | "comfy.nodes.refresh"
                             | "comfy.nodes.status"
                             | "comfy.models.list"

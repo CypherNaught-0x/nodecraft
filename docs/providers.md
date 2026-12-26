@@ -77,8 +77,8 @@ does, and never treats an absent field as "opaque 8-bit sRGB".
 
 The engine builds an adapter for every provider the model catalog names
 (`engine::provider_setup`, #409). Each paid adapter reads its key from the keychain account below;
-ComfyUI and LiteLLM read their servers from `config.toml`, or the browser's per-site Providers
-panel (#721). An adapter that can't be built is reported with what
+ComfyUI and LiteLLM read their servers from `config.toml`, which their panels write on the desktop,
+or the browser's per-site Providers panel (#721). An adapter that can't be built is reported with what
 to do, and a node routed to it is refused before planning, so no request is sent.
 
 The API keys panel shows how many models a key opens and, where the provider's documentation names one, a link to the page that
@@ -139,11 +139,15 @@ one on your own network, because its address can change.
 
 ### Custom endpoints (base URLs)
 
-OpenAI chat, Anthropic chat and OpenAI Images can be served from another server that speaks the
-same API, such as a LiteLLM proxy, vLLM or LM Studio (#960). On the desktop and in the CLI, set
-the base URL, including the API's version path, under `[providers.base_urls]` in `config.toml`.
-In the desktop app, the API keys panel's **Endpoints** rows show the address each provider uses
-(its default, or the one set) and set, change or reset it next to the key (#962): an address is
+Any provider with a key can be served from another server that speaks its API, such as vLLM,
+LM Studio or a gateway in front of it (#960, #1271). A LiteLLM server has [its own entry](#litellm).
+On the desktop and in the CLI, set the base URL under `[providers.base_urls]` in `config.toml`, by
+catalog provider id. It takes the place of the provider's own, which the panel shows as its
+default, version path included. Four take none, and the panel says why: Amazon Bedrock (its Region
+decides the address, and requests are signed for it), Google Cloud (it signs in with the service
+account's own addresses), Azure OpenAI (`azure_openai_url` is its address) and Comfy Cloud.
+In the desktop app, choose a provider in the API keys panel and its **Endpoints** rows show the
+address it uses (its default, or the one set); those that have one set are always listed. They set, change or reset it next to the key (#962): an address is
 checked before anything is saved, written to `config.toml` at once, and runs and **Test** follow
 it without a restart. The app reads a hand edit of the file when it starts, so restart it after
 editing the file. In the browser, only OpenAI chat can take a base URL: use the Providers panel's
@@ -154,6 +158,7 @@ editing the file. In the browser, only OpenAI chat can take a base URL: use the 
 openai = "http://127.0.0.1:4000/v1"        # chat: /chat/completions
 anthropic = "https://gateway.example/v1"   # chat: /messages
 openai-images = "http://127.0.0.1:4000/v1" # /images/generations and /images/edits
+replicate = "https://gateway.example/replicate" # in place of https://api.replicate.com/v1
 ```
 
 - With no entry, or a blank one, the provider uses its own API, and nothing about it changes.
@@ -162,11 +167,25 @@ openai-images = "http://127.0.0.1:4000/v1" # /images/generations and /images/edi
   host, and the key is dropped when a redirect leaves its origin. While any provider has a base
   URL, NodeCraft never sends that account's key to a provider's own API:
   - another adapter that reads the same account but has no base URL of its own is refused. With
-    `openai` set, OpenAI Images needs its own entry, and OpenAI speech and transcription
-    (`openai-audio`, which takes no base URL) can't run until the entry is removed;
+    `openai` set, OpenAI Images (`openai-images`) and OpenAI speech and transcription
+    (`openai-audio`) need their own entries. The same goes for the three Gemini providers, and for
+    Seedream and Seedance;
+  - a request that would take the key anywhere else is refused, such as a status address on another
+    host in the server's reply. Files are fetched from where the server says, without the key, but
+    an adapter that takes files only from its provider's own hosts still does. So a gateway has to
+    pass the provider's own links on unchanged. If it puts its own in their place, a fal or Black
+    Forest Labs job is refused after it was started, and files from those two, Replicate, Runway,
+    Magnific and Gemini video can't be fetched. Elsewhere a link to a local address or with a port
+    of its own can't be. Such jobs may already be billed;
+  - no redirect is followed with the key (the text providers follow one that stays on the same
+    server). A finished file's redirect to another host is followed, without the key;
+  - OpenAI's Realtime speech connects below the same address, which must be HTTPS for it;
+  - Black Forest Labs answers from regional servers, and a gateway isn't told which: it has to find
+    a task whatever region took it;
   - `keys.test` checks the key at that server instead (#962): `GET <base>/models` with the key as
     `Authorization: Bearer` for `openai`, `GET <base>/models?limit=1` with `x-api-key` for
-    `anthropic`, redirects not followed. If the settings disagree on one server for the account
+    `anthropic`, and for others the provider's own check, if it is below their default address;
+    redirects not followed. If the settings disagree on one server for the account
     (OpenAI chat and OpenAI Images set to different ones, or the file now names another address,
     or none, than the app saved), it answers *unverifiable* and sends nothing;
   - the desktop agent panel follows the OpenAI or Anthropic base URL, or refuses. It also
@@ -200,14 +219,69 @@ openai-images = "http://127.0.0.1:4000/v1" # /images/generations and /images/edi
   `gpt-4.1-mini-2025-04-14`). For LiteLLM, add them as model aliases.
 
 The rules are recorded in
-[the custom base URL decision](decisions/2026-11-03-custom-base-urls.md). Models that only the
-server offers, and that the catalog doesn't price, are the LiteLLM catalog work in #489.
+[the custom base URL decision](decisions/2026-11-03-custom-base-urls.md) and
+[its extension to every provider](decisions/2026-12-25-endpoints-for-every-provider.md). Models that only the
+server offers can be used through [LiteLLM](#litellm).
 
-LiteLLM's endpoint and optional `litellm` virtual key can be saved now, but the shipped model
-catalog has no LiteLLM entries: no card can select or call the proxy yet. The adapter accepts the
-proxy root (`[providers] litellm_url = "https://proxy.example"`, without `/v1`) for future catalog
-integration. Saving this address alone does not add models.
-The model-catalog integration decision is tracked in [#489](https://github.com/CypherNaught-0x/nodecraft/issues/489).
+### Several keys for one provider
+
+A provider can have keys beside its main one (#1272), each with a name and, if it needs one, its own
+address. In the API keys panel choose the provider, enter a **Key name** (lowercase letters, digits,
+`-` and `_`), its **Key address** if it isn't for the provider's own API, and the key. The key is kept in
+the keychain as `<provider>:key:<name>`; the name and address are settings:
+
+```toml
+[[providers.keys]]
+provider = "openai"
+name = "studio"
+url = "https://gateway.example.com/v1"   # optional
+```
+
+A card runs on the main key unless its menu's **API key** (`provider.key.use`) names another. A card
+whose key isn't on this computer is refused; it never runs on another account's key. A named key
+goes to its own address or, without one, to the provider's own API, also when the main key has a custom
+address. LiteLLM and Azure OpenAI have no API of their own, so there a blank address is the main key's.
+Each key's jobs run beside the others' and are followed with it after a restart. **Test** checks a key
+at its own address. Removing a key removes its entry.
+
+Amazon Bedrock, Comfy Cloud, OpenRouter and ComfyUI servers don't take named keys. Voices and other
+lists a provider gives, and LiteLLM's models, are read with the main key.
+
+### LiteLLM
+
+A LiteLLM server has its own address and key, beside OpenAI's, which stay as they are (#1270). In the
+API keys panel choose **LiteLLM** as the provider, enter the **Server address** (with or without
+`/v1`) and, if the server needs one, its key, and save. NodeCraft reads which models the server
+offers then, at every start, and whenever the address or key changes; **Refresh models** reads them
+again. The address is `[providers] litellm_url` in `config.toml`; the key is the `litellm` keychain
+account. The address follows the rules above, except that a server used without a key may be at any
+`http://` address. A new address saved together with a key is used once the keychain has the key; until
+then none is set, and if the key can't be saved the address before comes back. An address changed on
+its own takes the stored key along, which the panel says.
+
+- **What is read.** `GET /v1/models` for the names the key may use, then `GET /model/info` and, where
+  the key may not read that or it leaves a kind out, `GET /model_group/info` for what each model
+  makes. None of these cost anything. Redirects aren't followed.
+- **Where models appear.** Chat, completion and responses models on text cards, image generation models
+  on image cards, each named as on the server (`litellm.<name>` in projects). Embeddings, speech,
+  transcription, video and other kinds have no card that runs them through LiteLLM; the panel says how
+  many were left out. When the server doesn't say what a model makes, NodeCraft goes by its name
+  (`flux`, `dall-e`, `gpt-image` and the like are images, the rest text), and the panel and the
+  model's description say so. Set `model_info.mode` on the server to correct one.
+- **Runs** go to the LiteLLM server with its key: `/v1/chat/completions` and `/v1/images/generations`.
+  Image cards send a prompt; editing with reference images isn't supported through LiteLLM yet. An image
+  the server gives as a link is downloaded at once, without the key or redirects; a link into this
+  machine or a private network is followed only from a server there, or to the server itself. If some of several images can't be downloaded,
+  the card gets the others.
+- **Price.** Unknown before a run, whatever the server lists: a run with a budget cap is blocked, and
+  one without needs the unknown-price consent. The job is charged what the server's
+  `x-litellm-response-cost` header reports; a reported `0` counts as no report. A request that may
+  have been sent is never sent again by itself.
+- **When it can't be read**, the panel says why (the server can't be reached, it refused the key, or
+  the reply is no model list), and the models read before stay for the session. The models of an
+  address that was changed or removed go. Cards keep their model's name either way.
+- **CLI.** A command whose project names a `litellm.` model reads the list first. `serve` doesn't.
+- **Browser.** The address can be saved in the Providers panel, but the models aren't offered yet.
 
 Select **Azure OpenAI deployment** on a text generation card and enter your exact Azure
 deployment name in **Azure deployment name**. NodeCraft accepts 1–64 ASCII letters, digits,

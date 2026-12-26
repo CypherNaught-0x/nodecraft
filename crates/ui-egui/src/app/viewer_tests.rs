@@ -197,7 +197,7 @@ fn sized(size: Vec2) -> Window {
 }
 
 /// The viewer open on the lake card, in a window of a usual size.
-fn window() -> Window {
+pub(in crate::app) fn window() -> Harness<'static, NodeCraftApp> {
     let mut h = sized(Vec2::new(1280.0, 860.0));
     h.state_mut().selection.only(LAKE);
     h.state_mut().viewer = Some(LAKE);

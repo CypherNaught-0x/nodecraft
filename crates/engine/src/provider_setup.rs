@@ -82,7 +82,7 @@ pub fn key_account(adapter: &str) -> Option<&'static str> {
         "azure-openai" => Some("azure-openai"),
         "bedrock" => Some("bedrock"),
         "huggingface" => Some("huggingface"),
-        "litellm" => Some("litellm"),
+        "litellm" | "litellm-images" => Some("litellm"),
         "replicate" => Some("replicate"),
         "runway" => Some("runway"),
         "seedream" => Some("seedream"),
@@ -151,9 +151,10 @@ pub fn comfy_slot_server(slot: &str) -> Option<&str> {
     slot.strip_prefix(COMFY_SLOT)
 }
 
-/// The adapter a setup key builds: `comfyui` for a server's slot, else the key itself.
+/// The adapter a setup key builds: `comfyui` for a server's slot, the provider's for one with a named
+/// key ([`crate::named_keys`]), else the key itself.
 pub fn slot_adapter(slot: &str) -> &str {
-    if comfy_slot_server(slot).is_some() { "comfyui" } else { slot }
+    if comfy_slot_server(slot).is_some() { "comfyui" } else { crate::named_keys::split_slot(slot).map_or(slot, |(adapter, _)| adapter) }
 }
 
 /// The node config key naming the ComfyUI server a card runs on (#864); without it the card
@@ -162,10 +163,11 @@ pub const COMFY_SERVER_CONFIG: &str = "comfyui.server";
 
 /// The setup key a card whose model runs on `adapter` uses: for ComfyUI, the slot of the server
 /// it names (when that server exists) or of the default server, else plain `comfyui`, whose
-/// readiness says to add one. Other adapters are their own key.
+/// readiness says to add one; for a card that names one of its provider's keys, the adapter with that
+/// key. Other adapters are their own key.
 pub fn slot_for(adapter: &str, node: &nodecraft_graph::Node, settings: &crate::settings::ProviderSettings) -> String {
     if adapter != "comfyui" {
-        return adapter.to_owned();
+        return crate::named_keys::asked(adapter, node).map_or_else(|| adapter.to_owned(), |name| crate::named_keys::slot(adapter, &name));
     }
     let named = match node.config.get(COMFY_SERVER_CONFIG) {
         Some(nodecraft_types::Value::Text(name)) => settings.comfy_server(name),
@@ -356,12 +358,48 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
     {
         return comfy_profile::make(server, env);
     }
+    if let Some((adapter, name)) = crate::named_keys::split_slot(slot) {
+        let settings = crate::named_keys::settings_for(slot, env.settings).map_err(Readiness::NotSetUp)?;
+        let own = key_account(adapter).unwrap_or(adapter);
+        let keys = crate::named_keys::Under { keys: env.keys, own, name };
+        let env = HostEnv { keys: &keys, http: env.http.clone(), settings: settings.as_ref(), now_ms: env.now_ms.clone(), progress: env.progress.clone() };
+        // LiteLLM's own key is optional. A named one says who pays, so it isn't run without.
+        let there = if own == "litellm" { needs_key(&keys, own).map(|_| ()) } else { Ok(()) };
+        return there.and_then(|()| make(adapter, &env)).map_err(|why| match why {
+            // It is this key that is missing, not the provider's own.
+            Readiness::NeedsKey { account } if account == own => Readiness::NeedsKey { account: crate::named_keys::account_of(own, name) },
+            why => why,
+        });
+    }
     let adapter = slot;
+    let env = &at_address(adapter, env)?;
+    let provider = built(adapter, env)?;
+    if provider.id() != adapter {
+        return Err(Readiness::Failed("the adapter reports a different id".into()));
+    }
+    Ok(match custom_base(adapter, env)? {
+        Some(base) if nodecraft_providers::moved::own_bases(adapter).is_some() => Arc::new(nodecraft_providers::moved::Moved::new(provider, base)),
+        _ => provider,
+    })
+}
+
+/// `env` for whoever sends `adapter`'s requests: where a custom base URL is set for it and it can't
+/// take one itself, its requests go there (#1271). An error when it must not be used at all.
+pub fn at_address<'a>(adapter: &str, env: &HostEnv<'a>) -> Result<HostEnv<'a>, Readiness> {
     // A key set up for a custom endpoint never goes to another adapter's own API (#960).
     if let Some(error) = crate::custom_endpoints::shared_key_conflict(env.settings, adapter) {
         return Err(Readiness::NotSetUp(error.message));
     }
-    let provider: Arc<dyn Provider> = match adapter {
+    let mut http = env.http.clone();
+    if let (Some(bases), Some(base)) = (nodecraft_providers::moved::own_bases(adapter), custom_base(adapter, env)?) {
+        http = Arc::new(nodecraft_providers::moved::MovedHttp::new(http, bases, base));
+    }
+    Ok(HostEnv { keys: env.keys, http, settings: env.settings, now_ms: env.now_ms.clone(), progress: env.progress.clone() })
+}
+
+/// The adapter called `adapter`, over `env` as it is.
+fn built(adapter: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readiness> {
+    Ok(match adapter {
         // Chat models (#503): the LLM client, keyed by its endpoint id.
         "openai" => Arc::new(chat("openai", Endpoint::openai, env)?),
         "anthropic" => Arc::new(chat("anthropic", Endpoint::anthropic, env)?),
@@ -407,14 +445,17 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
             Arc::new(LlmClient::bedrock_chat(region, auth, env.http.clone()).map_err(adapter_error)?)
         }
         "huggingface" => Arc::new(nodecraft_providers::huggingface::HuggingFace::new(&needs_key(env.keys, "huggingface")?, env.http.clone())),
-        "litellm" => {
+        "litellm-images" if cfg!(target_arch = "wasm32") => {
+            return Err(Readiness::NotSetUp("images through LiteLLM need the desktop app's or the CLI's no-redirect HTTP transport".into()));
+        }
+        "litellm" | "litellm-images" => {
             let url = crate::browser_providers::server_url(env.settings.litellm_url.as_deref())
                 .map_err(|_| Readiness::NotSetUp("set a valid LiteLLM server address without credentials; keep its virtual key in API keys".into()))?
                 .ok_or_else(|| {
                     let why = if cfg!(target_arch = "wasm32") {
                         "open Providers and save the LiteLLM server address; allow this page's origin in the server's CORS settings"
                     } else {
-                        "add the LiteLLM server's address in provider settings (litellm_url)"
+                        "add the LiteLLM server's address in API keys"
                     };
                     Readiness::NotSetUp(why.into())
                 })?;
@@ -430,7 +471,12 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
                     "its address starts with http://, so its virtual key would cross the network unencrypted; use an https:// address or a private IP address";
                 return Err(Readiness::NotSetUp(why.into()));
             }
-            Arc::new(llm(Endpoint::litellm(&url, key.as_ref().map(ApiKey::from)), env))
+            if adapter == "litellm-images" {
+                let server = nodecraft_providers::base_url::ServerUrl::parse(&url).map_err(adapter_error)?;
+                Arc::new(nodecraft_providers::litellm_images::LiteLlmImages::new(server, key, env.http.clone()).map_err(adapter_error)?)
+            } else {
+                Arc::new(llm(Endpoint::litellm(&url, key.as_ref().map(ApiKey::from)), env))
+            }
         }
         "openai-images" => {
             let base = custom_base("openai-images", env)?;
@@ -447,7 +493,14 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
             }
             Arc::new(nodecraft_providers::stability::Stability::new(needs_key(env.keys, "stability")?, env.http.clone()))
         }
-        "openai-audio" => Arc::new(nodecraft_providers::openai_audio::OpenAiAudio::new(needs_key(env.keys, "openai")?, env.http.clone())),
+        "openai-audio" => {
+            let audio = nodecraft_providers::openai_audio::OpenAiAudio::new(needs_key(env.keys, "openai")?, env.http.clone());
+            // Its Realtime socket isn't one of the requests that `env.http` moves.
+            Arc::new(match custom_base(adapter, env)? {
+                Some(base) => audio.at(&base),
+                None => audio,
+            })
+        }
         "replicate" => Arc::new(nodecraft_providers::replicate::Replicate::new(needs_key(env.keys, "replicate")?, env.http.clone())),
         "seedream" => Arc::new(nodecraft_providers::seedream::Seedream::new(needs_key(env.keys, "seedream")?, env.http.clone())),
         "bfl" => Arc::new(nodecraft_providers::bfl::Bfl::new(needs_key(env.keys, "bfl")?, env.http.clone())),
@@ -475,11 +528,7 @@ pub fn make(slot: &str, env: &HostEnv<'_>) -> Result<Arc<dyn Provider>, Readines
         "comfy-cloud" => Arc::new(nodecraft_providers::comfy_cloud::ComfyCloud::new(needs_key(env.keys, "comfy-cloud")?, env.http.clone(), env.now_ms.clone())),
         "comfyui" => Arc::new(comfyui(env)?),
         _ => return Err(Readiness::NotSetUp("NodeCraft can't run this provider's models yet".into())),
-    };
-    if provider.id() != adapter {
-        return Err(Readiness::Failed("the adapter reports a different id".into()));
-    }
-    Ok(provider)
+    })
 }
 
 /// The adapters built so far, and why the others can't run.
@@ -597,7 +646,10 @@ impl ProviderSetup {
                         let limit = settings.comfy_server(name).and_then(crate::settings::ComfyServer::max_jobs);
                         RegisteredProvider::named_with_limit(provider.clone(), instance, limit)?
                     }
-                    None => RegisteredProvider::default_instance(provider.clone())?,
+                    None => match crate::named_keys::slot_instance(slot) {
+                        Some(instance) => RegisteredProvider::named(provider.clone(), instance)?,
+                        None => RegisteredProvider::default_instance(provider.clone())?,
+                    },
                 };
                 let binding = routing.bind(binding.with_keys(Arc::clone(keys)))?;
                 bound.insert(slot, binding);

@@ -519,4 +519,4 @@ fn status(ui: &mut egui::Ui, t: &Tokens, report: Option<&comfy_workflow_cmds::Re
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::app) mod tests;

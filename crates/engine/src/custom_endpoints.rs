@@ -49,7 +49,59 @@ pub const PROVIDERS: &[CustomEndpoint] = &[
     CustomEndpoint { provider: "openai", label: "OpenAI chat", default: "https://api.openai.com/v1", browser: true },
     CustomEndpoint { provider: "anthropic", label: "Anthropic chat", default: "https://api.anthropic.com/v1", browser: false },
     CustomEndpoint { provider: "openai-images", label: "OpenAI Images", default: "https://api.openai.com/v1", browser: false },
+    // The rest (#1271): chat clients that take the address themselves, and adapters that are moved
+    // (`nodecraft_providers::moved`), whose default is the first of their own bases.
+    moved("openai-audio", "OpenAI speech and transcription", "https://api.openai.com/v1"),
+    moved("deepseek", "DeepSeek", "https://api.deepseek.com"),
+    moved("mistral", "Mistral", "https://api.mistral.ai/v1"),
+    moved("groq", "Groq", "https://api.groq.com/openai/v1"),
+    moved("xai", "xAI", "https://api.x.ai/v1"),
+    moved("together", "Together AI", "https://api.together.xyz/v1"),
+    moved("moonshot", "Moonshot AI", "https://api.moonshot.ai/v1"),
+    moved("zai", "Z.ai", "https://api.z.ai/api/paas/v4"),
+    moved("minimax", "MiniMax", "https://api.minimax.io/v1"),
+    moved("perplexity", "Perplexity", "https://api.perplexity.ai"),
+    moved("hyperbolic", "Hyperbolic", "https://api.hyperbolic.ai/inference/v1"),
+    moved("mira", "Mira", "https://console.mira.network/inference/v1"),
+    moved("cohere", "Cohere", "https://api.cohere.com/v2"),
+    moved("huggingface", "Hugging Face", "https://router.huggingface.co/v1"),
+    moved("gemini-llm", "Gemini text", "https://generativelanguage.googleapis.com/v1beta"),
+    moved("gemini-images", "Gemini images", "https://generativelanguage.googleapis.com/v1beta"),
+    moved("gemini-video", "Gemini video", "https://generativelanguage.googleapis.com/v1beta"),
+    moved("fal", "fal", "https://queue.fal.run"),
+    moved("replicate", "Replicate", "https://api.replicate.com/v1"),
+    moved("bfl", "Black Forest Labs", "https://api.bfl.ai/v1"),
+    moved("stability", "Stability AI", "https://api.stability.ai/v2beta"),
+    moved("magnific", "Magnific", "https://api.magnific.com/v1"),
+    moved("seedream", "Seedream", "https://ark.ap-southeast.bytepluses.com/api/v3"),
+    moved("seedance", "Seedance", "https://ark.ap-southeast.bytepluses.com/api/v3"),
+    moved("runway", "Runway", "https://api.dev.runwayml.com/v1"),
+    moved("kling", "Kling", "https://api-singapore.klingai.com"),
+    moved("higgsfield", "Higgsfield", "https://api.higgsfield.ai"),
+    moved("elevenlabs", "ElevenLabs", "https://api.elevenlabs.io"),
+    moved("deepgram", "Deepgram", "https://api.deepgram.com/v1"),
+    moved("tripo", "Tripo", "https://openapi.tripo3d.ai"),
+    moved("meshy", "Meshy", "https://api.meshy.ai/openapi"),
 ];
+
+/// An entry the browser can't use: its `fetch` may follow a redirect with the key.
+const fn moved(provider: &'static str, label: &'static str, default: &'static str) -> CustomEndpoint {
+    CustomEndpoint { provider, label, default, browser: false }
+}
+
+/// Why the providers of keychain `account` take no custom base URL; `None` when they do, or when
+/// nothing is known about the account.
+pub fn fixed(account: &str) -> Option<&'static str> {
+    Some(match account {
+        "bedrock" => "Amazon Bedrock's address follows from its AWS Region (bedrock_region in config.toml), and its requests are signed for it.",
+        "google-cloud" => "Google Cloud signs in with the service account's own addresses, so its requests can't go elsewhere.",
+        "azure-openai" => "Azure OpenAI has no address of its own to replace: set your resource's with azure_openai_url in config.toml.",
+        "comfy-cloud" => "Comfy Cloud has one address. Add a ComfyUI server of your own with the toolbar's ComfyUI button.",
+        "openrouter" => "No model NodeCraft offers runs on OpenRouter yet.",
+        LITELLM => "LiteLLM has its own server address, set with its key above.",
+        _ => return None,
+    })
+}
 
 /// Whether this build is the browser's.
 const BROWSER: bool = cfg!(target_arch = "wasm32");
@@ -215,9 +267,18 @@ pub fn shared_key_conflict(settings: &ProviderSettings, adapter: &str) -> Option
     ))
 }
 
+/// The account of a LiteLLM server's key, which only that server knows (`litellm_url`).
+const LITELLM: &str = "litellm";
+
 /// Whether the key in keychain `account` is set up for a custom base URL: some provider that
 /// reads it has a base URL entry. `keys.test` doesn't send such a key to the provider's own API.
 pub fn account_redirected(settings: &ProviderSettings, account: &str) -> bool {
+    // A named key goes to its own address or its provider's (#1272); without its entry, nowhere.
+    let Some((account, settings)) = crate::named_keys::view_of(account, settings) else { return true };
+    let settings = settings.as_ref();
+    if account == LITELLM {
+        return crate::model_catalogs::configured(settings).is_some();
+    }
     PROVIDERS.iter().any(|entry| crate::provider_setup::key_account(entry.provider) == Some(account) && entry_set(settings, entry.provider))
 }
 
@@ -226,6 +287,12 @@ pub fn account_redirected(settings: &ProviderSettings, account: &str) -> bool {
 /// account isn't redirected, when its providers name different addresses (no single place to
 /// check), or when one is unusable.
 pub fn account_base_url(settings: &ProviderSettings, account: &str) -> Option<BaseUrl> {
+    let (account, settings) = crate::named_keys::view_of(account, settings)?;
+    let settings = settings.as_ref();
+    if account == LITELLM {
+        let root = crate::model_catalogs::server_root(settings.litellm_url.as_deref()?).ok()??;
+        return BaseUrl::parse(&format!("{root}/v1")).ok();
+    }
     let mut found: Option<BaseUrl> = None;
     for entry in PROVIDERS.iter().filter(|entry| crate::provider_setup::key_account(entry.provider) == Some(account) && entry_set(settings, entry.provider)) {
         let url = base_url(settings, entry.provider).ok()??;
@@ -236,6 +303,13 @@ pub fn account_base_url(settings: &ProviderSettings, account: &str) -> Option<Ba
         }
     }
     found
+}
+
+/// `url`, a request to the own API of the providers that read keychain `account`, at `base` instead;
+/// `None` when no custom base URL stands in for it.
+pub(crate) fn at_base(account: &str, url: &str, base: &BaseUrl) -> Option<String> {
+    let mut adapters = PROVIDERS.iter().filter(|entry| crate::provider_setup::key_account(entry.provider) == Some(account));
+    adapters.find_map(|entry| nodecraft_providers::moved::moved_url(entry.provider, url, base))
 }
 
 /// Reads `[providers.base_urls]` leniently. Text entries are kept as written; anything else is

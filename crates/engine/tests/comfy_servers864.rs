@@ -2,6 +2,7 @@
 //! one canvas run on different servers, and a server's "jobs at once" caps how many of a run's
 //! jobs it holds at a time. A job there is free, and may take a while to stop. Fake servers only; no live calls.
 #![cfg(not(target_arch = "wasm32"))]
+use futures::channel::oneshot;
 use nodecraft_catalog::Catalog;
 use nodecraft_engine::{
     Session,
@@ -63,7 +64,7 @@ impl Runtime for Threads {
         std::thread::spawn(move || futures::executor::block_on(task));
     }
     fn sleep(&self, ms: u64) -> TaskFuture<()> {
-        let (tx, rx) = futures::channel::oneshot::channel::<()>();
+        let (tx, rx) = oneshot::channel::<()>();
         std::thread::spawn(move || {
             // The wait for a job to stop, 15 seconds in all, needn't take that long here.
             std::thread::sleep(Duration::from_millis(ms.min(5)));
@@ -87,8 +88,8 @@ struct Server {
     most_at_once: Arc<Mutex<usize>>,
     /// In the middle of a long step, so a job neither finishes nor stops.
     busy: Arc<AtomicBool>,
-    /// The next job sent takes its worker down.
-    crash: Arc<AtomicBool>,
+    /// The next job sent takes its worker down, once this says so (or is dropped).
+    crash: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 impl Server {
@@ -105,7 +106,12 @@ impl Provider for Server {
         "comfyui"
     }
     fn submit<'a>(&'a self, job: &'a ProviderJob) -> BoxFuture<'a, Result<Submission, ProviderError>> {
-        assert!(!self.crash.swap(false, Ordering::SeqCst), "the worker crashed");
+        if let Some(now) = self.crash.lock().unwrap().take() {
+            return Box::pin(async move {
+                let _ = now.await;
+                panic!("the worker crashed")
+            });
+        }
         let key = job.idempotency_key.clone();
         let mut jobs = self.jobs.lock().unwrap();
         jobs.insert(key.clone(), 0);
@@ -319,14 +325,16 @@ fn a_job_that_crashes_or_is_stopped_gives_its_slot_to_the_run_that_waits() {
     for crash in [true, false] {
         let mut f = both_on_studio();
         f.studio.busy.store(!crash, Ordering::SeqCst);
-        f.studio.crash.store(crash, Ordering::SeqCst);
+        let (crash_now, told) = oneshot::channel();
+        *f.studio.crash.lock().unwrap() = crash.then_some(told);
         start(&mut f, &[STUDIO]);
-        if !crash {
-            pump_until(&mut f, "nothing was sent", |f| f.studio.received() == 1);
-        }
+        // The first run has the slot before the second one starts, and the second waits for it before it is free.
+        pump_until(&mut f, "nothing was sent", |f| if crash { f.studio.crash.lock().unwrap().is_none() } else { f.studio.received() == 1 });
         start(&mut f, &[LAPTOP]);
-        if !crash {
-            pump_until(&mut f, "the second run never waited", |f| statuses(f, LAPTOP).iter().any(|status| status == "Waiting for another run"));
+        pump_until(&mut f, "the second run never waited", |f| statuses(f, LAPTOP).iter().any(|status| status == "Waiting for another run"));
+        if crash {
+            crash_now.send(()).unwrap();
+        } else {
             assert!(f.host.stop_card(C, STUDIO));
             f.studio.jobs.lock().unwrap().clear();
             f.studio.busy.store(false, Ordering::SeqCst);

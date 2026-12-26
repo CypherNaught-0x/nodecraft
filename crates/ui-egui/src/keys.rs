@@ -43,6 +43,10 @@ use crate::type_roles::Role as Type;
 
 mod endpoints;
 pub use endpoints::EndpointChange;
+mod litellm;
+mod named;
+pub use litellm::{ACCOUNT as LITELLM_ACCOUNT, LitellmChange};
+pub use named::NamedChange;
 
 /// How long a request may wait for the keychain (an unanswered unlock prompt) before the row
 /// says its outcome is unknown and can be used again. A late answer is still applied.
@@ -115,6 +119,11 @@ pub(crate) struct WaitingRun {
 /// another part of the same credentials, as `bedrock:aws-access-key-id` is where `bedrock` is missing.
 pub(crate) fn goes_with(saved: &str, wanted: &str) -> bool {
     let part = |of: &str, whole: &str| of.strip_prefix(whole).is_some_and(|rest| rest.starts_with(':'));
+    // A named key (#1272) is a whole one.
+    let named = |account: &str| nodecraft_engine::named_keys::split_account(account).is_some();
+    if named(saved) || named(wanted) {
+        return saved == wanted;
+    }
     saved == wanted || part(saved, wanted) || part(wanted, saved)
 }
 
@@ -192,6 +201,10 @@ pub struct KeysPanel {
     pub notice: Option<String>,
     /// The custom endpoint rows (#962), shown when the host gives settings.
     endpoints: endpoints::Endpoints,
+    /// The LiteLLM server's address and models (#1270), where the host gives settings.
+    litellm: litellm::Litellm,
+    /// The name and address of a key beside the provider's own (#1272).
+    named: named::Named,
     /// The run that is asked for again once its key is saved, as the host says each frame.
     pub(crate) waiting: Option<WaitingRun>,
     /// Opened to add a key for a known account: the key's field takes the keyboard.
@@ -215,6 +228,8 @@ impl Default for KeysPanel {
             confirm_remove: None,
             notice: None,
             endpoints: endpoints::Endpoints::default(),
+            litellm: Default::default(),
+            named: Default::default(),
             waiting: None,
             focus_key: false,
         }
@@ -226,9 +241,27 @@ impl KeysPanel {
     pub(crate) fn open_for(&mut self, account: &str) {
         self.open = true;
         if self.key.is_empty() {
-            self.account = account.to_owned();
+            self.edit(account);
             self.focus_key = true;
         }
+    }
+
+    /// Fills the form in for the key kept under `account`.
+    fn edit(&mut self, account: &str) {
+        self.named.forget();
+        match nodecraft_engine::named_keys::split_account(account) {
+            Some((own, name)) => {
+                self.account = own.to_owned();
+                self.named.name = name.to_owned();
+            }
+            None => self.account = account.to_owned(),
+        }
+    }
+
+    /// The account the form's key is kept under.
+    fn form_account(&self) -> String {
+        let own = self.account.trim();
+        self.named.typed(own).map_or_else(|| own.to_owned(), |name| nodecraft_engine::named_keys::account_of(own, name))
     }
 
     /// The key a run waited for is saved: back to that run, unless another key is being typed.
@@ -258,6 +291,70 @@ impl KeysPanel {
     pub(crate) fn reserved(&self) -> Vec<Account> {
         let accounts: BTreeSet<&Account> = self.pending.values().filter(|request| request.op == Op::Set).map(|request| &request.account).collect();
         accounts.into_iter().cloned().collect()
+    }
+
+    /// Whether a key for `account` is on its way to the keychain, so the stored one is about to change.
+    pub(crate) fn is_saving(&self, account: &str) -> bool {
+        self.pending.values().any(|request| request.op == Op::Set && !request.overdue && request.account.as_str() == account)
+    }
+
+    /// Whether a new LiteLLM address waits for its key to be saved: none is set meanwhile.
+    pub(crate) fn litellm_waits(&self) -> bool {
+        self.litellm.is_parked()
+    }
+
+    /// Saves the `key` of the new LiteLLM `address`, once the host has cleared the address `before` in
+    /// settings. [`Self::take_litellm_change`] then says which of the two to set: the new one when the
+    /// keychain has the key, however late it answers, and the one before when it can't be saved.
+    pub(crate) fn save_litellm_key(
+        &mut self,
+        session: &mut Session,
+        settings: &KeySettings,
+        address: String,
+        before: String,
+        key: &nodecraft_engine::secrets::Secret,
+    ) -> Option<AccountChange> {
+        let sent = self.next_seq;
+        let change = self.save(session, settings, LITELLM_ACCOUNT, key.expose().to_owned());
+        self.litellm.park(address, before, sent);
+        self.settle(sent, change.is_some());
+        change
+    }
+
+    /// As [`Self::save_litellm_key`], for a named key whose `entry` the host took out of settings, where
+    /// it was `before`.
+    pub(crate) fn save_named_key(
+        &mut self,
+        session: &mut Session,
+        settings: &KeySettings,
+        entry: nodecraft_engine::named_keys::NamedKey,
+        before: Option<nodecraft_engine::named_keys::NamedKey>,
+        key: &nodecraft_engine::secrets::Secret,
+    ) -> Option<AccountChange> {
+        let sent = self.next_seq;
+        let account = nodecraft_engine::named_keys::account_of(&entry.provider, &entry.name);
+        let change = self.save(session, settings, &account, key.expose().to_owned());
+        self.named.park(entry, before, sent);
+        self.settle(sent, change.is_some());
+        change
+    }
+
+    /// Request `sent` may have been answered at once, with a key that was `saved`, or never sent.
+    fn settle(&mut self, sent: u64, saved: bool) {
+        if !self.pending.values().any(|request| request.seq == sent) {
+            self.litellm.answered(sent, saved);
+            self.named.answered(sent, saved);
+        }
+    }
+
+    /// The entry of a named key the person saved, already checked, for the host to save.
+    pub fn take_named_change(&mut self) -> Option<NamedChange> {
+        self.named.take_change()
+    }
+
+    /// Says why saving a named key failed.
+    pub fn named_notice(&mut self, notice: Option<String>) {
+        self.named.notice = notice;
     }
 
     /// Keeps the rows bounded: rows for accounts that are neither remembered nor awaiting an
@@ -427,7 +524,11 @@ impl KeysPanel {
         let mut others = Vec::new();
         for outcome in outcomes {
             match self.pending.remove(&outcome.id) {
-                Some(request) => changes.extend(self.apply(&request.account, request.op, request.seq, outcome.result)),
+                Some(request) => {
+                    self.litellm.answered(request.seq, outcome.result.is_ok());
+                    self.named.answered(request.seq, outcome.result.is_ok());
+                    changes.extend(self.apply(&request.account, request.op, request.seq, outcome.result));
+                }
                 None => others.push(outcome),
             }
         }
@@ -438,6 +539,7 @@ impl KeysPanel {
     /// calls it each frame the panel is open, where it can save them.
     /// `None` when there are no settings to save them in: the rows aren't offered.
     pub fn sync_endpoints(&mut self, settings: Option<&nodecraft_engine::settings::ProviderSettings>) {
+        self.named.sync(settings);
         match settings {
             Some(settings) => self.endpoints.sync(settings),
             None => self.endpoints.forget(),
@@ -447,6 +549,25 @@ impl KeysPanel {
     /// Addresses the person saved or reset, already checked, for the host to save.
     pub fn take_endpoint_changes(&mut self) -> Vec<EndpointChange> {
         self.endpoints.take_changes()
+    }
+
+    /// Shows the LiteLLM server `settings` name, and whether its models are being read. The host calls
+    /// it each frame the panel is open, where it can save the address; `None` leaves it out.
+    pub fn sync_litellm(&mut self, settings: Option<&nodecraft_engine::settings::ProviderSettings>, reading: bool) {
+        match settings {
+            Some(settings) => self.litellm.sync(settings, reading),
+            None => self.litellm.forget(),
+        }
+    }
+
+    /// The LiteLLM address the person saved or removed, already checked, for the host to save.
+    pub fn take_litellm_change(&mut self) -> Option<LitellmChange> {
+        self.litellm.take_change()
+    }
+
+    /// Says why saving the LiteLLM address failed.
+    pub fn litellm_notice(&mut self, notice: Option<String>) {
+        self.litellm.notice = notice;
     }
 
     /// What the endpoint rows say last went wrong.
@@ -468,6 +589,8 @@ impl KeysPanel {
             if self.was_open {
                 self.forget_typed(ctx);
                 self.endpoints.forget();
+                self.litellm.forget();
+                self.named.forget();
                 self.confirm_remove = None;
                 self.was_open = false;
             }
@@ -490,14 +613,19 @@ impl KeysPanel {
             for (account, status) in &rows {
                 changes.extend(self.row(ui, session, account, status, t));
             }
+            if self.litellm.server(ui, session, t) {
+                self.edit(LITELLM_ACCOUNT);
+            }
             controls::section_head(ui, t, "Add or replace a key", "");
             changes.extend(self.add_key(ui, session, settings, t));
-            self.endpoints.show(ui, t);
+            self.endpoints.show(ui, self.account.trim(), t);
         });
         if !open {
             // Closing forgets anything typed: the key lives only in the keychain.
             self.forget_typed(ctx);
             self.endpoints.forget();
+            self.litellm.forget();
+            self.named.forget();
             self.confirm_remove = None;
         }
         self.open = open;
@@ -517,12 +645,20 @@ impl KeysPanel {
             KeyStatus::Failed(why) => (Some(Icon::Error), t.danger, why.clone()),
             KeyStatus::Unknown(what) => (Some(Icon::Warning), t.stale, what.clone()),
         };
-        let (name, id) = (account_name(account.as_str()), account.as_str());
+        let id = account.as_str();
+        let own = nodecraft_engine::named_keys::split_account(id);
+        let name = account_name(own.map_or(id, |(own, _)| own));
+        let address = self.named.address_of(id).map(str::to_owned);
         let mut change = None;
         controls::entry(ui, t, Tile::Letter(name), 0.0, |ui| {
             ui.horizontal(|ui| {
-                ui.label(Type::Name.text(name, t.text));
-                if !name.eq_ignore_ascii_case(id) {
+                match own {
+                    Some((_, key)) => ui.label(Type::Name.text(format!("{name} · {key}"), t.text)),
+                    None => ui.label(Type::Name.text(name, t.text)),
+                };
+                if let Some(address) = &address {
+                    ui.add(egui::Label::new(Type::Hint.text(address, t.text_muted)).truncate()).on_hover_text("Where this key is sent");
+                } else if !name.eq_ignore_ascii_case(id) {
                     ui.add(egui::Label::new(Type::Hint.text(id, t.text_muted)).truncate()).on_hover_text("The name this key is kept under");
                 }
             });
@@ -541,6 +677,9 @@ impl KeysPanel {
                 // The browser can't send the check (keys.test is unsupported there).
                 if cfg!(not(target_arch = "wasm32")) && ask("Test").show(ui, t).on_hover_text("Ask the provider whether it accepts this key (free)").clicked() {
                     change = self.send(session, Op::Test, account, params());
+                }
+                if own.is_some() && ask("Edit").show(ui, t).on_hover_text("Change its address or replace it, in the form below").clicked() {
+                    self.edit(id);
                 }
                 if self.confirm_remove.as_ref() != Some(account) {
                     if ask("Remove").look(Look::Danger).show(ui, t).clicked() {
@@ -573,7 +712,7 @@ impl KeysPanel {
             }
         });
         if let Some(id) = chosen {
-            self.account = id.to_owned();
+            self.edit(id);
         }
         let field =
             Field { label: "Account", hint: Some(account_hint(&self.account).unwrap_or(ACCOUNT_HINT)), empty: Some("e.g. openai"), ..Default::default() };
@@ -582,7 +721,16 @@ impl KeysPanel {
             ui.hyperlink_to(egui::RichText::new("Powered by Runway").underline(), "https://runwayml.com");
         }
         self.about_the_key(ui, session, t);
-        let key = Field { label: "Key", empty: Some("Paste the key"), secret: true, id: Some(Self::key_field()), ..Default::default() };
+        let own = self.account.trim().to_owned();
+        self.named.fields(ui, &own, t);
+        let named = self.named.typed(&own).is_some();
+        let litellm = !named && self.litellm.asks(&self.account);
+        if litellm {
+            let stored = self.rows.iter().any(|(account, status)| account.as_str() == LITELLM_ACCOUNT && *status != KeyStatus::Missing);
+            self.litellm.field(ui, t, stored && self.key.trim().is_empty());
+        }
+        let paste = if litellm { "Paste its key, if it needs one" } else { "Paste the key" };
+        let key = Field { label: "Key", empty: Some(paste), secret: true, id: Some(Self::key_field()), ..Default::default() };
         let key = key.text(ui, t, &mut self.key);
         if self.focus_key {
             // Asked for until it is there: what opened the panel may be a dialog, which keeps the
@@ -595,15 +743,43 @@ impl KeysPanel {
         if let Some(notice) = &self.notice {
             inline_error(ui, t, notice);
         }
-        let empty = self.key.trim().is_empty().then_some("Paste a key first");
+        let typed = !self.key.trim().is_empty();
+        let empty = if named {
+            self.named.refuses(&own, typed)
+        } else if litellm {
+            self.litellm.refuses(typed)
+        } else {
+            (!typed).then_some("Paste a key first")
+        };
         if !crate::floating::answers(ui, t, |ui| controls::button("Save").look(Look::Primary).enabled(empty).show(ui, t).clicked()) {
             return None;
+        }
+        let name = self.account.clone();
+        if litellm || named {
+            let key = match typed.then(|| nodecraft_engine::secrets::Secret::new(&self.key)).transpose() {
+                Ok(key) => key,
+                Err(error) => {
+                    self.notice = Some(error.to_string());
+                    return None;
+                }
+            };
+            if named {
+                if self.named.save(&own, key) {
+                    self.forget_typed(ui.ctx());
+                }
+                return None;
+            }
+            let key = self.litellm.save(key);
+            // Kept only when the address can't be used, to be saved once that is mended.
+            if self.litellm.notice.is_none() {
+                self.forget_typed(ui.ctx());
+            }
+            return self.save(session, settings, &name, key?.expose().to_owned());
         }
         // The field (and its undo history) is cleared whatever happens: the key lives only in the
         // keychain.
         let key = std::mem::take(&mut self.key);
         self.forget_typed(ui.ctx());
-        let name = self.account.clone();
         self.save(session, settings, &name, key)
     }
 
@@ -612,7 +788,7 @@ impl KeysPanel {
         use nodecraft_engine::provider_guide;
         let account = self.account.trim();
         if let Some(waiting) =
-            self.waiting.as_ref().filter(|waiting| waiting.accounts.is_empty() || waiting.accounts.iter().any(|wanted| goes_with(account, wanted)))
+            self.waiting.as_ref().filter(|waiting| waiting.accounts.is_empty() || waiting.accounts.iter().any(|wanted| goes_with(&self.form_account(), wanted)))
         {
             controls::standing(ui, t, Icon::Clock, t.text_muted, &waiting.says);
         }

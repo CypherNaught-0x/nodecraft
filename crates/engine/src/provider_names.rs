@@ -24,7 +24,7 @@ pub fn provider_name(adapter: &str) -> &str {
         "huggingface" => "Hugging Face",
         "hyperbolic" => "Hyperbolic",
         "kling" => "Kling",
-        "litellm" => "LiteLLM",
+        "litellm" | "litellm-images" => "LiteLLM",
         "lmstudio" => "LM Studio",
         "magnific" => "Magnific",
         "meshy" => "Meshy",

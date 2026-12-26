@@ -32,6 +32,11 @@ enum Tool {
 /// How many results the menu under Save is there for.
 const SEVERAL: usize = 2;
 
+/// The area that card `id`'s toolbar is drawn in.
+pub(super) fn area_id(id: NodeId) -> egui::Id {
+    egui::Id::new(("card_toolbar", id))
+}
+
 impl NodeCraftApp {
     pub(super) fn card_toolbar(&mut self, ui: &mut egui::Ui, viewport: Rect, interactive: bool) -> Vec<(NodeId, Intent)> {
         let before = self.toolbar.take();
@@ -95,7 +100,7 @@ impl NodeCraftApp {
         let session = self.session.view_identity();
         let zipped = self.exports.memory.is_some();
         let mut tool = None;
-        egui::Area::new(egui::Id::new(("card_toolbar", id))).fixed_pos(place.min).movable(false).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+        egui::Area::new(area_id(id)).fixed_pos(place.min).movable(false).order(egui::Order::Middle).show(ui.ctx(), |ui| {
             crate::stock::live_ui(ui, interactive, |ui| {
                 let (bar, _) = ui.allocate_exact_size(size, Sense::click_and_drag());
                 crate::theme::paint_bar(ui.painter(), bar, t);

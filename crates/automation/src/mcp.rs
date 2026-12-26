@@ -176,6 +176,8 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "templates.clear_cache",
     "node.describe",
     "node.options",
+    "models.catalog_refresh",
+    "models.catalog_status",
     "options.refresh",
     "options.status",
     "comfy.nodes.refresh",
@@ -184,6 +186,7 @@ pub const AGENT_COMMANDS: &[&str] = &[
     "comfy.workflow.mapping",
     "comfy.workflow.mapping_set",
     "comfy.server.use",
+    "provider.key.use",
     // The server's own models (#970): a read, a read-only preview, and two undoable edits; nothing runs.
     "comfy.models.list",
     "comfy.models.preview",

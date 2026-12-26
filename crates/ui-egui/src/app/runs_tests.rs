@@ -96,6 +96,15 @@ fn scene(make: Make) -> Harness<'static, NodeCraftApp> {
     scene_with(make, |_, _| {})
 }
 
+/// The scene with the Queue panel open on a finished job.
+pub(super) fn queue() -> Harness<'static, NodeCraftApp> {
+    let mut h = scene(making(image(MockModel::new(MockOutput::Image))));
+    generated(&mut h);
+    h.state_mut().queue_open = true;
+    h.run_steps(12);
+    h
+}
+
 /// The scene, with `edit` applied to the project before the session opens it.
 fn scene_with(make: Make, edit: impl FnOnce(&mut Project, &nodecraft_nodes::Registry)) -> Harness<'static, NodeCraftApp> {
     scene_in(MOCK_IMAGE, "mock-square", make, edit)

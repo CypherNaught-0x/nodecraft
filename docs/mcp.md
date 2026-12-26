@@ -407,6 +407,11 @@ catalog's models name (the checkpoints the ComfyUI server in settings has, #529)
 `node.options` for one parameter's list. Only a host with a fetch service runs it: through the
 bridge to the desktop app it works, while the standalone CLI reports it unavailable.
 
+**LiteLLM models:** `models.catalog_refresh` asks the host to read which models the LiteLLM server in
+settings offers and returns `{pending: id}`; `models.catalog_status` says how many it offers for text
+and image cards and what went wrong. They are `litellm.<name>` models from then on. As with option
+lists, only the desktop app reads them on request.
+
 **ComfyUI workflows:** `comfy.workflow.import` places a ComfyUI workflow file (API or UI
 format, passed as text) as one card: its file inputs become ports, its prompts, seeds, steps, CFG and dimensions (or the
 `node.input` names in `params`, such as `3.resize_type.width`) become parameters, each seed with a mode parameter
@@ -417,7 +422,8 @@ ComfyUI version, first device with free VRAM, and queue lengths. With several se
 (#864), `comfy.nodes.refresh {server}` checks one by name and `comfy.nodes.status` gives each
 server's last check under `servers`; only the default's node list is used for imports.
 `comfy.server.use {canvas, id, server}` picks the server a ComfyUI card runs on (`null` follows
-the default). As with option lists, only a host with a fetch
+the default). `provider.key.use {canvas, id, key}` picks which of its provider's keys any other card's
+model runs on, by name (`null` is the main key, #1272); the key itself never goes through it. As with option lists, only a host with a fetch
 service reads the list: the bridge to the desktop app does, the standalone CLI reports it
 unavailable.
 

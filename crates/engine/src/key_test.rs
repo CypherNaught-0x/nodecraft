@@ -112,9 +112,14 @@ const fn probe(provider: &'static str, url: &'static str, header: &'static str, 
     Probe { provider, url, header, scheme, extra: &[], success: KeyCheck::Verified }
 }
 
+/// The account of the provider's own key, for one of its named keys (#1272): they are checked alike.
+fn own(account: &Account) -> &str {
+    crate::named_keys::split_account(account.as_str()).map_or(account.as_str(), |(own, _)| own)
+}
+
 /// The check for `account`, or why there is none.
 fn plan(account: &Account) -> Result<Probe, &'static str> {
-    Ok(match account.as_str() {
+    Ok(match own(account) {
         "openai" => probe("OpenAI", "https://api.openai.com/v1/models", "Authorization", "Bearer "),
         "anthropic" => {
             Probe { extra: &[("anthropic-version", "2023-06-01")], ..probe("Anthropic", "https://api.anthropic.com/v1/models?limit=1", "x-api-key", "") }
@@ -136,15 +141,20 @@ fn plan(account: &Account) -> Result<Probe, &'static str> {
 }
 
 /// The check for `account`'s key at its custom base URL `base` (#962): the model list an
-/// OpenAI- or Anthropic-compatible server answers, at the address runs use. Free; `None` for an
-/// account whose providers take no custom base URL.
+/// OpenAI- or Anthropic-compatible server answers, or the provider's own check, at the address runs
+/// use. Free; `None` where there is no such check below that address.
 fn plan_at(account: &Account, base: &nodecraft_providers::base_url::BaseUrl) -> Option<(Probe, String)> {
-    match account.as_str() {
+    match own(account) {
+        "litellm" => Some((probe("the LiteLLM server", "", "Authorization", "Bearer "), base.join("models"))),
         "openai" => Some((probe("the custom server", "", "Authorization", "Bearer "), base.join("models"))),
         "anthropic" => {
             Some((Probe { extra: &[("anthropic-version", "2023-06-01")], ..probe("the custom server", "", "x-api-key", "") }, base.join("models?limit=1")))
         }
-        _ => None,
+        name => {
+            let probe = plan(account).ok()?;
+            let url = crate::custom_endpoints::at_base(name, probe.url, base)?;
+            Some((Probe { provider: "the custom server", ..probe }, url))
+        }
     }
 }
 
@@ -300,6 +310,28 @@ mod tests {
         futures::executor::block_on(check(&Account::new(account).unwrap(), &Secret::new(KEY).unwrap(), http))
     }
 
+    /// A key for a custom endpoint is checked there, or not at all where the check isn't below the
+    /// address the endpoint stands in for (#1271).
+    #[test]
+    fn a_key_for_a_custom_endpoint_is_checked_there_or_not_at_all() {
+        let base = nodecraft_providers::base_url::BaseUrl::parse("https://gateway.example/there").unwrap();
+        for (account, url) in [
+            ("replicate", Some("https://gateway.example/there/account")),
+            ("gemini", Some("https://gateway.example/there/models?pageSize=1")),
+            ("elevenlabs", Some("https://gateway.example/there/v2/voices?page_size=1&include_total_count=false")),
+            ("tripo", Some("https://gateway.example/there/v3/account/balance")),
+            ("stability", None),
+            ("deepseek", None),
+            ("bedrock", None),
+        ] {
+            let http = Fixture::status(200, "{}");
+            let answer = futures::executor::block_on(check_at(&Account::new(account).unwrap(), &Secret::new(KEY).unwrap(), &base, &http)).unwrap();
+            let sent: Vec<String> = http.sent.lock().unwrap().iter().map(|request| request.url.clone()).collect();
+            assert_eq!(sent, Vec::from_iter(url.map(str::to_owned)), "{account}");
+            assert_eq!(answer, if url.is_some() { KeyCheck::Verified } else { KeyCheck::Unverifiable(REDIRECTED) }, "{account}");
+        }
+    }
+
     #[test]
     fn an_accepted_key_is_verified_and_goes_only_to_the_providers_origin() {
         for (account, url, header, value) in [
@@ -354,7 +386,7 @@ mod tests {
         assert!(rejected.message.contains("the custom server"), "{rejected:?}");
         // An account none of whose providers take a base URL isn't sent anywhere.
         let http = Fixture::status(200, "{}");
-        let other = futures::executor::block_on(check_at(&Account::new("replicate").unwrap(), &Secret::new(KEY).unwrap(), &base, &http));
+        let other = futures::executor::block_on(check_at(&Account::new("bedrock").unwrap(), &Secret::new(KEY).unwrap(), &base, &http));
         assert_eq!(other, Ok(KeyCheck::Unverifiable(REDIRECTED)));
         assert!(http.sent.lock().unwrap().is_empty());
     }

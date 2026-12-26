@@ -36,8 +36,12 @@ struct Kept {
 }
 
 impl Kept {
-    /// Whether a run routed by `routing` asks for it, or buys it again.
-    fn whose(&self, routing: &ProviderRouting) -> Whose {
+    /// Whether a run of `step` routed by `routing` asks for it, or buys it again.
+    fn whose(&self, step: NodeId, routing: &ProviderRouting) -> Whose {
+        // The card runs on another key or server of the provider now: nobody asks the one that has it.
+        if routing.targets().get(step, self.target.adapter()).is_some_and(|now| *now != self.target) {
+            return Whose::Another;
+        }
         if !self.lost {
             return Whose::Same;
         }
@@ -239,14 +243,14 @@ impl MayPayAgain {
     /// may have been billed, under the key it had: nothing is bought twice, but whether it was billed is open
     /// all the same.
     pub(crate) fn asked_again(&self, steps: impl Iterator<Item = (NodeId, NodeId)>, routing: &ProviderRouting) -> BTreeSet<NodeId> {
-        let asks = |step: &NodeId| self.0.get(step).is_some_and(|left| left.kept.iter().any(|kept| kept.whose(routing) == Whose::Same));
+        let asks = |step: &NodeId| self.0.get(step).is_some_and(|left| left.kept.iter().any(|kept| kept.whose(*step, routing) == Whose::Same));
         self.with_cards(steps).into_iter().filter(|(step, _)| asks(step)).map(|(_, card)| card).collect()
     }
 
     fn of_step(&self, step: NodeId, routing: &ProviderRouting) -> Again {
         let Some(left) = self.0.get(&step) else { return Again::default() };
         let mut again = Again { requests: left.open, account_unknown: 0 };
-        for whose in left.kept.iter().map(|kept| kept.whose(routing)).filter(|whose| *whose != Whose::Same) {
+        for whose in left.kept.iter().map(|kept| kept.whose(step, routing)).filter(|whose| *whose != Whose::Same) {
             again.add(Again { requests: 1, account_unknown: u32::from(whose == Whose::Unknown) });
         }
         again

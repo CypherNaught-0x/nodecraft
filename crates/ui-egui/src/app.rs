@@ -433,6 +433,8 @@ mod mesh_capture;
 mod mesh_saved;
 mod metrics;
 mod models;
+#[cfg(not(target_arch = "wasm32"))]
+mod named_key_menu;
 mod navigation;
 mod new_project;
 mod notice_actions;
@@ -447,6 +449,8 @@ mod viewer;
 use notices::NoticeKind;
 pub(crate) use recipe::{INCLUDE as INCLUDE_RECIPE, INCLUDE_HINT as INCLUDE_RECIPE_HINT, PREVIEW as PREVIEW_RECIPE};
 mod card_toolbar;
+#[cfg(not(target_arch = "wasm32"))]
+mod model_lists;
 mod option_fetch;
 mod order;
 #[cfg(not(target_arch = "wasm32"))]
@@ -778,6 +782,8 @@ pub struct NodeCraftApp {
     attention: run_attention::RunAttention,
     /// Fetches the option lists `options.refresh` asks for (#529).
     option_fetch: Option<option_fetch::OptionFetcher>,
+    #[cfg(not(target_arch = "wasm32"))]
+    model_lists: Option<model_lists::ListFetcher>,
     template_fetch: Option<template_fetch::TemplateFetcher>,
     /// Reads the ComfyUI server's nodes `comfy.nodes.refresh` asks for (#9).
     #[cfg(not(target_arch = "wasm32"))]
@@ -925,6 +931,13 @@ impl NodeCraftApp {
                 None
             }
         };
+        let model_lists = match model_lists::ListFetcher::new(&mut services) {
+            Ok(fetcher) => Some(fetcher),
+            Err(e) => {
+                log::warn!("LiteLLM's models can't be read: {}", e.message);
+                None
+            }
+        };
         let comfy_nodes = match comfy_nodes::ComfyNodesFetcher::new(&mut services) {
             Ok(fetcher) => Some(fetcher),
             Err(e) => {
@@ -1002,6 +1015,7 @@ impl NodeCraftApp {
         }
         app.runs = runs;
         app.option_fetch = option_fetch;
+        app.model_lists = model_lists;
         // Verified templates kept from earlier updates (#954): the template worker reads and
         // checks them off the UI thread and writes new ones; never the network. The bundled set
         // stays the floor whatever the cache holds.
@@ -1623,6 +1637,8 @@ impl NodeCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             attention: Default::default(),
             option_fetch: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            model_lists: None,
             template_fetch: None,
             #[cfg(not(target_arch = "wasm32"))]
             comfy_nodes: None,
@@ -2148,7 +2164,7 @@ impl NodeCraftApp {
         let home = if ui.input(|i| i.modifiers.command && !i.modifiers.alt && i.key_pressed(egui::Key::Num0)) { self.home() } else { Pos2::ZERO };
         // Menus draw later in the frame. Leave their wheel input untouched and keep their world
         // insertion point fixed, including when the pointer is outside or a zoom modifier is held.
-        let elsewhere = self.palette.is_some() || self.turn_into.is_some() || self.over_viewer(ui.ctx());
+        let elsewhere = self.palette.is_some() || self.turn_into.is_some() || self.pointer_over_panel(ui);
         let scroll_navigation = if elsewhere { canvas::ScrollNavigation::Disabled } else { canvas::ScrollNavigation::Enabled };
         if !canvas_blocks {
             canvas::navigate(ui, &background, &mut self.view, home, &self.canvas_prefs, scroll_navigation, self.marquee.is_none());
@@ -2178,6 +2194,8 @@ impl NodeCraftApp {
         let tidy_ready = self.tidy_available(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         let comfy_choices = comfy_server::ServerChoices::of(&self.provider_settings());
+        #[cfg(not(target_arch = "wasm32"))]
+        let key_choices = named_key_menu::KeyChoices::of(&self.provider_settings());
         let mut act = None;
         self.refresh_stale_badges();
         self.refresh_mask_badges();
@@ -2578,6 +2596,8 @@ impl NodeCraftApp {
                                 library: &self.element_library,
                                 #[cfg(not(target_arch = "wasm32"))]
                                 servers: &comfy_choices,
+                                #[cfg(not(target_arch = "wasm32"))]
+                                keys: &key_choices,
                                 split: card_menu::Split { size: &mut self.split_size, seen: &mut self.split_seen, shown: self.split_shown },
                                 owner,
                                 allowed: card_menu::Allowed {
@@ -3162,6 +3182,15 @@ impl NodeCraftApp {
         self.shortcuts_panel(ctx, t);
     }
 
+    /// Whether something that lies over the canvas is under the pointer: a panel, docked or
+    /// floating, a bar, a list or a notice. The wheel, a swipe and a pinch are then its alone, also
+    /// when it has nothing left to scroll. What is drawn on the canvas (cards, the first steps) and
+    /// a card's own toolbar, which moves with it, leave them to the canvas.
+    fn pointer_over_panel(&self, ui: &egui::Ui) -> bool {
+        let Some(layer) = ui.input(|i| i.pointer.hover_pos()).and_then(|pointer| ui.ctx().layer_id_at(pointer)) else { return false };
+        layer.order > ui.layer_id().order && !self.selection.nodes().iter().any(|id| layer.id == card_toolbar::area_id(*id))
+    }
+
     /// Hosts embedding floating Windows must lay them out before this app's final admission.
     /// The framework top-layer query alone misses a new Window's noninteractable sizing pass;
     /// current AreaState rectangles cover that pass too, including transformed title/chrome.
@@ -3362,6 +3391,11 @@ impl NodeCraftApp {
             changed.done(accounts);
         }
         self.start_at_once.forget_press();
+        // Another key may use other models.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(lists) = self.model_lists.as_ref().filter(|_| accounts.iter().any(|account| account == crate::keys::LITELLM_ACCOUNT)) {
+            lists.refresh();
+        }
         if let Some(confirm) = &mut self.run_confirm {
             confirm.keys_changed();
         }
@@ -3383,6 +3417,17 @@ impl NodeCraftApp {
         if let Some(results) = &self.key_results {
             self.keys.tick(ctx.input(|i| i.time));
             let (changes, others) = self.keys.receive(results.drain());
+            // A named key that is gone takes its entry with it, whoever removed it. Before
+            // the panel's own answers: a key saved since brings its entry back.
+            for outcome in others.iter().filter(|o| o.result.is_ok() && matches!(o.operation, nodecraft_engine::secrets::KeyOperation::Remove)) {
+                if let Some((provider, name)) = nodecraft_engine::named_keys::split_account(&outcome.account)
+                    && let (Some(_), Err(error)) = self.drop_named(provider, name)
+                {
+                    self.notice = Some(error.message);
+                }
+            }
+            self.take_litellm_change();
+            self.take_named_change();
             let changed_elsewhere: Vec<String> = others
                 .iter()
                 .filter(|outcome| {
@@ -3435,6 +3480,16 @@ impl NodeCraftApp {
         use crate::keys::AccountChange;
         if changes.is_empty() {
             return;
+        }
+        // Without its key a named one's entry (#1272) has nothing to say.
+        #[cfg(not(target_arch = "wasm32"))]
+        for change in &changes {
+            if let AccountChange::Forget(account) = change
+                && let Some((provider, name)) = nodecraft_engine::named_keys::split_account(account.as_str())
+                && let Err(error) = self.drop_named(provider, name).1
+            {
+                self.notice = self.notices.error(error.message);
+            }
         }
         let replaced: Vec<String> = changes
             .iter()
@@ -4189,6 +4244,8 @@ impl eframe::App for NodeCraftApp {
         self.tick_browser_providers();
         self.tick_runs(ctx);
         self.tick_option_fetch(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tick_model_lists(ctx);
         self.tick_template_fetch(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_comfy_nodes(ctx);
@@ -4395,9 +4452,13 @@ mod palette1121_tests;
 #[cfg(test)]
 mod palette_scroll_tests;
 #[cfg(test)]
+mod panel_scroll_tests;
+#[cfg(test)]
 mod reverse_wiring_tests;
 #[cfg(test)]
 mod scroll413_tests;
+#[cfg(test)]
+mod short_wires_tests;
 #[cfg(test)]
 mod turn_into_tests;
 

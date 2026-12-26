@@ -2,11 +2,16 @@
 //! a new run does. The adapter is built again on the provider thread, and until it is there nothing is
 //! sent with it ([`Keyed`]); jobs that were sent before are followed all the same.
 use super::{Board, For, Made, PluginGrant, ProviderSettings, Runs, is_plugin, slot_of};
+use nodecraft_engine::key_marks::address;
+use nodecraft_engine::named_keys;
 use nodecraft_engine::provider_keys::{self, Keyed};
 use nodecraft_engine::provider_setup::{Readiness, slot_adapter};
 use nodecraft_types::{ErrorKind, ProviderTarget};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
+
+/// Why a run that goes on sends nothing more.
+const MOVED: &str = "its server's address and key changed while it ran; run it again to use the new ones";
 
 /// An adapter that was built, and what it was built from. Runs may hold it after it is forgotten.
 struct Built {
@@ -41,6 +46,12 @@ pub(super) struct NewKeys {
 fn grant_of(plugins: &Board, slot: &str) -> Option<PluginGrant> {
     let board = plugins.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     board.provider(slot).map(|provider| PluginGrant::of(&provider.stamp))
+}
+
+/// Where the adapter in `slot` sends its key; an error for a named key that isn't there.
+fn goes_to(slot: &str, settings: &ProviderSettings) -> Result<Option<String>, ()> {
+    let settings = named_keys::settings_for(slot, settings).map_err(drop)?;
+    Ok(address(slot_adapter(slot), &settings).map(str::to_owned))
 }
 
 impl Runs {
@@ -79,8 +90,14 @@ impl Runs {
             // Kept when a run holds it, or the setup does for one to come.
             let Some(keys) = built.keys.upgrade() else { continue };
             if self.has_key_of(&built, accounts) {
-                let (slot, settings, grant) = (built.slot.clone(), built.settings.clone(), built.grant.clone());
-                self.new_keys.unasked.push(Renewal { slot, settings, grant, keys: built.keys.clone(), change: keys.replaced() });
+                let change = keys.replaced();
+                if goes_to(&built.slot, &built.settings) == goes_to(&built.slot, settings) {
+                    let (slot, settings, grant) = (built.slot.clone(), built.settings.clone(), built.grant.clone());
+                    self.new_keys.unasked.push(Renewal { slot, settings, grant, keys: built.keys.clone(), change });
+                } else {
+                    // The new key belongs to the address set now, and this run's jobs go to the one before.
+                    keys.renewed(change, Err::<Made, _>(MOVED.to_owned()));
+                }
             }
             self.new_keys.built.push(built);
         }

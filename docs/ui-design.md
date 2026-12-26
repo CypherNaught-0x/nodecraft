@@ -274,8 +274,8 @@ everything that takes a value, where an empty box has nothing else to show it. e
 | Input | Effect |
 |---|---|
 | Drag empty canvas (primary) or drag anywhere (middle or right button) | pan |
-| Two-finger scroll / mouse wheel | pan the canvas (zoom about the pointer with *Scroll = Zoom*), over cards too. Scroll chains: the innermost region under the pointer that can still scroll that way takes what it can before reaching its limit, and the canvas takes the remainder. The chained regions are a multiline text field, a card's parameter body (outside the text field), a text card's answer and a text action's input/output preview rows; distances are in screen points, so content moves exactly with the finger at any zoom; a card with nothing to scroll, a body at its limit, and horizontal scroll over a vertical body all pan the canvas. A swipe belongs to where it started: one begun on the canvas keeps panning when the pointer crosses a card, until the gesture ends |
-| Pinch, or ⌘/Ctrl + scroll | zoom about the pointer (10%–400%) |
+| Two-finger scroll / mouse wheel | pan the canvas (zoom about the pointer with *Scroll = Zoom*), over cards too. Scroll chains: the innermost region under the pointer that can still scroll that way takes what it can before reaching its limit, and the canvas takes the remainder. The chained regions are a multiline text field, a card's parameter body (outside the text field), a text card's answer and a text action's input/output preview rows; distances are in screen points, so content moves exactly with the finger at any zoom; a card with nothing to scroll, a body at its limit, and horizontal scroll over a vertical body all pan the canvas. A swipe belongs to where it started: one begun on the canvas keeps panning when the pointer crosses a card, until the gesture ends, and one begun on a panel stays off the canvas and the cards until it ends. Over anything that lies on top of the canvas (a docked or floating panel, a bar, a list, a notice) the wheel, a swipe and a pinch are that thing's alone: the canvas stays where it is, also when the panel is at its end or has nothing to scroll. A selected card's toolbar moves with its card and leaves them to the canvas |
+| Pinch, or ⌘/Ctrl + scroll | zoom about the pointer (10%–400%), over the canvas and its cards |
 | ⌘/Ctrl + `=` / `-` | zoom about the centre by 1.25× |
 | ⌘/Ctrl + `0`, or click the zoom badge | 100%, centred on the cards |
 | ⌘/Ctrl+F outside unrelated editors, popups and gestures | open/focus canvas search |
@@ -497,6 +497,10 @@ Further out it is a poster. See the decisions on
   `+` under the pointer, with the focus, while it is dragged and while its card is selected. Nothing but the
   order of the ports decides where they are (`noodle::anchor`). A card without ports, such as a note, has no
   row for them: what it holds begins under its title.
+- **How a wire bends.** It leaves and arrives sideways, by half the sideways distance between its ends and at
+  least 60 canvas points, but never by more than half the way between them (`noodle::bezier`). So a wire just
+  pulled out, or between cards side by side, is as short as the way it goes and has no hook. A wire being
+  dragged, a finished one and what a click hits all go by that one curve.
 - **Wires beside a selection.** While something is selected, the wires that touch it keep their colour and the
   others stand back to `wire_rest` of it. With nothing selected all are alike.
 - **The current.** While a card's job runs, a short light runs along the wires into it: three lines of 46, 30
