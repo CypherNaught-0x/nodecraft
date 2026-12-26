@@ -11,9 +11,15 @@
 //! A node a run names in `if_outdated` keeps a result that is still right whether or not it has
 //! caching on, a technique node too: nobody asked for another take of it. It is there because it
 //! lies between two nodes of the run, and has to run after the first of them when that one does.
+//!
+//! A node that shows a result chosen for what it reads now (#1285) keeps it, so the run uses what the card
+//! shows, unless the run is about that node: it names it alone, or starts from it ([`ending`]). Then the
+//! choice ends and the node is brought up to date, whatever reads it. Where a result reused before such a node ends
+//! its choice, it and what follows it are looked at too, in the plan made on that (`reuse_past_choices`).
 
 use super::{MAX_REQUESTED, ModeParam, RunParams, invalid};
-use crate::cache::{self, Hit};
+use crate::cache::{self, Hit, Judged};
+use nodecraft_exec::chosen;
 use nodecraft_exec::planner::RunPlan;
 use nodecraft_graph::{Change, Changeset, Project};
 use nodecraft_nodes::{Registry, technique};
@@ -40,7 +46,7 @@ impl Reuse {
         self.settled.iter().copied().take(super::MAX_LISTED).collect()
     }
     /// Every node that doesn't run, as the start reports them (at most [`cache::MAX_HITS`] of
-    /// them get a result).
+    /// them get a result in one look).
     pub fn all(&self) -> Vec<NodeId> {
         self.settled.iter().copied().collect()
     }
@@ -88,6 +94,18 @@ pub(super) fn bind(p: &RunParams, hash: &mut blake3::Hasher) {
     }
 }
 
+/// The nodes whose chosen result (#1285) gives way in this run, if they show one: the only one it names, and
+/// all that a run from cards on starts from. Not those to be kept while they are right.
+pub(super) fn ending(p: &RunParams) -> BTreeSet<NodeId> {
+    let named: BTreeSet<NodeId> = p.nodes.iter().copied().collect();
+    let about = match p.mode {
+        ModeParam::FromHere => true,
+        ModeParam::Selected | ModeParam::WithUpstream => named.len() == 1,
+        ModeParam::Field | ModeParam::AllStale | ModeParam::Pending | ModeParam::Workflow => false,
+    };
+    if about { named.difference(&p.if_outdated).copied().collect() } else { BTreeSet::new() }
+}
+
 /// The nodes that don't run, the hits among them and the changes applying those.
 type Picked = (BTreeSet<NodeId>, Vec<Hit>, Vec<Change>);
 
@@ -108,16 +126,20 @@ fn settle(plan: &RunPlan, may: impl Fn(&NodeId) -> bool) -> BTreeSet<NodeId> {
 /// The cached results `plan`'s steps on `canvas` can reuse, if any. Nodes inlined from a
 /// technique aren't on the document and never reuse, nor do technique nodes (see the module
 /// docs), nor does one that `may` refuses. The nodes in `kept` don't run either when their
-/// result is still right. The changes stay within what one undo step may hold: past it, the latest
-/// hits in dependency order run instead.
+/// result is still right, nor those that show a chosen one, but for `ending`. The changes stay within what one undo step may hold: past it, the latest
+/// hits in dependency order run instead. With `earlier`, `plan` is the one made on what was reused before, and
+/// what is given back holds that too.
 pub(super) fn find(
-    document: &Project,
-    canvas: CanvasId,
+    (document, canvas): (&Project, CanvasId),
     kinds: &Registry,
     plan: &RunPlan,
     may: impl Fn(NodeId) -> bool,
     kept: &BTreeSet<NodeId>,
+    ending: &BTreeSet<NodeId>,
+    earlier: Option<&Reuse>,
 ) -> Result<Option<Reuse>, Error> {
+    let document = earlier.map_or(document, |found| found.project(document));
+    let before = earlier.map(|found| found.changes.as_slice()).unwrap_or_default();
     let Some(on) = document.canvases().get(&canvas) else { return Ok(None) };
     let candidates: Vec<NodeId> = plan
         .steps
@@ -127,10 +149,17 @@ pub(super) fn find(
         .filter(|id| !plan.inner.contains_key(id) && on.nodes().get(id).is_some_and(|node| node.kind != technique::ID && cache::enabled(node, kinds)))
         .collect();
     let judged: BTreeSet<NodeId> = plan.steps.iter().map(|step| step.node).filter(|id| kept.contains(id) && !candidates.contains(id)).collect();
-    if candidates.is_empty() && judged.is_empty() {
+    let chosen: BTreeSet<NodeId> = plan
+        .steps
+        .iter()
+        .map(|step| step.node)
+        .filter(|id| may(*id) && !ending.contains(id) && !candidates.contains(id) && !judged.contains(id))
+        .filter(|id| on.nodes().get(id).is_some_and(|node| chosen::under(kinds, node).is_some()))
+        .collect();
+    if candidates.is_empty() && judged.is_empty() && chosen.is_empty() {
         return Ok(None);
     }
-    let found = cache::lookup(document, canvas, kinds, candidates, &judged, cache::fresh_id)?;
+    let found = cache::lookup(document, canvas, kinds, candidates, &Judged { kept: &judged, chosen: &chosen, ended: ending }, cache::fresh_id)?;
     if found.hits.is_empty() && found.current.is_empty() {
         return Ok(None);
     }
@@ -146,7 +175,8 @@ pub(super) fn find(
         let changes = cache::changes(canvas, on, &hits)?;
         Ok((settled, hits, changes))
     };
-    let fits = |changes: &[Change]| Changeset::new(changes.to_vec()).validate_replay_budget(crate::session::MAX_HISTORY_BYTES.saturating_sub(12)).is_ok();
+    let fits =
+        |changes: &[Change]| Changeset::new([before, changes].concat()).validate_replay_budget(crate::session::MAX_HISTORY_BYTES.saturating_sub(12)).is_ok();
     let mut picked = pick(order.len())?;
     if !fits(&picked.2) {
         // The most hits, in step order, whose changes fit (none always fit): a binary search.
@@ -177,5 +207,10 @@ pub(super) fn find(
         Changeset::new(changes.clone()).apply(&mut project)?;
         Some(project)
     };
-    Ok(Some(Reuse { settled, changes, project }))
+    let Some(earlier) = earlier else { return Ok(Some(Reuse { settled, changes, project })) };
+    Ok(Some(Reuse {
+        settled: settled.union(&earlier.settled).copied().collect(),
+        changes: [before, &changes].concat(),
+        project: project.or_else(|| earlier.project.clone()),
+    }))
 }

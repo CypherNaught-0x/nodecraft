@@ -11,8 +11,11 @@
 //!   never makes a result stale.
 //! - **Results only.** A hit changes the document like any result does (one undo step, or the
 //!   edit's own step when live recompute applies it), and costs nothing.
+//! - **A chosen result stays** (#1285). A card that shows a result chosen for what it reads now has
+//!   nothing to reuse, unless it is `ended`: asked for by itself. Reusing a result ends the choice.
 //! - **Where.** Live recompute reuses before it computes, `run.reuse` when asked, and
 //!   `run.quote`/`run.start` before they price or start a run (see `run_cmds::reuse`).
+use nodecraft_exec::chosen;
 use nodecraft_exec::planner::Links;
 use nodecraft_exec::staleness::{CACHE_CONFIG, InputHasher, MAX_QUERY_BYTES};
 use nodecraft_graph::{Canvas, Change, Changeset, Generation, JobSettings, Node, Project};
@@ -66,22 +69,34 @@ pub(crate) fn fresh_id() -> Result<GenerationId, Error> {
 /// isn't already current), each node at most once and at most [`MAX_HITS`]. Chains are
 /// followed: a hit's node is treated as holding its reused result when the nodes it feeds are
 /// looked at, so one call settles a whole chain. A copy its node couldn't record (too large) is
-/// skipped, never returned.
+/// skipped, never returned. A result chosen on one of `ended` gives way; on the others it stays.
 pub fn hits(
     project: &Project,
     canvas_id: CanvasId,
     kinds: &Registry,
     nodes: impl IntoIterator<Item = NodeId>,
+    ended: &BTreeSet<NodeId>,
     fresh: impl FnMut() -> Result<GenerationId, Error>,
 ) -> Result<Vec<Hit>, Error> {
-    Ok(lookup(project, canvas_id, kinds, nodes, &BTreeSet::new(), fresh)?.hits)
+    let none = BTreeSet::new();
+    Ok(lookup(project, canvas_id, kinds, nodes, &Judged { kept: &none, chosen: &none, ended }, fresh)?.hits)
+}
+
+/// The nodes a [`lookup`] treats in a way of their own.
+pub struct Judged<'a> {
+    /// Looked at with or without caching, only for whether their active result is current.
+    pub kept: &'a BTreeSet<NodeId>,
+    /// Looked at with or without caching, only for whether they show a chosen result (#1285).
+    pub chosen: &'a BTreeSet<NodeId>,
+    /// Those whose chosen result gives way to the one made from what they read now.
+    pub ended: &'a BTreeSet<NodeId>,
 }
 
 /// What [`lookup`] found.
 pub struct Lookup {
     /// As [`hits`] returns them.
     pub hits: Vec<Hit>,
-    /// The nodes asked about, with caching on or `judged`, whose active result is current once the
+    /// The nodes asked about, with caching on or [`Judged`], whose active result is current once the
     /// hits are in place: they have nothing to reuse and nothing to redo. Left empty when the look
     /// stopped at [`MAX_HITS`], before it could tell.
     pub current: BTreeSet<NodeId>,
@@ -89,19 +104,18 @@ pub struct Lookup {
     pub project: Option<Project>,
 }
 
-/// [`hits`], with the nodes already current and the project the hits made. The `judged` nodes are
-/// looked at with or without caching, only for whether their active result is current.
+/// [`hits`], with the nodes already current and the project the hits made.
 pub fn lookup(
     project: &Project,
     canvas_id: CanvasId,
     kinds: &Registry,
     nodes: impl IntoIterator<Item = NodeId>,
-    judged: &BTreeSet<NodeId>,
+    judged: &Judged<'_>,
     mut fresh: impl FnMut() -> Result<GenerationId, Error>,
 ) -> Result<Lookup, Error> {
     let Some(canvas) = project.canvases().get(&canvas_id) else { return Ok(Lookup { hits: Vec::new(), current: BTreeSet::new(), project: None }) };
     let mut wanted: BTreeSet<NodeId> = nodes.into_iter().filter(|id| canvas.nodes().get(id).is_some_and(|n| enabled(n, kinds))).collect();
-    wanted.extend(judged);
+    wanted.extend(judged.kept.iter().chain(judged.chosen));
     // The project with this call's hits applied, copied only once there is one. Live recompute
     // gets here only for an edit that changed what a run reads — a settled canvas skips the look
     // entirely (#549) — and `run.reuse` gets here when asked; an input that has just changed
@@ -135,12 +149,19 @@ pub fn lookup(
             };
             let Ok(Some(current)) = hasher.hash(canvas, kinds, *id, &BTreeMap::new()) else { continue };
             let active = node.active.and_then(|a| node.history.iter().find(|g| g.id == a));
-            // Current now; a hit upstream in this round may still make it reusable next round.
-            if active.is_some_and(|g| g.input_hash == Some(current) && !g.is_partial()) {
+            if !judged.ended.contains(id) && chosen::holds(kinds, node, current) {
                 now_current.insert(*id);
                 continue;
             }
-            if judged.contains(id) {
+            // Current now; a hit upstream in this round may still make it reusable next round.
+            if !judged.chosen.contains(id) && active.is_some_and(|g| g.input_hash == Some(current) && !g.is_partial()) {
+                now_current.insert(*id);
+                continue;
+            }
+            if judged.chosen.contains(id) {
+                continue;
+            }
+            if judged.kept.contains(id) {
                 // Without a recorded hash nothing says it is out of date (see `staleness::stale`).
                 if active.is_some_and(|g| g.input_hash.is_none() && !g.is_partial()) {
                     now_current.insert(*id);
@@ -166,7 +187,9 @@ pub fn lookup(
                     // What the other result was billed is not this copy's: nothing was (#437).
                     settings: other.settings.iter().cloned().map(|s| JobSettings { billable_units: None, execution_ms: None, ..s }).collect(),
                     source_versions,
-                    job_keys: None,
+                    // One that called no model says so on the copy too: there is no charge to count twice,
+                    // and a chosen result after it is judged by that (#1285).
+                    job_keys: other.job_keys.clone().filter(Vec::is_empty),
                     incomplete: None,
                 };
                 if nodecraft_exec::run::record_changes(canvas_id, node, generation.clone()).is_ok() {
@@ -249,7 +272,15 @@ pub fn note_shown(canvas: &Canvas, kinds: &Registry, nodes: &BTreeSet<NodeId>, s
 /// is there already would be paid for again. The person switched a bypass meanwhile, or changed something and
 /// back.
 pub(crate) fn stays(canvas: &Canvas, kinds: &Registry, node: NodeId, made: &Generation) -> bool {
-    let shown = canvas.nodes().get(&node).and_then(|node| node.history.iter().find(|g| Some(g.id) == node.active)).and_then(|g| g.input_hash);
+    let card = canvas.nodes().get(&node);
+    let shown = card.and_then(|node| node.history.iter().find(|g| Some(g.id) == node.active)).and_then(|g| g.input_hash);
+    // A result chosen for what the card reads now isn't replaced by one made from something else (#1285).
+    if let (Some(under), Some(from)) = (card.and_then(|card| chosen::under(kinds, card)), made.input_hash)
+        && from != under
+        && nodecraft_exec::staleness::input_hash(canvas, kinds, node).is_ok_and(|now| now == under)
+    {
+        return true;
+    }
     // Another take of the same is what somebody asked for.
     shown.is_some()
         && made.input_hash.is_some()
@@ -305,6 +336,10 @@ pub fn own_again(
         for id in &wanted {
             let Some(node) = canvas.nodes().get(id) else { continue };
             let Some(now) = hasher.hash(canvas, kinds, *id, &BTreeMap::new())? else { continue };
+            // It shows what was chosen for just that (#1285).
+            if chosen::holds(kinds, node, now) {
+                continue;
+            }
             let before = shown.iter().find(|(of, made_from, _)| (*of, *made_from) == (*id, now)).map(|(.., before)| *before);
             let again = match before.and_then(|before| as_before(node, now, before)) {
                 Some(again) => Some(again),
@@ -397,10 +432,15 @@ fn timeline_sources(canvas: &Canvas, kinds: &Registry, node: NodeId) -> Option<V
     Some(sources)
 }
 
-/// The changes applying `hits` on `canvas`.
+/// The changes applying `hits` on `canvas`. A choice (#1285) on such a card ends with it.
 pub fn changes(canvas_id: CanvasId, canvas: &Canvas, hits: &[Hit]) -> Result<Vec<Change>, Error> {
     let mut changes = Vec::new();
     for hit in hits {
+        if let Some(chosen) = canvas.nodes().get(&hit.node()).filter(|node| node.config.contains_key(chosen::CHOSEN_CONFIG)) {
+            let mut node = chosen.clone();
+            chosen::clear(&mut node);
+            changes.push(Change::SetNode { canvas: canvas_id, node });
+        }
         match hit {
             Hit::Own { node, generation } => changes.push(Change::SetActiveGeneration { canvas: canvas_id, id: *node, generation: Some(*generation) }),
             Hit::Copy { node, generation } => {

@@ -3,6 +3,7 @@
 //! batch in a result's item tags) names the copy of it.
 use std::collections::{BTreeMap, BTreeSet};
 
+use nodecraft_exec::chosen;
 use nodecraft_exec::fanout;
 use nodecraft_exec::planner::batch_items;
 use nodecraft_exec::staleness::{InputHasher, MAX_QUERY_BYTES};
@@ -215,6 +216,10 @@ fn still_current(canvas: &Canvas, made: &Canvas, ids: &Ids, mut contents: Canvas
         let Some((then, now)) = hashes.get(&node.id) else { continue };
         for generation in node.history.iter_mut().filter(|generation| generation.input_hash == Some(*then)) {
             generation.input_hash = Some(*now);
+        }
+        // A result chosen on it (#1285), which its config names by its new id already, stays chosen too.
+        if let Some(active) = node.active.filter(|_| chosen::holds(kinds, node, *then)) {
+            node.config.insert(chosen::CHOSEN_CONFIG.into(), chosen::entry(active, *now));
         }
     }
     Some(contents)

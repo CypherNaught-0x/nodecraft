@@ -28,6 +28,7 @@
 //! changed: it is reported **stale** (re-running refreshes it). Deliberately conservative: a
 //! result is never shown as fresh when we can't vouch for it.
 
+use crate::chosen::{self, CHOSEN_CONFIG};
 use crate::variations::VARIATIONS_CONFIG;
 use nodecraft_graph::{Canvas, Node};
 use nodecraft_nodes::bypass::{BYPASS_CONFIG, SHOWN_CONFIG};
@@ -444,9 +445,10 @@ impl InputHasher {
         // the shader library version (#90) a custom shader came from, and the template expansion
         // a sheet row came from (#163) don't change what it makes (the shader itself is hashed):
         // leave them out, so changing them never makes a result stale. Nor does the bypass switch
-        // (#1258): switched back on, the card's own result is what it was. Nor does the key it runs on (#1272).
+        // (#1258): switched back on, the card's own result is what it was. Nor does the key it runs on (#1272),
+        // or which result was chosen on it (#1285).
         let pinned = node.kind == nodecraft_nodes::shader::ID && node.config.contains_key(nodecraft_nodes::shader::FROM_CONFIG);
-        const APART: [&str; 6] = [CACHE_CONFIG, VARIATIONS_CONFIG, PROVENANCE_CONFIG, BYPASS_CONFIG, SHOWN_CONFIG, KEY_CONFIG];
+        const APART: [&str; 7] = [CACHE_CONFIG, VARIATIONS_CONFIG, PROVENANCE_CONFIG, BYPASS_CONFIG, SHOWN_CONFIG, KEY_CONFIG, CHOSEN_CONFIG];
         if APART.iter().any(|key| node.config.contains_key(*key)) || pinned {
             let mut config = node.config.clone();
             for key in APART {
@@ -855,9 +857,12 @@ fn input_hash_within(canvas: &Canvas, kinds: &Registry, id: NodeId, budget: usiz
 /// Nodes whose active result is stale: its recorded input hash differs from the current one, or
 /// a node upstream of it is stale (it was built on out-of-date data), or it is partial (#480). Nodes without a result, or
 /// whose result recorded no hash (made before hashing), or that their kind rejects, are never
-/// stale themselves; nor is a bypassed card (#1258), which nothing reads. "Upstream" is what a plan reads ([`crate::routing::incoming`]): wires with
+/// stale themselves; nor is a bypassed card (#1258), which nothing reads, nor one that shows a result
+/// chosen for what it reads now (#1285), and a model card out of date before that one goes no further: the cards
+/// after it read the chosen result until somebody pays for another. A local card before it whose own inputs
+/// changed does go further, as over any card: it is made again for nothing, and the choice is about to end. "Upstream" is what a plan reads ([`crate::routing::incoming`]): wires with
 /// routers resolved and the cards a prompt mentions, but not an Element's sheet card that has no
-/// result yet. The set is transitive, as `planner::plan` expects, except past a source: a
+/// result yet. The set is transitive, except past a chosen result, which `planner::plan` allows for, and past a source: a
 /// source is read for what it holds, never for a result a run left on it, so that result being
 /// out of date says nothing about the nodes it feeds (a change to what it holds changes their own
 /// hashes). `Err` when routers can't be resolved or the canvas is too large to check
@@ -871,10 +876,11 @@ pub fn stale(canvas: &Canvas, kinds: &Registry) -> Result<BTreeSet<NodeId>, Erro
 /// changed. A batch collects the results that exist and never runs what feeds it (#92), so
 /// recomputing such a node while a node before the batch waits (for a paid run, or because it
 /// failed) makes the same result again and leaves it just as stale. Once that node has its new
-/// result, the inputs of what is behind the batch differ and it counts.
+/// result, the inputs of what is behind the batch differ and it counts. So does a card with a chosen result
+/// (#1285): what is before it is made first, and may turn out as it was.
 pub fn refreshable(canvas: &Canvas, kinds: &Registry) -> Result<BTreeSet<NodeId>, Error> {
     let runs = |node: &Node| node.kind != nodecraft_nodes::batch::ID;
-    query(canvas, kinds, MAX_QUERY_BYTES, false, &runs).map(|(report, _)| report.nodes)
+    query(canvas, kinds, MAX_QUERY_BYTES, false, false, &runs).map(|(report, _)| report.nodes)
 }
 
 /// [`stale`] with one bounded diagnostic and a count of locally invalid checked results.
@@ -891,16 +897,20 @@ fn stale_within(canvas: &Canvas, kinds: &Registry, budget: usize) -> Result<(BTr
 }
 
 fn query_stale(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool) -> Result<(StaleReport, usize), Error> {
-    query(canvas, kinds, budget, details, &|_| true)
+    query(canvas, kinds, budget, details, true, &|_| true)
 }
 
 /// The nodes whose own inputs changed (or whose result is partial), and those after them:
-/// staleness goes on past a node only when `passes` says so, and never past a source.
-fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes: &dyn Fn(&Node) -> bool) -> Result<(StaleReport, usize), Error> {
+/// staleness goes on past a node only when `passes` says so, and never past a source. With `ahead`, a chosen
+/// result (#1285) counts as out of date once a local card before it is.
+fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, ahead: bool, passes: &dyn Fn(&Node) -> bool) -> Result<(StaleReport, usize), Error> {
     let has_result = |node: &Node| node.active.is_some_and(|active| node.history.iter().any(|g| g.id == active));
     let mut query = if details { InputHasher::for_report(canvas, kinds, budget)? } else { InputHasher::new(canvas, kinds, budget)? };
     let none = BTreeMap::new();
     let mut stale = BTreeSet::new();
+    let mut held = BTreeSet::new();
+    // Local cards whose own inputs changed.
+    let mut moved = BTreeSet::new();
     let mut unknown_total = 0usize;
     let mut first_unknown = None;
     for node in canvas.nodes().values() {
@@ -908,15 +918,32 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
             continue;
         }
         let active = node.active.and_then(|active| node.history.iter().find(|g| g.id == active));
+        // Chosen for just what the card reads now (#1285): it stays, whatever it was made from.
+        if let Some(under) = chosen::under(kinds, node)
+            && matches!(query.hash_detailed(canvas, kinds, node.id, &none)?, HashResult::Ready(now) if now == under)
+        {
+            held.insert(node.id);
+            continue;
+        }
         // A partial result (#480) waits to be completed, whatever its inputs.
         if active.is_some_and(nodecraft_graph::Generation::is_partial) {
             stale.insert(node.id);
+            if ahead
+                && chosen::free(kinds, node)
+                && let Some(recorded) = active.and_then(|g| g.input_hash)
+                && matches!(query.hash_detailed(canvas, kinds, node.id, &none)?, HashResult::Ready(now) if now != recorded)
+            {
+                moved.insert(node.id);
+            }
             continue;
         }
         if let Some(recorded) = active.and_then(|g| g.input_hash) {
             match query.hash_detailed(canvas, kinds, node.id, &none)? {
                 HashResult::Ready(now) if now != recorded => {
                     stale.insert(node.id);
+                    if chosen::free(kinds, node) {
+                        moved.insert(node.id);
+                    }
                 }
                 HashResult::Invalid(invalid) if details => {
                     unknown_total = unknown_total.saturating_add(1);
@@ -936,6 +963,18 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
             downstream.entry(*from).or_default().push(*to);
         }
     }
+    if ahead && !held.is_empty() {
+        // Through local cards only: a batch and a model card keep what they have until somebody runs them.
+        let (mut reached, mut open) = (moved.clone(), Vec::from_iter(moved));
+        while let Some(id) = open.pop() {
+            for next in downstream.get(&id).into_iter().flatten() {
+                let Some(node) = canvas.nodes().get(next).filter(|_| !query.bypassed.contains(next)) else { continue };
+                if reached.insert(*next) && (held.remove(next) || chosen::free(kinds, node)) {
+                    open.push(*next);
+                }
+            }
+        }
+    }
     let mut seen: BTreeSet<NodeId> = stale.clone();
     let mut queue: Vec<NodeId> = stale.iter().copied().collect();
     while let Some(id) = queue.pop() {
@@ -943,7 +982,7 @@ fn query(canvas: &Canvas, kinds: &Registry, budget: usize, details: bool, passes
             continue;
         }
         for next in downstream.get(&id).into_iter().flatten() {
-            if !query.bypassed.contains(next) && seen.insert(*next) {
+            if !query.bypassed.contains(next) && !held.contains(next) && seen.insert(*next) {
                 if canvas.nodes().get(next).is_some_and(has_result) {
                     stale.insert(*next);
                 }

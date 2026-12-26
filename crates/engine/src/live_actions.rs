@@ -10,6 +10,10 @@
 //! thread, cheap), [`compute`] (anywhere: it borrows nothing from the session) and [`apply`]
 //! (UI thread).
 //!
+//! A card on which a person chose an older result keeps it for as long as it reads the same
+//! (`nodecraft_exec::chosen`, #1285): it isn't out of date, so no round touches it. Once it reads
+//! something else it is recomputed as any other, and the choice ends.
+//!
 //! While a slider drags, [`preview`] plans the same work on a copy of the canvas holding the
 //! dragged value, on scaled-down images: the host shows its results and records nothing, and
 //! the full-size round follows when the slider is released and the value is recorded.
@@ -18,11 +22,13 @@ use crate::action_exec::LocalActions;
 use crate::action_exec::control::LIVE_WORK_UNITS;
 use crate::plugin_runtime::{PluginAction, PluginSnapshot, Routed};
 use crate::session::DocumentLineage;
+use nodecraft_exec::chosen;
 use nodecraft_exec::planner::{Planned, RunMode, RunPlan, Step, plan_expanded, ready_alone_expanded};
 use nodecraft_exec::run::{LOCAL_MEDIA_LANE, Run, RunOptions, local_lane};
 use nodecraft_exec::scheduler::RetryPolicy;
+use nodecraft_exec::staleness::{InputHasher, MAX_QUERY_BYTES};
 use nodecraft_format::AssetStore;
-use nodecraft_graph::{Canvas, Change, Changeset, Generation, Project};
+use nodecraft_graph::{Canvas, Change, Changeset, Generation, Node, Project};
 use nodecraft_nodes::{Category, JobSpec, Registry, bypass, technique};
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -200,7 +206,15 @@ pub fn preview(session: &Session, canvas: CanvasId, draft: &Draft) -> Result<Opt
     }
     // Only this canvas and the techniques it may inline are copied, not the whole project; a
     // project whose parts don't stand alone is copied whole.
-    let change = Changeset::new(vec![Change::SetParam { canvas, id: draft.node, name: draft.name.clone(), value: Some(draft.value.clone()) }]);
+    let mut changes = vec![Change::SetParam { canvas, id: draft.node, name: draft.name.clone(), value: Some(draft.value.clone()) }];
+    // What the draft changes reads something else once it is recorded, which ends a choice (#1285).
+    for node in affected.iter().filter(|id| **id != draft.node).filter_map(|id| live.nodes().get(id)) {
+        let mut node = node.clone();
+        if chosen::clear(&mut node) {
+            changes.push(Change::SetNode { canvas, node });
+        }
+    }
+    let change = Changeset::new(changes);
     let part = session.document().subset(|c| c.id() == canvas || c.kind() == nodecraft_graph::CanvasKind::Technique);
     let (drafted, _) = match change.stage(&part) {
         Ok(staged) => staged,
@@ -243,18 +257,7 @@ fn plan(
         .any(|node| node.kind == technique::ID)
         .then(|| nodecraft_exec::technique::expand(document.canvases(), live, kinds).ok())
         .flatten();
-    let local_technique = |id: &NodeId| {
-        expanded.as_ref().is_some_and(|expanded| {
-            !expanded.blockers.iter().any(|b| b.node == *id)
-                && expanded.inner.iter().filter(|(_, owner)| *owner == id).all(|(inner, _)| {
-                    expanded.canvas.nodes().get(inner).is_some_and(|n| {
-                        // What is bypassed in the version never runs.
-                        bypass::is_on(&expanded.canvas, kinds, n)
-                            || !renders_video(&n.kind) && kinds.get(&n.kind).is_ok_and(|k| k.descriptor().category != Category::Generation)
-                    })
-                })
-        })
-    };
+    let local_technique = |id: &NodeId| expanded.as_ref().is_some_and(|expanded| local_technique(expanded, kinds, *id));
     // Stale action and technique nodes, and ones with no result yet. A Timeline or a video action
     // renders a video, which takes too long to redo on every edit: it runs when asked.
     let wanted: BTreeSet<NodeId> = live
@@ -266,13 +269,19 @@ fn plan(
         .filter(|(id, node)| node.kind != technique::ID || local_technique(id))
         .map(|(id, _)| *id)
         .collect();
-    if wanted.is_empty() {
+    // A result chosen on a card (#1285) that was made from just what the card reads by now is its own again.
+    // The choice ends here, or it would come back when the card reads once more what it was chosen for.
+    let mut hits = if only.is_none() { matched(live, kinds, &wanted)? } else { Vec::new() };
+    if wanted.is_empty() && hits.is_empty() {
         return Ok(None);
     }
     // Results already made for these exact inputs are reused first (free); what they feed is
     // planned in the next round, from the document with them in place.
     // A preview computes: a cached result is full size, and only a recorded round may apply it.
-    let hits = if only.is_none() { crate::cache::hits(document, canvas, kinds, wanted.iter().copied(), crate::cache::fresh_id)? } else { Vec::new() };
+    if only.is_none() {
+        hits.extend(crate::cache::hits(document, canvas, kinds, wanted.iter().copied(), &BTreeSet::new(), crate::cache::fresh_id)?);
+        hits.truncate(crate::cache::MAX_HITS);
+    }
     if !hits.is_empty() {
         return Ok(Some(LiveJob {
             canvas,
@@ -296,6 +305,7 @@ fn plan(
     // Each wanted node on its own terms: one that can't run yet (nothing connected, or a model
     // upstream with no result) mustn't hold the others back. One walk decides for all (#549).
     let runnable = ready_alone_expanded(&expanded, kinds, &wanted, &stale, &|step| local_step(step, planned, kinds)).unwrap_or_default();
+    let runnable = before_choices(live, kinds, runnable, &stale)?;
     if runnable.is_empty() {
         return Ok(None);
     }
@@ -370,6 +380,67 @@ pub(crate) fn renders_video(kind: &str) -> bool {
 /// Whether nodes of `kind` refresh live: actions, and technique nodes made only of local work.
 fn refreshes(kind: &str, kinds: &Registry) -> bool {
     kind == technique::ID || kinds.get(kind).is_ok_and(|k| k.descriptor().category == Category::Action)
+}
+
+/// Whether the technique node `id` was inlined and runs only local work.
+fn local_technique(expanded: &nodecraft_exec::technique::Expanded<'_>, kinds: &Registry, id: NodeId) -> bool {
+    !expanded.blockers.iter().any(|b| b.node == id)
+        && expanded.inner.iter().filter(|(_, owner)| **owner == id).all(|(inner, _)| {
+            expanded.canvas.nodes().get(inner).is_some_and(|n| {
+                // What is bypassed in the version never runs.
+                bypass::is_on(&expanded.canvas, kinds, n)
+                    || !renders_video(&n.kind) && kinds.get(&n.kind).is_ok_and(|k| k.descriptor().category != Category::Generation)
+            })
+        })
+}
+
+/// Whether `node` of `canvas` is brought up to date by live rounds, so that a result chosen on it has to be
+/// remembered (#1285). A bypassed action isn't while it is bypassed, but is once it is back; what a bypassed
+/// technique runs isn't looked at.
+pub(crate) fn follows(document: &Project, canvas: &Canvas, kinds: &Registry, node: &Node) -> bool {
+    if renders_video(&node.kind) || !refreshes(&node.kind, kinds) {
+        return false;
+    }
+    node.kind != technique::ID
+        || (!bypass::is_on(canvas, kinds, node)
+            && nodecraft_exec::technique::expand(document.canvases(), canvas, kinds).is_ok_and(|expanded| local_technique(&expanded, kinds, node.id)))
+}
+
+/// `runnable` without the cards after a chosen result (#1285) that this round may put out of date by what it
+/// makes before it. They follow once that is there: only then is it known whether the choice stays, and they
+/// are never made from the new and the old together.
+fn before_choices(canvas: &Canvas, kinds: &Registry, mut runnable: BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> Result<BTreeSet<NodeId>, Error> {
+    let held = |node: &Node| !stale.contains(&node.id) && chosen::under(kinds, node).is_some();
+    let mut chosen: BTreeSet<NodeId> = canvas.nodes().values().filter(|node| held(node)).map(|node| node.id).collect();
+    if chosen.is_empty() || runnable.len() < 2 {
+        return Ok(runnable);
+    }
+    let links = nodecraft_exec::planner::Links::of(canvas, kinds)?;
+    let reached = links.after(&runnable);
+    chosen.retain(|id| reached.contains(id));
+    let waiting = links.after(&chosen);
+    runnable.retain(|id| !waiting.contains(id));
+    Ok(runnable)
+}
+
+/// The cards of `canvas`, but for `wanted`, that show a chosen result made from what they read now.
+fn matched(canvas: &Canvas, kinds: &Registry, wanted: &BTreeSet<NodeId>) -> Result<Vec<crate::cache::Hit>, Error> {
+    let mut hasher = None;
+    let mut found = Vec::new();
+    for node in canvas.nodes().values() {
+        if wanted.contains(&node.id) || chosen::under(kinds, node).is_none() || bypass::is_on(canvas, kinds, node) {
+            continue;
+        }
+        let Some(made) = node.history.iter().find(|made| Some(made.id) == node.active && !made.is_partial()) else { continue };
+        let hasher = match &mut hasher {
+            Some(hasher) => hasher,
+            None => hasher.insert(InputHasher::new(canvas, kinds, MAX_QUERY_BYTES)?),
+        };
+        if made.input_hash.is_some() && hasher.hash(canvas, kinds, node.id, &BTreeMap::new())? == made.input_hash {
+            found.push(crate::cache::Hit::Own { node: node.id, generation: made.id });
+        }
+    }
+    Ok(found)
 }
 
 /// Whether every step is a source, an action or structure: nothing that calls a model.

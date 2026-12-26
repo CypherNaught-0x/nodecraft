@@ -220,8 +220,11 @@ impl Namer<'_> {
         for (name, before) in was.params.iter().filter(|(name, _)| !now.params.contains_key(*name)) {
             said.line(format!("Clears {} on {card}, which was {}", self.setting(was, name), shown(before)), true);
         }
-        // What a bypassed card remembers of the cards after it is no setting of its own.
-        let apart = |key: &String| key == nodecraft_nodes::bypass::BYPASS_CONFIG || key == nodecraft_nodes::bypass::SHOWN_CONFIG;
+        // What a bypassed card remembers of the cards after it is no setting of its own, nor is which result was
+        // chosen on a card: that it shows another one is said below.
+        let apart = |key: &String| {
+            [nodecraft_nodes::bypass::BYPASS_CONFIG, nodecraft_nodes::bypass::SHOWN_CONFIG, nodecraft_exec::chosen::CHOSEN_CONFIG].contains(&key.as_str())
+        };
         if was.bypass_switch() != now.bypass_switch() {
             said.line(if now.bypass_switch() { format!("Bypasses {card}, so runs leave it out") } else { format!("Switches bypass off on {card}") }, false);
         }

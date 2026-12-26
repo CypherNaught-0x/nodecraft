@@ -506,6 +506,58 @@ mod techniques {
         assert!(pending(&s, CANVAS, &BTreeMap::new()).unwrap().is_none(), "settled");
     }
 
+    /// It keeps an older result a person chose (#1285); one with a model inside has nothing to remember.
+    #[test]
+    fn a_choice_stays_on_an_action_only_technique_node() {
+        let mut s = placed("text.replace", "text", &[("find", Value::Text("a ".into())), ("replacement", Value::Text("one ".into()))]);
+        settle_all(&mut s);
+        text(&mut s, FEED, "a cow");
+        settle_all(&mut s);
+        s.dispatch("history.previous", &json!({"canvas": CANVAS, "id": PLACED})).unwrap();
+        assert!(!settle(&mut s));
+        assert_eq!(output(&s, PLACED), Some(Value::Text("one dog".into())));
+        text(&mut s, FEED, "a hen");
+        settle_all(&mut s);
+        assert_eq!(output(&s, PLACED), Some(Value::Text("one hen".into())));
+
+        let mut s = placed_with_model();
+        for n in [90, 91] {
+            let generation = json!({"id": nodecraft_types::GenerationId::from_bytes([n; 16]), "outputs": [Value::Text("words".into())], "input_hash": nodecraft_types::Blake3::from_bytes([n; 32])});
+            s.dispatch("run.record", &json!({"canvas": CANVAS, "results": [{"node": PLACED, "generation": generation}]})).unwrap();
+        }
+        s.dispatch("history.previous", &json!({"canvas": CANVAS, "id": PLACED})).unwrap();
+        let canvas = s.document().canvases().get(&CANVAS).unwrap();
+        assert!(!canvas.nodes()[&PLACED].config.contains_key(nodecraft_exec::chosen::CHOSEN_CONFIG));
+        assert!(nodecraft_exec::staleness::stale(canvas, s.kinds()).unwrap().contains(&PLACED));
+    }
+
+    /// One whose result was copied from its twin's is as local: a choice after it is out of date with it (#1285).
+    #[test]
+    fn a_choice_after_a_technique_with_a_copied_result_is_out_of_date_with_it() {
+        let twin = NodeId::from_bytes([51; 16]);
+        let mut s = placed("text.replace", "text", &[("find", Value::Text("a ".into())), ("replacement", Value::Text("one ".into()))]);
+        settle_all(&mut s);
+        // The first makes both results before the twin is there to make its own.
+        for word in ["a cow", "a dog"] {
+            text(&mut s, FEED, word);
+            settle_all(&mut s);
+        }
+        s.dispatch("technique.place", &json!({"canvas": CANVAS, "version": VERSION, "id": twin, "pos": {"x": 600.0, "y": 900.0}})).unwrap();
+        wire(&mut s, 52, FEED, twin, "brief");
+        create(&mut s, AFTER, "text.replace", 900.0);
+        let edge = json!({"id": nodecraft_types::EdgeId::from_bytes([53; 16]), "from": {"node": twin, "port": "swapped"}, "to": {"node": AFTER, "port": "text"}, "order": 0});
+        s.dispatch("edge.connect", &json!({"canvas": CANVAS, "edge": edge})).unwrap();
+        settle_all(&mut s);
+        text(&mut s, FEED, "a cow");
+        settle_all(&mut s);
+        s.dispatch("history.previous", &json!({"canvas": CANVAS, "id": AFTER})).unwrap();
+        assert!(!settle(&mut s));
+        text(&mut s, FEED, "a hen");
+        let canvas = s.document().canvases().get(&CANVAS).unwrap();
+        let stale = nodecraft_exec::staleness::stale(canvas, s.kinds()).unwrap();
+        assert!(stale.contains(&twin) && stale.contains(&AFTER), "{stale:?}");
+    }
+
     #[test]
     fn a_technique_node_with_a_paid_step_stays_out_of_live_updates() {
         let mut s = placed_with_model();

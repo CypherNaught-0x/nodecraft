@@ -288,6 +288,52 @@ fn run_field_and_all_stale_choose_their_own_nodes() {
     assert_eq!(order(&plan), vec![id(2), id(3), id(4)]);
 }
 
+/// Staleness stops at a chosen result (#1285): a run that makes something before it and after it takes it in,
+/// with what is between it and the later one, and nothing else.
+#[test]
+fn a_chosen_result_between_two_steps_runs_too() {
+    let made = |value: &str| Some(Value::Text(value.into()));
+    let mut held = of_kind(3, "text.replace", made("old"));
+    let entry = chosen::entry(held.active.unwrap(), nodecraft_types::Blake3::from_bytes([7; 32]));
+    let mut nodes = vec![text(1, "dawn"), of_kind(2, "test.relay", made("a"))];
+    nodes.extend([held.clone(), of_kind(4, "text.replace", made("b")), of_kind(5, "test.relay", made("c")), of_kind(6, "test.relay", made("d"))]);
+    held.config.insert(chosen::CHOSEN_CONFIG.into(), entry);
+    // 1 → 2 → 3 (chosen) → 4 → 5, and 2 → 5 and 2 → 6.
+    let wires = || {
+        [(1, "out", 2, "in"), (2, "out", 3, "text"), (3, "out", 4, "text"), (4, "out", 5, "in"), (2, "out", 5, "in"), (2, "out", 6, "in")]
+            .into_iter()
+            .zip(100u16..)
+            .map(|((from, out, to, port), e)| wire(e, (from, out), (to, port), u32::from(from == 2 && to == 5)))
+    };
+    let on = |nodes: Vec<Node>| {
+        let mut p = project(nodes, &[]);
+        nodecraft_graph::Changeset::new(wires().collect()).apply(&mut p).unwrap();
+        p
+    };
+    let unmarked = on(nodes.clone());
+    nodes[2] = held;
+    let p = on(nodes);
+    let steps = |p: &Project, mode: &RunMode, asked: &[u8], stale: &[u8]| {
+        order(&ready(plan_run(p.canvases().get(&C).unwrap(), &kinds(), mode, &ids(asked), &ids(stale)).unwrap()))
+    };
+    let all: Vec<NodeId> = [2, 3, 4, 5].map(id).to_vec();
+    assert_eq!(steps(&p, &RunMode::AllStale, &[], &[2, 5]), all);
+    assert_eq!(steps(&p, &RunMode::WithUpstream, &[2, 5], &[]), all, "both ends named");
+    assert_eq!(steps(&p, &RunMode::WithUpstream, &[5], &[2]), all, "one that reads both");
+    // Nothing before it runs, or nothing after it does.
+    assert_eq!(steps(&p, &RunMode::WithUpstream, &[5], &[]), [id(5)]);
+    assert_eq!(steps(&p, &RunMode::AllStale, &[], &[2, 6]), [id(2), id(6)]);
+    // Without a chosen result a fresh card between two named ones is read as it is.
+    assert_eq!(steps(&unmarked, &RunMode::WithUpstream, &[2, 5], &[]), [id(2), id(5)]);
+    let canvas = p.canvases().get(&C).unwrap();
+    assert_eq!(taken_in_with(canvas, &kinds(), &ids(&[5]), &ids(&[2])).unwrap(), ids(&[2, 3, 4, 5]));
+    // One that keeps its result puts nothing after it out of date.
+    let (asked, stale, plain) = (ids(&[2, 5]), BTreeSet::new(), Expanded::plain(canvas));
+    let targets = &nodecraft_types::EMPTY_TARGET_SELECTION;
+    let plan = plan_settled(&plain, &kinds(), &RunMode::WithUpstream, &asked, &ids(&[2, 3]), &stale, targets, &nodecraft_types::NoOptions);
+    assert_eq!(order(&ready(plan.unwrap())), [id(5)]);
+}
+
 #[test]
 fn malformed_requests_are_errors_and_bad_nodes_block() {
     let p = chain();

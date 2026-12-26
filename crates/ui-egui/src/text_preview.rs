@@ -455,7 +455,8 @@ impl Cache {
                 }
                 let reference = Reference { node: node.id, port: port.name.clone() };
                 let output = value(canvas, &kinds, &reference, routing.as_ref().ok());
-                let stale = node.history.iter().find(|g| Some(g.id) == node.active).is_some_and(|g| g.input_hash != hash);
+                let stale = node.history.iter().find(|g| Some(g.id) == node.active).is_some_and(|g| g.input_hash != hash)
+                    && !hash.is_some_and(|now| nodecraft_exec::chosen::holds(&kinds, node, now));
                 limited = !admit(
                     &mut rows,
                     &mut used,

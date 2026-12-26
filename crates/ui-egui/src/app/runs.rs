@@ -1597,7 +1597,7 @@ fn wall_clock_ms() -> Arc<dyn Fn() -> u64 + Send + Sync> {
 /// ones of a kind not installed) whose result is stale or missing; with `workflow`, every
 /// generation and technique card as well; then what they need upstream, and any card with work
 /// between two of them. The engine plans the run itself.
-pub(super) fn whole_roots(session: &Session, canvas: CanvasId, workflow: bool, stale: &BTreeSet<NodeId>) -> Vec<NodeId> {
+pub(super) fn whole_roots(session: &Session, canvas: CanvasId, workflow: bool, stale: &BTreeSet<NodeId>, settings: &ProviderSettings) -> Vec<NodeId> {
     use nodecraft_nodes::Category;
     let Some(on) = session.document().canvases().get(&canvas) else {
         return Vec::new();
@@ -1621,6 +1621,10 @@ pub(super) fn whole_roots(session: &Session, canvas: CanvasId, workflow: bool, s
         let ids: Vec<NodeId> = run.iter().copied().collect();
         run = with_upstream(session, canvas, &ids, stale);
     }
+    // What is after a chosen result (#1285) may be out of date only once a card before it took a cached one.
+    if !workflow && on.nodes().values().any(|node| nodecraft_exec::chosen::under(session.kinds(), node).is_some()) {
+        run.extend(nodecraft_engine::run_cmds::changed_steps(session, canvas, settings).unwrap_or_default());
+    }
     run.into_iter().collect()
 }
 
@@ -1642,6 +1646,9 @@ fn with_upstream(session: &Session, canvas: CanvasId, ids: &[NodeId], stale: &BT
             }
         }
     }
+    // Those that a chosen result between two of them brings in (#1285). A canvas that can't be read has none.
+    let more = nodecraft_exec::planner::taken_in_with(canvas, session.kinds(), &seen, stale).unwrap_or_default();
+    seen.extend(more);
     seen
 }
 

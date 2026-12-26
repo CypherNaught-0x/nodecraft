@@ -97,3 +97,60 @@ fn a_prompt_shows_the_elements_it_mentions() {
     }
     assert!(h.query_by_label_contains("more than one Element has this name").is_some());
 }
+
+/// An Element whose wired picture changed holds two results. Set back to the older one, it stays there
+/// while live rounds go on, isn't marked as out of date, and follows its picture again once that changes
+/// (#1285).
+#[test]
+fn an_element_set_back_to_an_older_picture_stays_there_until_its_picture_changes() {
+    let mut h = with_images();
+    h.state_mut().selection.only(LEFT);
+    h.state_mut().make_element();
+    let hero = canvas(&h).nodes().values().find(|node| node.kind == nodecraft_nodes::element::ID).unwrap().id;
+    let element = |h: &Harness<'static, NodeCraftApp>| canvas(h).nodes()[&hero].clone();
+    let shade = |h: &mut Harness<'static, NodeCraftApp>, shade: u8| {
+        let png = nodecraft_media::encode_png(8, 6, &[shade; 8 * 6 * 4], &Default::default()).unwrap();
+        let canvas = h.state().canvas;
+        let hash = h.state_mut().session.import_asset(&png).unwrap();
+        let asset = nodecraft_types::AssetRef { hash, mime: "image/png".parse().unwrap(), meta: Default::default() };
+        h.state_mut().session.dispatch("node.param_set", &json!({"canvas": canvas, "id": LEFT, "name": "asset", "value": Value::Media(asset)})).unwrap();
+        crate::app::tests::cards_done(h);
+    };
+    crate::app::tests::cards_done(&mut h);
+    shade(&mut h, 60);
+    let made: Vec<_> = element(&h).history.iter().map(|result| result.id).collect();
+    assert_eq!((made.len(), element(&h).active), (2, Some(made[1])));
+    h.state_mut().selection.only(hero);
+    let ctx = h.ctx.clone();
+    h.state_mut().dispatch_navigation(&ctx, "canvas.fit_selection", &json!({})).unwrap();
+    crate::app::tests::pictures(&mut h);
+    h.run();
+    let card = crate::app::tests::card_on_screen(h.state(), hero);
+    let back = h.get_all_by_label("Previous result").map(|arrow| arrow.rect().center()).find(|at| card.contains(*at)).unwrap();
+    let click = |h: &mut Harness<'static, NodeCraftApp>, pos: Pos2| {
+        h.hover_at(pos);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+    };
+    click(&mut h, back);
+    for _ in 0..30 {
+        crate::app::tests::cards_done(&mut h);
+        assert_eq!(element(&h).active, Some(made[0]), "it stays");
+        assert!(h.query_by_label("Stale result: refresh").is_none());
+        assert!(h.query_by_label_contains("An input or a setting changed").is_none());
+    }
+    // With the keyboard, while the card has the focus: forward ends the choice, and back again makes it anew.
+    click(&mut h, crate::app::tests::title_in(card));
+    for (key, shown) in [(egui::Key::ArrowRight, made[1]), (egui::Key::ArrowLeft, made[0])] {
+        h.key_press(key);
+        h.run();
+        crate::app::tests::cards_done(&mut h);
+        assert_eq!(element(&h).active, Some(shown));
+    }
+    shade(&mut h, 200);
+    let now = element(&h);
+    assert_eq!(now.history.len(), 3);
+    assert_eq!(now.active, now.history.last().map(|result| result.id), "it follows its picture");
+}

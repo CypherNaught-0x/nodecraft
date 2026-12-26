@@ -14,6 +14,7 @@
 //! ([`crate::technique`]): their copied nodes run as steps of the run, before the technique
 //! node's own step gives their results back.
 
+use crate::chosen;
 use crate::technique::{Collect, Expanded};
 use nodecraft_graph::{Canvas, ItemTag, Node, Port};
 use nodecraft_nodes::{Category, InputValue, JobSpec, ModeId, PlanCtx, Registry, batch, folder, mention, technique};
@@ -32,7 +33,8 @@ pub enum RunMode {
     /// Exactly the requested nodes; every upstream node outside the run must already have a
     /// result ("can't run yet" otherwise).
     Selected,
-    /// The requested nodes plus every ancestor that is stale or has no result yet.
+    /// The requested nodes plus every ancestor that is stale or has no result yet. A card with a chosen
+    /// result (#1285) between two nodes of the run runs too, with what lies between it and the later one.
     WithUpstream,
     /// Every node in the field; upstream nodes outside it must already have results.
     Field(FieldId),
@@ -287,7 +289,8 @@ pub const MAX_BATCH_CHAIN: usize = 16;
 /// Plan a run. `requested` is used by the modes that take nodes ([`RunMode::takes_nodes`]) and
 /// ignored otherwise. `stale` holds the nodes whose results no longer match their inputs (#75);
 /// it must already include everything downstream of a change, because a fresh ancestor stops
-/// the upstream walk.
+/// the upstream walk. Only past a chosen result (#1285) may it stop: the plan takes that card in when the run
+/// remakes something before it.
 ///
 /// Errors are for malformed requests (unknown node ids, nothing requested, a cyclic canvas); a
 /// well-formed request that can't run yet is [`Planned::Blocked`]. A field, "all stale",
@@ -405,7 +408,7 @@ pub fn plan_waiting(
                     waiting = after;
                     run
                 }
-                _ => graph.with_upstream(requested, stale),
+                _ => graph.with_upstream(requested, settled, stale),
             };
             // Decided before settled nodes are left out: a request whose other nodes all reuse a
             // result is a run with nothing left to do, not a request for these alone.
@@ -415,7 +418,7 @@ pub fn plan_waiting(
             run
         }
         RunMode::Field(field) => canvas.nodes().values().filter(|n| n.field == Some(*field)).map(|n| n.id).collect(),
-        RunMode::AllStale => graph.with_upstream(&stale.iter().copied().filter(|id| canvas.nodes().contains_key(id)).collect(), stale),
+        RunMode::AllStale => graph.with_upstream(&stale.iter().copied().filter(|id| canvas.nodes().contains_key(id)).collect(), settled, stale),
         RunMode::Pending | RunMode::Workflow => {
             let (run, after) = graph.whole(*mode == RunMode::Workflow, stale);
             waiting = after;
@@ -501,6 +504,13 @@ pub fn taken_in_from(canvas: &Canvas, kinds: &Registry, requested: &BTreeSet<Nod
     Ok(graph.links().run_from(requested, &BTreeSet::new(), needs).0)
 }
 
+/// The cards a [`RunMode::WithUpstream`] run of `requested` takes in, whatever stands in its way.
+pub fn taken_in_with(canvas: &Canvas, kinds: &Registry, requested: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> Result<BTreeSet<NodeId>, Error> {
+    let (collects, inner) = (BTreeMap::new(), BTreeMap::new());
+    let graph = Graph::new(canvas, kinds, &nodecraft_types::EMPTY_TARGET_SELECTION, &collects, &inner, &nodecraft_types::NoOptions)?;
+    Ok(graph.with_upstream(requested, &BTreeSet::new(), stale))
+}
+
 /// The `requested` nodes that would each plan [`Planned::Ready`] on their own with
 /// [`RunMode::WithUpstream`] (as [`plan`] plans), every step of that plan passing `accept`.
 ///
@@ -540,7 +550,7 @@ pub fn ready_alone_expanded(
     let canvas: &Canvas = &expanded.canvas;
     let graph = Graph::new(canvas, kinds, &nodecraft_types::EMPTY_TARGET_SELECTION, &expanded.collects, &expanded.inner, &nodecraft_types::NoOptions)?;
     let requested: BTreeSet<NodeId> = requested.iter().copied().filter(|id| canvas.nodes().contains_key(id) && !expanded.inner.contains_key(id)).collect();
-    let run = graph.with_inlined(graph.with_upstream(&requested, stale), stale, &expanded.inner);
+    let run = graph.with_inlined(graph.with_upstream(&requested, &BTreeSet::new(), stale), stale, &expanded.inner);
     let run: BTreeSet<NodeId> = run.into_iter().filter(|id| !graph.resolved_away(*id)).collect();
     let not_inlined: BTreeSet<NodeId> = expanded.blockers.iter().map(|b| b.node).collect();
     let mut state = State::default();
@@ -778,26 +788,45 @@ impl<'a> Graph<'a> {
     /// A [`RunMode::Pending`] or [`RunMode::Workflow`] run (#965) and the nodes it leaves for a
     /// later run: see [`Links::run_of`].
     fn whole(&self, generative: bool, stale: &BTreeSet<NodeId>) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
-        self.links().run_of(self.work(generative, stale), |wanted| self.with_upstream(wanted, stale))
+        self.links().run_of(self.work(generative, stale), |wanted| self.with_upstream(wanted, &BTreeSet::new(), stale))
     }
 
     /// The requested nodes plus ancestors that need a run, walking through ancestors that have
     /// a fresh result no further (their result is used as is). Source nodes are resolved inline
     /// and never become steps unless requested.
-    fn with_upstream(&self, requested: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    ///
+    /// Staleness may stop at a chosen result (#1285). When the run makes something before such a card again
+    /// (so nothing `settled`) and has another after it, the card and what lies between it and that other one
+    /// run too, or the later one would be made from what the run replaces.
+    fn with_upstream(&self, requested: &BTreeSet<NodeId>, settled: &BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
         let mut run = requested.clone();
         // What feeds a bypassed card isn't run for it.
         run.retain(|id| !self.bypassed(*id));
+        let chosen: BTreeSet<NodeId> = self.canvas.nodes().values().filter(|node| chosen::under(self.kinds, node).is_some()).map(|node| node.id).collect();
+        let links = (!chosen.is_empty()).then(|| self.links());
         let mut stack: Vec<NodeId> = run.iter().copied().collect();
-        while let Some(id) = stack.pop() {
-            for up in self.upstream(id) {
-                let Some(node) = self.canvas.nodes().get(&up) else { continue };
-                if self.needs_run(node, stale) && run.insert(up) {
-                    stack.push(up);
+        // Each time round adds a node to the run, so this ends.
+        loop {
+            while let Some(id) = stack.pop() {
+                for up in self.upstream(id) {
+                    let Some(node) = self.canvas.nodes().get(&up) else { continue };
+                    if self.needs_run(node, stale) && run.insert(up) {
+                        stack.push(up);
+                    }
                 }
             }
+            let Some(links) = &links else { return run };
+            let mut between = links.between(&run.difference(settled).copied().collect());
+            between.retain(|id| !run.contains(id));
+            let held: BTreeSet<NodeId> = between.intersection(&chosen).copied().collect();
+            let after = links.after(&held);
+            between.retain(|id| held.contains(id) || after.contains(id));
+            if between.is_empty() {
+                return run;
+            }
+            stack.extend(&between);
+            run.extend(between);
         }
-        run
     }
 
     /// `run` plus the inlined nodes its technique nodes need, whatever the mode: a technique
@@ -1467,7 +1496,7 @@ fn fanned_list(port: &str) -> String {
 /// A partial result (#480) is never used: its node runs again first.
 fn usable_generation(node: &Node) -> Option<&nodecraft_graph::Generation> {
     let active = node.active?;
-    node.history.iter().find(|g| g.id == active).filter(|g| g.outputs.len() == node.outputs.len() && !g.is_partial())
+    node.history.iter().find(|g| g.id == active).filter(|g| chosen::usable(node, g))
 }
 
 /// A source card's value on `port`: what its own plan gives from its current settings, never

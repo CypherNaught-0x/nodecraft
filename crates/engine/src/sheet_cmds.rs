@@ -235,6 +235,7 @@ struct AddParams {
 fn blank_copy(row: &Node, id: NodeId) -> Node {
     let mut copy = row.clone();
     copy.id = id;
+    nodecraft_exec::chosen::clear(&mut copy);
     copy.history.clear();
     copy.active = None;
     copy.tag = None;

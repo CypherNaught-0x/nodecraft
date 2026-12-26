@@ -1,8 +1,12 @@
 //! A node's generation history (#81): choose the active result (the one downstream uses), step
 //! through results, delete one or all of them, and extract one to the canvas as a source node.
 //! History is kept oldest first; every edit is one undo step.
-use crate::commands::{CommandSpec, Context, Effect, invalid, params};
+//!
+//! A card that recomputes by itself would go back at once from an older result to the one it made last, so
+//! choosing one there also records what the card reads now (`nodecraft_exec::chosen`, #1285).
+use crate::commands::{CommandSpec, Context, Effect, Phase, invalid, params};
 use crate::source_grid::{Card, source_card};
+use nodecraft_exec::chosen;
 use nodecraft_graph::{Change, Changeset, Node, Position};
 use nodecraft_types::{CanvasId, Error, ErrorKind, GenerationId, Modality, NodeId, Value};
 use serde::Deserialize;
@@ -71,6 +75,43 @@ fn edit(changes: Vec<Change>, result: Json) -> Effect {
     Effect::Edit { changes: Changeset::new(changes), result, gesture: None }
 }
 
+/// Makes `generation` the active result of `node`, as a person's choice.
+fn choose(c: &Context<'_>, canvas: CanvasId, node: &Node, generation: Option<GenerationId>) -> Vec<Change> {
+    let mut changes = vec![Change::SetActiveGeneration { canvas, id: node.id, generation }];
+    // Whether the command can run doesn't depend on the rest, which hashes what the card reads.
+    if c.phase == Phase::Preview {
+        return changes;
+    }
+    let kept = generation.and_then(|generation| kept(c, canvas, node, generation));
+    if node.config.get(chosen::CHOSEN_CONFIG) != kept.as_ref() {
+        let mut remembers = node.clone();
+        chosen::clear(&mut remembers);
+        remembers.config.extend(kept.map(|kept| (chosen::CHOSEN_CONFIG.to_owned(), kept)));
+        // A card with no room left for it is still given the result.
+        if remembers.validate_payload().is_ok() {
+            changes.insert(0, Change::SetNode { canvas, node: remembers });
+            let fits = Changeset::new(changes.clone()).validate_replay_budget(crate::session::MAX_HISTORY_BYTES.saturating_sub(12)).is_ok();
+            if !fits {
+                changes.remove(0);
+            }
+        }
+    }
+    changes
+}
+
+/// What `node` has to remember to keep `generation`: nothing when that was made from what the card reads
+/// now, when the card doesn't recompute by itself, when the cards after it couldn't use that result, or when
+/// what it reads can't be told.
+fn kept(c: &Context<'_>, canvas: CanvasId, node: &Node, generation: GenerationId) -> Option<Value> {
+    let on = c.document.canvases().get(&canvas)?;
+    let made = node.history.iter().find(|made| made.id == generation && chosen::usable(node, made))?;
+    if !crate::live_actions::follows(c.document, on, c.kinds, node) {
+        return None;
+    }
+    let now = nodecraft_exec::staleness::input_hash(on, c.kinds, node.id).ok()?;
+    (made.input_hash != Some(now)).then(|| chosen::entry(generation, now))
+}
+
 fn select(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     let p: SelectParams = params(value)?;
     let node = node(c, p.canvas, p.id)?;
@@ -81,7 +122,7 @@ fn select(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
         let message = if p.generation.is_some() { "that result is already active" } else { "no result is active" };
         return Err(Error::new(ErrorKind::Conflict, message));
     }
-    Ok(edit(vec![Change::SetActiveGeneration { canvas: p.canvas, id: p.id, generation: p.generation }], json!({"active": p.generation})))
+    Ok(edit(choose(c, p.canvas, node, p.generation), json!({"active": p.generation})))
 }
 
 /// The neighbour `step` places away from the active result (newest when none is active).
@@ -98,7 +139,7 @@ fn step(c: &Context<'_>, value: &Json, newer: bool) -> Result<Effect, Error> {
         .and_then(|index| node.history.get(index))
         .map(|g| g.id)
         .ok_or_else(|| Error::new(ErrorKind::Conflict, if newer { "this is the newest result" } else { "this is the oldest result" }))?;
-    Ok(edit(vec![Change::SetActiveGeneration { canvas: p.canvas, id: p.id, generation: Some(generation) }], json!({"active": generation})))
+    Ok(edit(choose(c, p.canvas, node, Some(generation)), json!({"active": generation})))
 }
 
 fn previous(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
@@ -107,6 +148,12 @@ fn previous(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
 
 fn next(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     step(c, value, true)
+}
+
+/// Drops the choice on `node`, whose chosen result goes.
+fn forgets(canvas: CanvasId, node: &Node) -> Option<Change> {
+    let mut node = node.clone();
+    chosen::clear(&mut node).then_some(Change::SetNode { canvas, node })
 }
 
 /// Deleting the active result makes its newer neighbour active, else its older one.
@@ -119,6 +166,7 @@ fn delete(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if node.active == Some(p.generation) {
         let neighbour = index.checked_add(1).and_then(|i| node.history.get(i)).or_else(|| index.checked_sub(1).and_then(|i| node.history.get(i)));
         active = neighbour.map(|g| g.id);
+        changes.extend(forgets(p.canvas, node));
         changes.push(Change::SetActiveGeneration { canvas: p.canvas, id: p.id, generation: active });
     }
     changes.push(Change::RemoveGeneration { canvas: p.canvas, id: p.id, generation: p.generation });
@@ -132,7 +180,8 @@ fn clear(c: &Context<'_>, value: &Json) -> Result<Effect, Error> {
     if node.history.is_empty() {
         return Err(Error::new(ErrorKind::Conflict, "the node has no results"));
     }
-    let mut changes = Vec::with_capacity(node.history.len().saturating_add(1));
+    let mut changes = Vec::with_capacity(node.history.len().saturating_add(2));
+    changes.extend(forgets(p.canvas, node));
     if node.active.is_some() {
         changes.push(Change::SetActiveGeneration { canvas: p.canvas, id: p.id, generation: None });
     }
@@ -279,7 +328,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: select_schema,
-            params_doc: "{canvas, id: NodeId, generation: GenerationId | null} -> {active}; makes a result the node's active one (what downstream nodes use); null clears it.",
+            params_doc: "{canvas, id: NodeId, generation: GenerationId | null} -> {active}; makes a result the node's active one (what downstream nodes use); null clears it. On a card that updates itself an older result stays until the card's inputs or settings change, or a run names that card alone or starts from it (run.from_here); a run it is only part of uses it.",
             enabled: enabled_select,
             run: select,
         },

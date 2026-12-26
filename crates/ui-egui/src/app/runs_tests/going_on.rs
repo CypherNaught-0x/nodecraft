@@ -470,3 +470,35 @@ fn a_failed_job_whose_card_was_worked_out_live_is_listed_as_finished() {
     shoot(&mut h, "queue-step-worked-out-live.png");
     assert!(h.query_by_label(super::super::queue_panel::SHOW_DETAILS).is_some(), "what happened is still there to read");
 }
+
+/// A result chosen on a local card (#1285) holds back what is after it until the paid card before it takes
+/// the result it has for its old words again: the paid card at the end, which runs then, is one that Run
+/// changed sets a provider up for.
+#[test]
+fn run_changed_sets_up_the_provider_of_a_card_that_a_chosen_result_held_back() {
+    let (mut h, painter) = row(PRICED, false);
+    let says = |h: &mut Harness<'static, NodeCraftApp>, words: &str| {
+        let params = json!({"canvas": C, "id": N, "name": "prompt", "value": Value::Text(words.into())});
+        h.state_mut().session.dispatch("node.param_set", &params).unwrap();
+    };
+    h.state_mut().session.dispatch("node.cache_set", &json!({"canvas": C, "id": N, "enabled": true})).unwrap();
+    for (words, made) in [("A dune", 2), ("A lake", 3)] {
+        says(&mut h, words);
+        ask(&mut h, &[N]);
+        go(&mut h);
+        frames_until(&mut h, |app| idle(app) && results(app, N) == made && results(app, MIDDLE) >= made && app.live.settled());
+    }
+    // The picture that the last card was made from.
+    let first = h.state().session.document().canvases()[&C].nodes()[&MIDDLE].history[0].id;
+    h.state_mut().session.dispatch("history.select", &json!({"canvas": C, "id": MIDDLE, "generation": first})).unwrap();
+    says(&mut h, "A dune");
+    let app = h.state();
+    let stale = nodecraft_exec::staleness::stale(&app.session.document().canvases()[&C], app.session.kinds()).unwrap();
+    assert_eq!(stale, [N].into());
+    let roots = super::super::runs::whole_roots(&app.session, C, false, &stale, &app.provider_settings());
+    assert!(roots.contains(&EDITED), "{roots:?}");
+    h.state_mut().request_whole(RunKind::Changed).unwrap();
+    asked(&mut h);
+    assert_eq!(quoted(&h), [EDITED]);
+    assert_eq!(painter.painted.load(Ordering::SeqCst), 4);
+}

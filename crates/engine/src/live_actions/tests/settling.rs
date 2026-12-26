@@ -7,6 +7,8 @@ use nodecraft_graph::{Edge, Endpoint, Port};
 use nodecraft_nodes::{ModeId, NodeDescriptor, NodeKind, PlanCtx};
 use nodecraft_types::{EdgeId, Modality, ParamSchema, PortType};
 
+mod chosen;
+
 const FIRST: NodeId = NodeId::from_bytes([70; 16]);
 const SECOND: NodeId = NodeId::from_bytes([71; 16]);
 const BATCH: NodeId = NodeId::from_bytes([72; 16]);
@@ -39,8 +41,8 @@ impl NodeKind for Writer {
     }
 }
 
-/// An empty canvas that also knows the model cards.
-fn empty() -> Session {
+/// The builtin kinds and the model cards.
+fn kinds() -> Registry {
     let text = PortType { modality: Modality::Text, many: false };
     let mut kinds = Registry::builtins().unwrap();
     for (id, label, out) in [(MODEL, "Writer", text), (PAINTER, "Painter", PortType { modality: Modality::Image, many: true })] {
@@ -56,9 +58,14 @@ fn empty() -> Session {
             })))
             .unwrap();
     }
+    kinds
+}
+
+/// An empty canvas that also knows the model cards.
+fn empty() -> Session {
     let mut project = Project::new(nodecraft_types::ProjectId::from_bytes([2; 16]), "P").unwrap();
     Change::AddCanvas { canvas: Canvas::new(CANVAS, "C") }.apply(&mut project).unwrap();
-    Session::with_registries(project, crate::commands::Registry::builtins().unwrap(), kinds).unwrap()
+    Session::with_registries(project, crate::commands::Registry::builtins().unwrap(), kinds()).unwrap()
 }
 
 fn node(s: &Session, id: NodeId) -> &nodecraft_graph::Node {
