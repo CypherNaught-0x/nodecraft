@@ -829,7 +829,8 @@ fn template(id: &str) -> (Session, Value) {
         "app.input_set" => json!({"canvas":canvas(),"id":node_id(0x65),"port":"brief","seed":node_id(0x66),"values":[{"type":"text","value":"a fox"}]}),
         "node.describe" => json!({"canvas":canvas(),"id":node_id(1)}),
         "node.options" => json!({"canvas":canvas(),"id":node_id(1),"param":"text"}),
-        "options.refresh" | "options.status" | "models.catalog_refresh" | "models.catalog_status" => json!({}),
+        "options.refresh" | "options.status" | "models.catalog_refresh" => json!({}),
+        "models.catalog_status" => json!({"prices": true}),
         // No fetch service here: the refresh must be refused cleanly.
         "comfy.nodes.refresh" | "comfy.nodes.status" => json!({}),
         "comfy.server.use" => json!({"canvas":canvas(),"id":node_id(7),"server":"studio"}),

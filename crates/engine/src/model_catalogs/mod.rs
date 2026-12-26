@@ -20,12 +20,14 @@
 //! - **What runs them.** Chat on the `litellm` adapter, images on `litellm-images`. Both go to the
 //!   LiteLLM server with its key, never to OpenAI.
 //! - **Cost.** Priced by usage: a run needs the unknown-price consent and is charged what the server
-//!   reports. A price it lists is shown in the model's description and never quoted.
+//!   reports. What it lists a model at ([`ListPrice`]) is shown as that and never quoted, and only for the
+//!   key whose server says it ([`prices`]).
 //!
 //! Nothing here is saved: listed models last as long as the session and are read again at start.
 mod keys;
 mod listing;
 mod price;
+mod prices;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +45,9 @@ use nodecraft_providers::base_url::ServerUrl;
 use nodecraft_providers::secrets::{Account, Secret, SecretStore};
 use nodecraft_providers::{HttpRequest, litellm_images};
 use nodecraft_types::{Error, ErrorKind};
+pub use price::ListPrice;
+pub(crate) use prices::of_card;
+pub use prices::{for_cards, list_price};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -259,6 +264,8 @@ struct Listed {
     known: Vec<Known>,
     /// What was put in the catalog last.
     published: Vec<ModelDescriptor>,
+    /// What each key's server listed them at then.
+    published_prices: Vec<BTreeMap<String, ListPrice>>,
     /// The keys that offer each model in the catalog, by its id, in the order of the sources.
     offers: BTreeMap<String, Vec<Option<String>>>,
 }
@@ -319,10 +326,11 @@ impl Listed {
             let listed = catalog.catalog().models().filter(|model| LISTED_PROVIDERS.contains(&model.provider.as_str()));
             Ok(listed.map(|model| model.id.clone()).collect())
         };
+        let prices: Vec<_> = self.known.iter().map(|known| known.models.as_ref().map(|found| found.prices.clone()).unwrap_or_default()).collect();
         // The same models once more would only make an open model picker start over.
-        if self.published != models || there(session)?.len() != models.len() {
+        if self.published != models || self.published_prices != prices || there(session)?.len() != models.len() {
             session.publish_listed_models(models.clone())?;
-            self.published = models;
+            (self.published, self.published_prices) = (models, prices);
         }
         let there: BTreeSet<String> = there(session)?.into_iter().collect();
         self.offers = offers;
@@ -556,8 +564,20 @@ pub fn last(session: &Session) -> Option<&Report> {
 #[serde(deny_unknown_fields)]
 struct NoParams {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusParams {
+    #[serde(default)]
+    prices: bool,
+}
+
 fn schema() -> Value {
     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": [], "properties": {}})
+}
+
+fn status_schema() -> Value {
+    json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false, "required": [],
+        "properties": {"prices": {"type": "boolean"}}})
 }
 
 fn enabled_refresh(c: &Context<'_>, value: &Value) -> Result<(), Error> {
@@ -574,16 +594,20 @@ fn refresh(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
 }
 
 fn enabled_status(_: &Context<'_>, value: &Value) -> Result<(), Error> {
-    let _: NoParams = params(value)?;
+    let _: StatusParams = params(value)?;
     Ok(())
 }
 
 fn status(c: &Context<'_>, value: &Value) -> Result<Effect, Error> {
-    let _: NoParams = params(value)?;
+    let p: StatusParams = params(value)?;
     if c.phase == Phase::Preview {
         return Ok(Effect::None { result: Value::Null });
     }
-    Ok(Effect::None { result: json!({"last": c.resources.get::<LastRefresh>().map(|last| &last.0)}) })
+    let mut result = json!({"last": c.resources.get::<LastRefresh>().map(|last| &last.0)});
+    if let Some(result) = result.as_object_mut().filter(|_| p.prices) {
+        result.insert("prices".into(), prices::json(c.resources));
+    }
+    Ok(Effect::None { result })
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -603,8 +627,8 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "LiteLLM model list status",
             shortcut: None,
             alternate_shortcuts: &[],
-            input_schema: schema,
-            params_doc: "{} -> {last: {id, configured, text, image, skipped, guessed, left_out, error, pending, sources: [{key: string | null, text, image, skipped, guessed, pending, error}]} | null}; what the last models.catalog_refresh found: models offered by what they make, those of other kinds, those sorted by name, and why a list couldn't be read; under `sources` the same for each key, the main one (null) first. Answers are published as they come: the refresh that returned {pending: N} is done once id is N or more and `pending` is false. A source still `pending` counts what was read from it before.",
+            input_schema: status_schema,
+            params_doc: "{prices?: bool} -> {last: {id, configured, text, image, skipped, guessed, left_out, error, pending, sources: [{key: string | null, text, image, skipped, guessed, pending, error}]} | null, prices?: [{model, key: string | null, text, rates: [{per, price: {currency, micros, text}}]}]}; what the last models.catalog_refresh found: models offered by what they make, those of other kinds, those sorted by name, and why a list couldn't be read; under `sources` the same for each key, the main one (null) first. Answers are published as they come: the refresh that returned {pending: N} is done once id is N or more and `pending` is false. A source still `pending` counts what was read from it before. With `prices: true`, `prices` has what each key's server lists its models at (first 640), `text` in short; a model without one isn't in it. These are the server's own list prices, never quotes: a run is still of unknown price, and no budget goes by them.",
             enabled: enabled_status,
             run: status,
         },

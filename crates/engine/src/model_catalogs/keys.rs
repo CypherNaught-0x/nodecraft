@@ -37,7 +37,7 @@ fn model_of(node: &Node) -> Option<&str> {
 type Choice = Option<String>;
 
 impl Listed {
-    fn source(&self, key: Option<&str>) -> Option<&Known> {
+    pub(super) fn source(&self, key: Option<&str>) -> Option<&Known> {
         self.known.iter().find(|known| known.source.key.as_deref() == key)
     }
 

@@ -3,9 +3,10 @@ use super::*;
 use crate::named_keys::{NamedKey, asked};
 use crate::provider_setup::slot_for;
 use crate::run_cmds::{BudgetState, UsageSnapshot};
+use nodecraft_exec::cost::{Budgets, Charge, UsageEntry, UsageLog};
 use nodecraft_graph::{Canvas, Change, Node, Project};
 use nodecraft_providers::ErrorKind as Wrong;
-use nodecraft_types::{CanvasId, NodeId, ProjectId};
+use nodecraft_types::{CanvasId, Currency, Money, NodeId, ProjectId};
 
 const C: CanvasId = CanvasId::from_bytes([1; 16]);
 const CARD: NodeId = NodeId::from_bytes([2; 16]);
@@ -512,4 +513,164 @@ fn a_restart_finds_the_key_a_card_was_given() {
     let targets = routing.targets();
     let instance = targets.get(CARD, litellm_images::ID).unwrap().instance().unwrap();
     assert_eq!(named_keys::slot_of_instance(litellm_images::ID, instance, &settings).as_deref(), Some("litellm-images@studio"));
+}
+
+/// What a server's entry for an image model says it costs, which decides whose price a card shows.
+fn priced(price: f64) -> Listing {
+    let mut details = listing::Details::default();
+    let info = json!({"data": [{"model_name": "paint", "model_info": {"mode": IMAGE, "output_cost_per_image": price}}]});
+    details.add(&serde_json::to_vec(&info).unwrap(), "model_name", Some("model_info")).unwrap();
+    Listing::Listed(listing::models(&["paint".to_owned()], &details))
+}
+
+/// Stands where an adapter would; it is only ever quoted.
+struct Unsent;
+
+impl nodecraft_providers::Provider for Unsent {
+    fn id(&self) -> &str {
+        litellm_images::ID
+    }
+    fn submit<'a>(&'a self, _: &'a nodecraft_providers::ProviderJob) -> BoxFuture<'a, Result<nodecraft_providers::Submission, ProviderError>> {
+        panic!("nothing runs here")
+    }
+    fn poll<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> BoxFuture<'a, Result<nodecraft_providers::JobProgress, ProviderError>> {
+        panic!("nothing runs here")
+    }
+    fn cancel<'a>(&'a self, _: &'a nodecraft_providers::JobHandle) -> BoxFuture<'a, Result<(), ProviderError>> {
+        panic!("nothing runs here")
+    }
+}
+
+/// Lets the cards on the canvas be quoted.
+fn route(session: &mut Session) {
+    let mut routing = crate::provider_routing::ProviderRouting::new();
+    let provider = routing.bind_default(Arc::new(Unsent)).unwrap();
+    routing.select(CARD, litellm_images::ID, provider.target()).unwrap();
+    session.set_provider_routing(routing).unwrap();
+}
+
+/// The main server lists `paint` at 0.04 USD, the one of the key "studio" at 0.09 USD.
+fn at_two_prices() -> Session {
+    let (mut session, _) = session_of(&with(Some(MAIN), &[("studio", Some(STUDIO))]), &[], Vec::new());
+    let sources = sources(&with(Some(MAIN), &[("studio", Some(STUDIO))]));
+    let read = sources.iter().cloned().zip([0.04, 0.09]).map(|(source, price)| Read { source, listing: priced(price) }).collect();
+    finish(&mut session, 2, Fetched { sources, read });
+    session
+}
+
+fn use_key(session: &mut Session, key: &str) {
+    session.dispatch("provider.key.use", &json!({"canvas": C, "id": CARD, "key": key})).unwrap();
+}
+
+#[test]
+fn a_card_has_the_price_of_the_server_its_key_goes_to() {
+    let mut session = at_two_prices();
+    add(&mut session, CARD, Some("litellm.paint"));
+    route(&mut session);
+    let on_card = |session: &Session| list_price(session, node(session, CARD)).map(|price| price.lines().collect::<Vec<_>>().join(", "));
+    let to_choose =
+        |session: &Session| for_cards(session, &[node(session, CARD)]).remove("litellm.paint").map(|price| price.lines().collect::<Vec<_>>().join(", "));
+    let quoted = |session: &mut Session| {
+        let quote = session.dispatch("run.quote", &json!({"canvas": C, "mode": "selected", "nodes": [CARD]})).unwrap();
+        quote["usual"][0]["listed"]["text"].as_str().map(str::to_owned)
+    };
+    assert_eq!((on_card(&session).as_deref(), to_choose(&session).as_deref()), (Some("0.04 USD per image"), Some("0.04 USD per image")));
+    assert_eq!(quoted(&mut session).as_deref(), Some("0.04 USD per image"));
+    use_key(&mut session, "studio");
+    assert_eq!((on_card(&session).as_deref(), to_choose(&session).as_deref()), (Some("0.09 USD per image"), Some("0.09 USD per image")));
+    assert_eq!(quoted(&mut session).as_deref(), Some("0.09 USD per image"));
+
+    // Cards on both keys have no one price for it.
+    let other = NodeId::from_bytes([3; 16]);
+    add(&mut session, other, Some("litellm.paint"));
+    assert!(for_cards(&session, &[node(&session, CARD), node(&session, other)]).is_empty());
+    assert_eq!(for_cards(&session, &[node(&session, other)]).len(), 1);
+
+    // The list for the CLI, MCP and the control channel names the key of each.
+    assert_eq!(session.dispatch("models.catalog_status", &json!({})).unwrap().get("prices"), None);
+    let all = session.dispatch("models.catalog_status", &json!({"prices": true})).unwrap();
+    let said: Vec<_> = all["prices"].as_array().unwrap().iter().map(|one| (one["model"].as_str(), one["key"].as_str(), one["text"].as_str())).collect();
+    assert_eq!(said, [(Some("litellm.paint"), None, Some("0.04 USD per image")), (Some("litellm.paint"), Some("studio"), Some("0.09 USD per image"))]);
+    assert_eq!(all["prices"][1]["rates"], json!([{"per": "image", "price": {"currency": "USD", "micros": 90_000, "text": "0.09 USD"}}]));
+}
+
+/// A card given the model stays on its named key while that server hasn't answered: its price isn't known,
+/// and the main server's isn't it.
+#[test]
+fn a_server_that_lists_no_price_doesnt_get_anothers() {
+    let settings = with(Some(MAIN), &[("studio", Some(STUDIO))]);
+    let (mut session, _) = session_of(&settings, &[], Vec::new());
+    let mut card = image(&session, CARD, Some("litellm.paint"));
+    card.config.insert(named_keys::KEY_CONFIG.into(), nodecraft_types::Value::Text("litellm:studio".into()));
+    session.dispatch("node.add", &json!({"canvas": C, "node": card})).unwrap();
+    let known = |session: &Session| (list_price(session, node(session, CARD)).is_some(), for_cards(session, &[node(session, CARD)]).len());
+    let [main, studio] = &sources(&settings)[..] else { panic!() };
+    let answer = |session: &mut Session, id, source: &Source, listing| {
+        finish(session, id, Fetched { sources: sources(&settings), read: vec![Read { source: source.clone(), listing }] })
+    };
+    answer(&mut session, 2, main, priced(0.04));
+    assert_eq!(known(&session), (false, 0));
+    answer(&mut session, 3, studio, priced(0.0));
+    assert_eq!(known(&session), (false, 0), "it offers the model, at a price nobody set");
+    // The same models at another price are news.
+    let before = session.generation_catalog_stamp().unwrap();
+    answer(&mut session, 4, studio, priced(0.05));
+    assert_eq!(known(&session), (true, 1));
+    let after = session.generation_catalog_stamp().unwrap();
+    assert!(before != after);
+    answer(&mut session, 5, studio, priced(0.05));
+    assert!(session.generation_catalog_stamp().unwrap() == after, "the same once more isn't");
+}
+
+/// #961 stands: a list price isn't a quote, however well it is known, nor is what the last run cost.
+#[test]
+fn a_listed_price_doesnt_make_a_step_priced_and_any_cap_blocks_it() {
+    let mut session = at_two_prices();
+    add(&mut session, CARD, Some("litellm.paint"));
+    route(&mut session);
+    let mut log = UsageLog::default();
+    let charge = UsageEntry {
+        at_ms: 5,
+        session: "before".into(),
+        node: CARD,
+        provider: litellm_images::ID.into(),
+        instance: None,
+        project: Some(session.document().id()),
+        model: "litellm.paint".into(),
+        cost: Money::new(Currency::USD, 41_200),
+        idempotency_key: format!("nodecraft:{}:0", "ab".repeat(16)),
+        status: Charge::Actual,
+        basis: None,
+        quoted: None,
+    };
+    log.record(charge).unwrap();
+    session.swap_resource(Some(UsageSnapshot(Arc::new(log))));
+    let mut run = json!({"canvas": C, "mode": "selected", "nodes": [CARD]});
+
+    let quote = session.dispatch("run.quote", &run).unwrap();
+    assert_eq!((&quote["complete"], &quote["allowed"], &quote["totals"]), (&json!(false), &json!(true), &json!({})), "{quote}");
+    assert!(quote["steps"][0]["price"].is_null() && quote["steps"][0]["unpriced"].is_string(), "{quote}");
+    assert_eq!(quote["usual"][0]["listed"]["text"], "0.04 USD per image");
+    assert_eq!(quote["usual"][0]["last"], json!({"currency": "USD", "micros": 41_200, "text": "0.0412 USD", "whole": true}));
+    // Its price has to be accepted as one nobody knows.
+    run["accept"] = json!({"token": quote["token"], "amounts": {"USD": 1_000_000}, "partial": false, "unpriced_jobs": 0});
+    assert!(session.dispatch("run.start", &run).is_err());
+
+    let hundred = Some(Money::new(Currency::USD, 100_000_000));
+    let budgets = Budgets::default;
+    for budgets in [
+        Budgets { per_call: hundred, ..budgets() },
+        Budgets { session: hundred, ..budgets() },
+        Budgets { project: hundred, ..budgets() },
+        Budgets { this_project: hundred, ..budgets() },
+        Budgets { launch: hundred, ..budgets() },
+    ] {
+        session.swap_resource(Some(BudgetState { budgets, spent: Default::default() }));
+        run.as_object_mut().unwrap().remove("accept");
+        let quote = session.dispatch("run.quote", &run).unwrap();
+        assert_eq!(quote["allowed"], false, "{quote}");
+        assert!(!quote["blocks"].as_array().unwrap().is_empty(), "{quote}");
+        run["accept"] = json!({"token": quote["token"], "amounts": {"USD": 100_000_000}, "partial": true, "unpriced_jobs": 1});
+        assert!(session.dispatch("run.start", &run).is_err());
+    }
 }

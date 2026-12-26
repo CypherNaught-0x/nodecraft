@@ -365,7 +365,8 @@ undo step. They aren't quoted, run or billed; each output passes on the first wi
 what they read now: the one they showed when they last did, or one that a run gave since. The rules are in [the decision](decisions/2026-12-24-bypassed-cards-and-run-from-here.md).
 
 **A run of unknown price:** `run.quote` says in `usual` what the latest jobs of each model without a
-price cost here. `run.start` takes `accept.stop_at: {CUR: micros}`, the most the run may cost
+price cost here, what the node's own last run cost (`last`) and what its LiteLLM server lists the model at
+(`listed`, #1284). None of them is a price: the step stays unpriced and a budget blocks it. `run.start` takes `accept.stop_at: {CUR: micros}`, the most the run may cost
 altogether: what such jobs turn out to cost counts, and none is sent once it is reached or likely to
 be passed. It never raises a budget. A job left out fails with "the run stopped at its limit"; quote
 the same cards again and accept to run only what is missing. For a card that makes several variations,
@@ -411,7 +412,9 @@ bridge to the desktop app it works, while the standalone CLI reports it unavaila
 settings and those of the named LiteLLM keys offer and returns `{pending: id}`; `models.catalog_status`
 says how many they offer for text and image cards and what went wrong, in all and for each key under
 `last.sources` (`key` is `null` for the main one). Answers come server by server: a refresh is done
-once `last.id` has reached its id and `last.pending` is false. They are `litellm.<name>` models from then
+once `last.id` has reached its id and `last.pending` is false. With `{prices: true}` the status also has the
+list prices: `prices: [{model, key, text, rates: [{per, price}]}]`, one entry for each key whose server gives
+one. They are what the server lists, not quotes; a model without an entry has no price there. They are `litellm.<name>` models from then
 on. Giving a card one that its key doesn't offer also records a key that does, as `provider.key.use` would; a run of a
 card whose key doesn't offer its model is refused with a `[provider_key]` reason (#1282). As with option
 lists, only the desktop app reads them on request.

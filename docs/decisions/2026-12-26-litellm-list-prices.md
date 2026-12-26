@@ -1,0 +1,29 @@
+## 2026-12-26 · LiteLLM's list prices are shown, and stay out of quotes (#1284)
+
+A model of a LiteLLM server said "Usage based" and its card "Price not known", also where the server lists a
+price. Only text models had theirs, in the description.
+
+- **A list price is something to go by, not a price.** Quotes, caps and budgets stay as decided in #961: the
+  step is unpriced, any cap blocks it, and a run needs the unknown-price consent. A server may charge
+  something else than it lists, and per token nobody knows the amount beforehand. So the words are "listed"
+  and "List price", and the button keeps "Price not known".
+- **What is read.** Per image, per image token in and out, per text token in and out, and per image of a
+  size (`_1K`, `_2K` and so on). `input_cost_per_image` alone on an image model is the price of an image made:
+  that is how LiteLLM's own price list uses it. Prices per pixel, for batch, flex and priority service and
+  for cached input aren't shown; the first says nothing without a size, the others don't hold for these runs.
+- **Zero means that nobody entered a price.** LiteLLM lists 0 for a self-hosted model without one, so it is left out and never
+  called free. Text, negative and absurd values (above 1,000 USD an image or 10,000 USD per million tokens)
+  are ignored as well. None of them hides the model. A number written as text counted for text
+  models before; it no longer does.
+- **One deployment's prices.** A name may stand for several deployments. The first that lists a price is
+  shown whole, never a mix.
+- **Prices belong to a key, not to the model.** Models are one entry for all keys
+  ([decision](2026-12-26-litellm-models-of-named-keys.md)), but their servers may list different prices. So
+  they are kept beside the catalog, by server, and no longer in the description. A card shows that of
+  the key it runs on, the picker that of the key the card would get with the model, and nothing where the
+  chosen cards' servers disagree or a key's server hasn't answered.
+- **The last run is the card's own**, on the model and key it has now, all its jobs together, from the usage log. It is said as
+  "at least" when some of them didn't report a cost, and not at all when none did or while the next run goes on and has no
+  earlier one. A run that failed without a charge isn't in the log, so the one before it counts.
+- **The CLI, MCP and the control channel** have the same: `models.catalog_status {prices: true}` lists the prices with
+  their keys, and `run.quote` gives `listed` and `last` in `usual`.
