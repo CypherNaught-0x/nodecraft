@@ -30,7 +30,9 @@ and messages capped at the protocol's `MAX_FRAME_BYTES`. The UI thread never wai
 network: each frame it takes what came, settles the session and hands over what to send.
 
 - When the connection drops, the project stays open and editable. The thread tries again after
-  1 s, doubling to at most 30 s, and the chip says *Reconnecting…*.
+  1 s, doubling to at most 30 s, and the chip says *Reconnecting…*. It says so until the relay
+  has answered the new connection's hello: one that takes the connection and is full, or says
+  nothing, is still away, and hasn't heard what was changed about links.
 - Each connection has a number. Frames the app made for an earlier connection are dropped, so
   the next connection always starts with its hello, which catches both sides up.
 - A quiet relay is pinged every 10 s. If nothing at all comes back for 30 s, the connection is

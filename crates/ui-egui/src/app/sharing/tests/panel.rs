@@ -581,7 +581,7 @@ fn stopping_with_links_asks_and_can_take_them_back() {
 #[test]
 fn links_changed_while_the_relay_is_away_say_when_they_count() {
     let hush = Arc::new(AtomicBool::new(false));
-    let (relay, _) = relay_that(0, Arc::clone(&hush));
+    let (relay, peers) = relay_that(0, Arc::clone(&hush));
     let mut h = owner(&relay);
     let (id, _) = make(&mut h, "Ana", "edit", None);
     hush.store(true, Ordering::SeqCst);
@@ -591,6 +591,14 @@ fn links_changed_while_the_relay_is_away_say_when_they_count() {
     press(&mut h, "Options for the link for Ana");
     answer(&mut h, Is::Button, "Revoke…");
     h.get_by_label_contains("until it is, the link still works");
+    // The next try gets through to a relay that takes the connection and says nothing: it is still
+    // away, and the question stays as it is, with its answers where they were.
+    let asked = h.get_by_role_and_label(Is::Button, "Revoke link").rect();
+    wait(&mut h, &mut [], "the next try", |_, _| peers.lock().unwrap().1.keys().any(|peer| *peer > 0));
+    h.run_steps(20);
+    assert_eq!(chip(h.state()), "Reconnecting…");
+    h.get_by_label_contains("until it is, the link still works");
+    assert_eq!(h.get_by_role_and_label(Is::Button, "Revoke link").rect(), asked);
     answer(&mut h, Is::Button, "Revoke link");
     assert!(!sharing(&h).link_keys.contains_key(&id));
     let at = h.get_by_role_and_label(Is::Button, "Stop sharing").rect().center();
