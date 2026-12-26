@@ -66,7 +66,7 @@ impl Http for Server {
 }
 
 /// The app with settings in `dir` and a fetch thread over the fixture server.
-fn app(dir: &std::path::Path, asked: Arc<Mutex<Vec<String>>>) -> Harness<'static, NodeCraftApp> {
+pub(in crate::app) fn app(dir: &std::path::Path, asked: Arc<Mutex<Vec<String>>>) -> Harness<'static, NodeCraftApp> {
     gated_app(dir, asked, Arc::default())
 }
 
