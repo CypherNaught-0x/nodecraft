@@ -755,7 +755,7 @@ impl NodeCraftApp {
         if unsaid {
             let resumes = self.sharing.as_ref().is_some_and(|sharing| sharing.last.is_some());
             let then = if resumes { "It will once you resume sharing." } else { "Links you revoked just now may still work there." };
-            self.notice = self.notices.warning(format!("The relay wasn't reached, so it doesn't know what you last changed about links. {then}"));
+            self.notice = self.notices.warning(format!("The relay doesn't know what you last changed about links. {then}"));
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(missing) = left {
@@ -863,7 +863,7 @@ impl NodeCraftApp {
                 match event {
                     // The relay forgets links while the room is empty; each connection tells it again.
                     Event::Connected(_) => live.worker.queue(desk.links.again())?,
-                    // Only now has it heard any of that.
+                    // One that never answers hasn't heard any of that.
                     Event::Answered(n) => {
                         live.state = State::Connected(n);
                         live.links_unsaid = false;
