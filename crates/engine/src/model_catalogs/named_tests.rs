@@ -594,6 +594,27 @@ fn a_card_has_the_price_of_the_server_its_key_goes_to() {
     assert_eq!(all["prices"][1]["rates"], json!([{"per": "image", "price": {"currency": "USD", "micros": 90_000, "text": "0.09 USD"}}]));
 }
 
+/// A card whose key stopped offering its model keeps that key when the model is chosen once more, so the
+/// price at another server isn't its price.
+#[test]
+fn the_model_a_card_has_isnt_shown_at_a_price_it_wont_get() {
+    let mut session = at_two_prices();
+    add(&mut session, CARD, Some("litellm.paint"));
+    use_key(&mut session, "studio");
+    let settings = with(Some(MAIN), &[("studio", Some(STUDIO))]);
+    let studio = sources(&settings)[1].clone();
+    let listing = Listing::Listed(listing::models(&["other".to_owned()], &listing::Details::default()));
+    finish(&mut session, 3, Fetched { sources: sources(&settings), read: vec![Read { source: studio, listing }] });
+    assert!(list_price(&session, node(&session, CARD)).is_none());
+    assert!(!for_cards(&session, &[node(&session, CARD)]).contains_key("litellm.paint"));
+    // Any other card would get the key that offers it.
+    let other = NodeId::from_bytes([3; 16]);
+    let mut card = image(&session, other, None);
+    card.config.insert(named_keys::KEY_CONFIG.into(), nodecraft_types::Value::Text("litellm:studio".into()));
+    session.dispatch("node.add", &json!({"canvas": C, "node": card})).unwrap();
+    assert!(for_cards(&session, &[node(&session, other)]).contains_key("litellm.paint"));
+}
+
 /// A card given the model stays on its named key while that server hasn't answered: its price isn't known,
 /// and the main server's isn't it.
 #[test]

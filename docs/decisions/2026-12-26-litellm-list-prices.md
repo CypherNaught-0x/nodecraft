@@ -9,21 +9,29 @@ price. Only text models had theirs, in the description.
   and "List price", and the button keeps "Price not known".
 - **What is read.** Per image, per image token in and out, per text token in and out, and per image of a
   size (`_1K`, `_2K` and so on). `input_cost_per_image` alone on an image model is the price of an image made:
-  that is how LiteLLM's own price list uses it. Prices per pixel, for batch, flex and priority service and
+  that is how LiteLLM's own price list uses it, for some models with the same per pixel in `input_cost_per_pixel`. Prices per pixel, for batch, flex and priority service and
   for cached input aren't shown; the first says nothing without a size, the others don't hold for these runs.
 - **Zero means that nobody entered a price.** LiteLLM lists 0 for a self-hosted model without one, so it is left out and never
   called free. Text, negative and absurd values (above 1,000 USD an image or 10,000 USD per million tokens)
   are ignored as well. None of them hides the model. A number written as text counted for text
   models before; it no longer does.
+- **To the nearest micro-dollar.** Charges are rounded up; a list price is only shown, and rounding up made
+  1.6000000000000001e-06 a token, what a division leaves behind, 1.600001 USD per million. What isn't zero is never shown as less than
+  0.000001 USD.
 - **One deployment's prices.** A name may stand for several deployments. The first that lists a price is
   shown whole, never a mix.
 - **Prices belong to a key, not to the model.** Models are one entry for all keys
   ([decision](2026-12-26-litellm-models-of-named-keys.md)), but their servers may list different prices. So
   they are kept beside the catalog, by server, and no longer in the description. A card shows that of
-  the key it runs on, the picker that of the key the card would get with the model, and nothing where the
+  the key it runs on, the picker that of the key the card would get with the model (its own key for the model it has already, which it keeps), and nothing where the
   chosen cards' servers disagree or a key's server hasn't answered.
 - **The last run is the card's own**, on the model and key it has now, all its jobs together, from the usage log. It is said as
-  "at least" when some of them didn't report a cost, and not at all when none did or while the next run goes on and has no
-  earlier one. A run that failed without a charge isn't in the log, so the one before it counts.
-- **The CLI, MCP and the control channel** have the same: `models.catalog_status {prices: true}` lists the prices with
-  their keys, and `run.quote` gives `listed` and `last` in `usual`.
+  "at least" when some of them didn't report a cost, and not at all when none did. While a run goes on, the one before it is the last: the run host tells the
+  session which runs of which steps aren't done, so that MCP and the control channel don't take a part for the whole either. A run that failed without a charge isn't in the log, so the one before it counts.
+- **Only where the price isn't known.** A card whose price is known doesn't say them while that is worked out
+  again either, or it would grow and shrink with every edit. What to expect is what came of it last time with this
+  model, or else whether the model is billed by usage.
+- **The CLI, MCP and the control channel** have the list prices too: `models.catalog_status {prices: true}` lists them with
+  their keys, and `run.quote` gives `listed` in `usual`, and `last`. `nodecraft-cli quote` prints the list price alone: the
+  last run is known only where the usage log is, in the app and so over the bridge and the control channel. The CLI
+  reads totals of what other programs spent, not their logs, and a log beside them would count everything twice.

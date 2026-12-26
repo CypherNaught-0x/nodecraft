@@ -1,5 +1,5 @@
 //! What a LiteLLM server lists its models at, read from its price entries (USD per token or per image)
-//! into exact amounts without floating point. It is the server's own bookkeeping: it is shown, and
+//! into amounts to the nearest micro-dollar, without floating point. It is the server's own bookkeeping: it is shown, and
 //! never makes a quote (docs/decisions/2026-12-26-litellm-list-prices.md).
 use nodecraft_exec::cost::format_money;
 use nodecraft_types::{Currency, Money};
@@ -65,6 +65,11 @@ impl ListPrice {
         })
     }
 
+    /// [`Self::headline`] in words, or else every rate: a price is never without words.
+    fn short(&self) -> String {
+        self.headline().map_or_else(|| self.lines().collect::<Vec<_>>().join(", "), |parts| parts.join(" "))
+    }
+
     /// Every rate, a line each.
     pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
         self.0.iter().map(|(of, price)| format!("{} per {}", format_money(*price), of.words()))
@@ -72,7 +77,7 @@ impl ListPrice {
 
     pub(crate) fn json(&self) -> Value {
         let rates: Vec<Value> = self.0.iter().map(|(of, price)| json!({"per": of.words(), "price": crate::run_cmds::money(*price)})).collect();
-        json!({"text": self.headline().map(|parts| parts.join(" ")), "rates": rates})
+        json!({"text": self.short(), "rates": rates})
     }
 }
 
@@ -82,6 +87,8 @@ pub(super) struct Rates {
     rates: Vec<(Of, Money)>,
     /// It has a price per pixel, which isn't shown: it says nothing without a size.
     by_pixel: bool,
+    /// That is one of the image made.
+    made_by_pixel: bool,
 }
 
 impl Rates {
@@ -102,8 +109,9 @@ impl Rates {
             ])
             .filter_map(|(of, price)| Some((of, price?)))
             .collect();
-        let by_pixel = ["input_cost_per_pixel", "output_cost_per_pixel"].iter().any(|field| info.get(field).and_then(Value::as_f64).is_some_and(|n| n > 0.0));
-        Self { rates, by_pixel }
+        let pixel = |field: &str| info.get(field).and_then(Value::as_f64).is_some_and(|n| n > 0.0);
+        let made_by_pixel = pixel("output_cost_per_pixel");
+        Self { rates, by_pixel: made_by_pixel || pixel("input_cost_per_pixel"), made_by_pixel }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -120,8 +128,9 @@ impl Rates {
     pub(super) fn of_images(&self) -> Option<ListPrice> {
         let mut rates = self.rates.clone();
         let output = |of: &Of| matches!(of, Of::Image | Of::Sized(_) | Of::ImageTokens);
-        // LiteLLM's older entries have the price of an image made in `input_cost_per_image`, and then no other.
-        if !self.by_pixel && !rates.iter().any(|(of, _)| output(of)) {
+        // LiteLLM's older entries have the price of an image made in `input_cost_per_image`, some with the same
+        // by pixel in `input_cost_per_pixel`, and then none for what comes out.
+        if !self.made_by_pixel && !rates.iter().any(|(of, _)| output(of)) {
             for (of, _) in rates.iter_mut().filter(|(of, _)| *of == Of::InputImage) {
                 *of = Of::Image;
             }
@@ -153,7 +162,9 @@ fn decimal(text: &str) -> Option<(u128, i32)> {
     (-60..=30).contains(&power).then_some((mantissa, power))
 }
 
-/// The price of 10^`scale` units that cost `value` USD each, rounded up to a micro-dollar. `None` for
+/// The price of 10^`scale` units that cost `value` USD each, to the nearest micro-dollar and at least one:
+/// it is only shown, and what is left of a division in floating point (1.6000000000000001e-06) is no part
+/// of it. `None` for
 /// what is no price: anything but a JSON number, nothing, less than nothing, and more than `most`.
 fn amount(value: &Value, scale: i32, most: u128) -> Option<Money> {
     let Value::Number(number) = value else { return None };
@@ -164,7 +175,12 @@ fn amount(value: &Value, scale: i32, most: u128) -> Option<Money> {
     let micros = if shift >= 0 {
         mantissa.checked_mul(ten(shift)?)?
     } else {
-        ten(shift.checked_neg()?).map_or(u128::from(mantissa > 0), |divisor| mantissa.div_ceil(divisor))
+        let nearest = |divisor: u128| {
+            let (whole, rest) = (mantissa.checked_div(divisor)?, mantissa.checked_rem(divisor)?);
+            whole.checked_add(u128::from(rest >= divisor.saturating_sub(rest)))
+        };
+        // Past what divides it is next to nothing.
+        ten(shift.checked_neg()?).and_then(nearest).unwrap_or_default().max(u128::from(mantissa > 0))
     };
     if micros == 0 || micros > most {
         return None;
@@ -210,6 +226,9 @@ mod tests {
         assert!(both.1.contains(&"0.02 USD per input image".to_owned()));
         assert_eq!(image(json!({"input_cost_per_image": 0.02, "output_cost_per_pixel": 1e-08})), (None, vec!["0.02 USD per input image".to_owned()]));
         assert_eq!(image(json!({"input_cost_per_pixel": 1e-08})), (None, vec![]), "a price per pixel says nothing without a size");
+        // As LiteLLM's own list has `medium/1024-x-1024/gpt-image-1`: both are of the image made.
+        let sized = json!({"input_cost_per_image": 0.042, "input_cost_per_pixel": 4.005_432_1e-08, "output_cost_per_pixel": 0.0, "mode": "image_generation"});
+        assert_eq!(image(sized), (Some("0.042 USD per image".into()), vec!["0.042 USD per image".to_owned()]));
     }
 
     #[test]
@@ -222,6 +241,8 @@ mod tests {
             "not free to read"
         );
         assert_eq!(text(json!({"input_cost_per_token": 1e-5})), None);
+        let read_only = Rates::read(&json!({"input_cost_per_token": 1e-5})).of_text(false).unwrap();
+        assert_eq!(read_only.json()["text"], "10.00 USD per 1M text input tokens", "programs always get words");
         let sees = json!({"input_cost_per_token": 1e-6, "output_cost_per_token": 1e-5, "input_cost_per_image": 0.002, "output_cost_per_image": 0.04});
         assert_eq!(says(Rates::read(&sees).of_text(true)).1.len(), 3, "what an image it doesn't make costs is left out");
         assert_eq!(says(Rates::read(&sees).of_text(false)).1.len(), 2);
@@ -262,13 +283,20 @@ mod tests {
     }
 
     #[test]
-    fn amounts_are_exact_and_rounded_up() {
+    fn amounts_are_to_the_nearest_micro_dollar_and_never_nothing() {
         let cents = |value: Value| amount(&value, 0, MOST_PER_IMAGE).map(|money| money.micros);
         assert_eq!(cents(json!(0.0349)), Some(34_900));
-        assert_eq!(cents(json!(0.002_857_143)), Some(2_858));
+        assert_eq!(cents(json!(0.002_857_143)), Some(2_857));
+        assert_eq!(cents(json!(0.000_002_5)), Some(3));
         assert_eq!(cents(json!(1e-12)), Some(1));
         assert_eq!(cents(json!(5e-324)), None, "further down than any price goes");
         assert_eq!(cents(json!(2)), Some(2_000_000));
+        let million = |value: Value| amount(&value, 6, MOST_PER_MILLION).map(|money| money.micros);
+        // What dividing by a million leaves behind.
+        assert_eq!(
+            [1.6000000000000001e-6, 3.2000000000000003e-6, 3.0000000000000004e-5].map(|rate| million(json!(rate))),
+            [Some(1_600_000), Some(3_200_000), Some(30_000_000)]
+        );
         assert_eq!(amount(&json!(1e-50), 6, MOST_PER_MILLION).map(|money| money.micros), Some(1));
     }
 }

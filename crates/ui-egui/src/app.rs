@@ -2431,6 +2431,7 @@ impl NodeCraftApp {
                     move |ui: &egui::Ui, area: Rect| card_states::sketch(ui, tiles, previews, node.id, picture, area, zoom, t)
                 });
                 let bypassed = nodecraft_nodes::bypass::is_on(canvas, kinds, node);
+                let unpriced = self.prices.unknown(node, models);
                 let result = card::show(
                     card_ui,
                     &self.view,
@@ -2471,8 +2472,8 @@ impl NodeCraftApp {
                             _ => None,
                         }),
                         price: self.prices.shown(node.id),
-                        listed_price: nodecraft_engine::model_catalogs::list_price(&self.session, node),
-                        last_cost: self.prices.last(node.id),
+                        listed_price: if unpriced { nodecraft_engine::model_catalogs::list_price(&self.session, node) } else { None },
+                        last_cost: self.prices.last(node.id).filter(|_| unpriced),
                         status: &status,
                         sketch: sketch.as_mut().map(|sketch| sketch as card::Sketch<'_>),
                         mode: schema.and_then(|cached| cached.mode.as_ref()),

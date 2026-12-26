@@ -576,7 +576,8 @@ Further out it is a poster. See the decisions on
     there is said above the row: that no mode takes what is wired in, the variations where their counter had no room, several images for each request, reused results, one seed for all variations,
     Elements and mentions. Where the price isn't known, so is what there is to go by: **Last run cost 0.0412 USD**
     ("at least" where not every job said), and **List price 30.00 USD per 1M image tokens** from a LiteLLM server.
-    The button still says **Price not known**.
+    The button still says **Price not known**. A card whose price is known never says them, not even while it is
+    worked out again after an edit: its height stays.
 - **The price** on the run button is the one the confirmation will ask for, and says how
   sure it is: **0.04 USD est.**, **up to 0.08 USD**, **0.04 USD so far**, **Free**, or **Price not known**.
   **Free** is said wherever a price is, in **Run changed**, the question and the queue as well, and only where the whole price is known to be nothing.

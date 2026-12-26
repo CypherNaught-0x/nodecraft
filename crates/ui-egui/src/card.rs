@@ -307,8 +307,8 @@ pub struct CardView<'a> {
     pub model: Option<&'a str>,
     /// What a run of the card costs, as far as it is known (`app/price_cache.rs`).
     pub price: crate::controls::Price<'a>,
-    /// What the server it runs on lists its model at, and what its last run cost: something to go by where
-    /// the price isn't known.
+    /// What the server it runs on lists its model at, and what its last run cost: something to go by, given
+    /// only where the price isn't known or, while it is worked out, isn't expected to be.
     pub listed_price: Option<&'a nodecraft_engine::model_catalogs::ListPrice>,
     pub last_cost: Option<nodecraft_engine::run_cmds::LastCost>,
     /// What the card says about its run and its result (`app/card_states.rs`).

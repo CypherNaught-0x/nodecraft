@@ -188,6 +188,8 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
         n => format!("{n} steps:\n"),
     });
     let up_to = strings("up_to");
+    // It has the steps without a price, in their order. All of a Technique go by its own id.
+    let mut usual = quote["usual"].as_array().into_iter().flatten().peekable();
     for step in steps {
         let price = match (step["price"]["text"].as_str(), step["unpriced"].as_str()) {
             (Some(text), _) if step["node"].as_str().is_some_and(|node| up_to.iter().any(|id| id == node)) => format!("up to {text}"),
@@ -197,12 +199,9 @@ pub fn quote_text(session: &Session, canvas: CanvasId, quote: &Value) -> String 
         };
         out.push_str(&format!("  {}  {price}\n", name(&step["node"])));
         // Something to go by, never this run's price.
-        let known = quote["usual"].as_array().into_iter().flatten().find(|known| step["price"].is_null() && known["node"] == step["node"]);
-        if let Some(last) = known.and_then(|known| known["last"]["text"].as_str()) {
-            let least = if known.is_some_and(|known| known["last"]["whole"] == true) { "" } else { "at least " };
-            out.push_str(&format!("    its last run cost {least}{last}\n"));
-        }
-        if let Some(listed) = known.and_then(|known| known["listed"]["text"].as_str()) {
+        let models: Vec<_> = step["models"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let same = |known: &&Value| step["unpriced"].is_string() && known["node"] == step["node"] && known["model"] == models.join("+");
+        if let Some(listed) = usual.next_if(same).and_then(|known| known["listed"]["text"].as_str()) {
             out.push_str(&format!("    your LiteLLM server's list price, not a quote: {listed}\n"));
         }
     }
@@ -332,16 +331,36 @@ mod tests {
     fn a_step_without_a_price_says_what_is_known_and_the_total_stays_unknown() {
         let session = Session::new(project(1, "")).unwrap();
         let mut quote = json!({
-            "steps": [{"node": NODE, "price": null, "unpriced": "usage based"}], "steps_total": 1, "totals": {}, "complete": false, "allowed": true,
-            "usual": [{"node": NODE, "listed": {"text": "0.04 USD per image"}, "last": {"text": "0.0412 USD", "whole": true}}],
+            "steps": [{"node": NODE, "models": ["litellm.paint"], "price": null, "unpriced": "usage based"}], "steps_total": 1, "totals": {},
+            "complete": false, "allowed": true, "usual": [{"node": NODE, "model": "litellm.paint", "listed": {"text": "0.04 USD per image"}, "last": null}],
         });
         let text = quote_text(&session, CANVAS, &quote);
-        assert!(text.contains("    its last run cost 0.0412 USD\n    your LiteLLM server's list price, not a quote: 0.04 USD per image\n"), "{text}");
+        assert!(text.contains("    your LiteLLM server's list price, not a quote: 0.04 USD per image\n"), "{text}");
         assert!(text.contains("Total: Unknown price\n"), "{text}");
-        quote["usual"][0]["last"]["whole"] = json!(false);
-        assert!(quote_text(&session, CANVAS, &quote).contains("its last run cost at least 0.0412 USD\n"));
-        quote["usual"] = json!([{"node": NODE, "listed": null, "last": null}]);
-        assert!(!quote_text(&session, CANVAS, &quote).contains("cost"));
+        quote["usual"][0]["listed"] = Value::Null;
+        assert!(!quote_text(&session, CANVAS, &quote).contains("list price"));
+    }
+
+    /// The steps inside a Technique all go by its id.
+    #[test]
+    fn each_step_of_a_technique_has_the_list_price_of_its_own_model() {
+        let session = Session::new(project(1, "")).unwrap();
+        let step = |model: &str, unpriced: Value| json!({"node": NODE, "models": [model], "price": null, "unpriced": unpriced});
+        let usual = |model: &str, listed: Value| json!({"node": NODE, "model": model, "listed": listed});
+        let quote = json!({
+            "steps": [step("local.free", Value::Null), step("litellm.write", json!("usage based")), step("fal.other", json!("usage based")),
+                step("litellm.paint", json!("usage based"))],
+            "steps_total": 4, "totals": {}, "complete": false, "allowed": true,
+            "usual": [usual("litellm.write", json!({"text": "2.50 / 10.00 USD per 1M tokens in / out"})), usual("fal.other", Value::Null),
+                usual("litellm.paint", json!({"text": "0.04 USD per image"}))],
+        });
+        let text = quote_text(&session, CANVAS, &quote);
+        let lines: Vec<_> = text.lines().skip(1).map(|line| line.rsplit(": ").next().unwrap_or_default().trim()).collect();
+        assert!(
+            lines[0].ends_with("free") && lines[1..5] == ["usage based", "2.50 / 10.00 USD per 1M tokens in / out", "usage based", "usage based"],
+            "{text}"
+        );
+        assert_eq!(lines[5], "0.04 USD per image", "{text}");
     }
 
     #[test]

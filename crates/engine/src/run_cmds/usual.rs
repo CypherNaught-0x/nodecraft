@@ -12,6 +12,7 @@ use nodecraft_graph::{Canvas, Node};
 use nodecraft_types::{Currency, Money, NodeId, ProjectId, ProviderInstanceId};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// How many of a model's latest charges are looked at.
 const LATEST: usize = 20;
@@ -77,6 +78,37 @@ impl Asked {
     }
 }
 
+/// The runs of the open project's steps that aren't done, so that what they have cost so far isn't taken for
+/// what a run cost. A host resource; without one nothing runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StillGoing(Arc<Going>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Going {
+    /// Steps with jobs that haven't ended, each with the run those are charged to.
+    pub(crate) steps: BTreeSet<(NodeId, [u8; 16])>,
+    /// Runs with a job of which only the Technique it is in is known, not the step.
+    pub(crate) runs: BTreeSet<[u8; 16]>,
+}
+
+impl Going {
+    fn has(&self, step: NodeId, run: [u8; 16]) -> bool {
+        self.runs.contains(&run) || self.steps.contains(&(step, run))
+    }
+
+    /// Has `session` know it. Every frame asks, so nothing changes where it is known already.
+    pub(crate) fn publish(self, session: &mut Session) {
+        if session.resource::<StillGoing>().map_or(self != Self::default(), |known| *known.0 != self) {
+            session.swap_resource(Some(StillGoing(Arc::new(self))));
+        }
+    }
+}
+
+/// What [`last_costs`] leaves out now.
+pub fn still_going(session: &Session) -> StillGoing {
+    session.resource::<StillGoing>().cloned().unwrap_or_default()
+}
+
 /// What the cards of a canvas would be asked of now, which decides whose charges [`last_costs`] counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LastAsked(BTreeMap<NodeId, Asked>);
@@ -86,9 +118,10 @@ pub fn last_asked(session: &Session, canvas: &Canvas) -> LastAsked {
     LastAsked(canvas.nodes().values().filter_map(|node| Some((node.id, Asked::of(&session.resources, node)?))).collect())
 }
 
-/// What the last run of each card cost, for those where it said so. It says nothing of what the next one will.
+/// What the last run of each card cost, for those where it said so. One that still goes on isn't the last
+/// yet: the one before it is. It says nothing of what the next one will.
 pub fn last_costs(session: &Session, asked: &LastAsked) -> BTreeMap<NodeId, LastCost> {
-    session.usage_log().map(|log| last_runs(log, session.document().id(), &asked.0)).unwrap_or_default()
+    session.usage_log().map(|log| last_runs(log, session.document().id(), &asked.0, &still_going(session).0)).unwrap_or_default()
 }
 
 /// What the jobs of a card's last run cost together.
@@ -108,8 +141,8 @@ struct Run {
     open: BTreeSet<u32>,
 }
 
-/// What the last run of each card in `asked` cost, for those where it said so.
-fn last_runs(usage: &UsageLog, project: ProjectId, asked: &BTreeMap<NodeId, Asked>) -> BTreeMap<NodeId, LastCost> {
+/// What the last run of each card in `asked` cost that isn't `going` on, for those where it said so.
+fn last_runs(usage: &UsageLog, project: ProjectId, asked: &BTreeMap<NodeId, Asked>, going: &Going) -> BTreeMap<NodeId, LastCost> {
     let mut runs: BTreeMap<NodeId, Run> = BTreeMap::new();
     let charges = usage.entries().map(|e| (e.node, e.project, (&*e.model, &*e.provider, e.instance), &*e.idempotency_key, e.at_ms, Some((e.cost, e.status))));
     let silent = usage.unpriced().map(|j| (j.node, j.project, (&*j.model, &*j.provider, j.instance), &*j.idempotency_key, j.at_ms, None));
@@ -118,7 +151,7 @@ fn last_runs(usage: &UsageLog, project: ProjectId, asked: &BTreeMap<NodeId, Aske
         if of.is_some_and(|of| of != project) || !asked.get(&node).is_some_and(|asked| asked.is(what)) {
             continue;
         }
-        let Some((id, job)) = run_of_key(key) else { continue };
+        let Some((id, job)) = run_of_key(key).filter(|(id, _)| !going.has(node, *id)) else { continue };
         let new = || Run { id, at_ms, charged: BTreeMap::new(), open: BTreeSet::new() };
         let run = runs.entry(node).or_insert_with(new);
         if run.id != id {
@@ -153,7 +186,8 @@ fn last_runs(usage: &UsageLog, project: ProjectId, asked: &BTreeMap<NodeId, Aske
 pub(super) fn known(c: &super::Context<'_>, canvas: &Canvas, steps: &[StepQuote]) -> BTreeMap<NodeId, [Value; 2]> {
     let nodes = || unpriced(steps).take(MAX_LISTED).filter_map(|step| canvas.nodes().get(&step.node).map(|node| (step, node)));
     let asked = nodes().filter_map(|(step, node)| Some((step.node, Asked::of(c.resources, node)?))).collect();
-    let last = c.resources.get::<UsageSnapshot>().map(|usage| last_runs(&usage.0, c.document.id(), &asked)).unwrap_or_default();
+    let going = c.resources.get::<StillGoing>().cloned().unwrap_or_default();
+    let last = c.resources.get::<UsageSnapshot>().map(|usage| last_runs(&usage.0, c.document.id(), &asked, &going.0)).unwrap_or_default();
     let said = |(step, node): (&StepQuote, _)| {
         let last = last.get(&step.node).map_or(Value::Null, |last| {
             let mut value = money(last.cost);
@@ -259,9 +293,13 @@ mod tests {
     }
 
     fn last(log: &UsageLog, instance: Option<ProviderInstanceId>) -> Option<LastCost> {
+        last_but(log, instance, &Going::default())
+    }
+
+    fn last_but(log: &UsageLog, instance: Option<ProviderInstanceId>, going: &Going) -> Option<LastCost> {
         let card = NodeId::from_bytes([1; 16]);
         let asked = Asked { model: "paint".into(), provider: "litellm-images".into(), instance: Some(instance) };
-        last_runs(log, ProjectId::from_bytes([9; 16]), &[(card, asked)].into()).remove(&card)
+        last_runs(log, ProjectId::from_bytes([9; 16]), &[(card, asked)].into(), going).remove(&card)
     }
 
     #[test]
@@ -280,6 +318,11 @@ mod tests {
         job(&mut log, 1, (5, "0"), 32, "paint", (900, Charge::Actual), studio);
         assert_eq!(last(&log, None), Some(LastCost { cost: usd(81), whole: true }));
         assert_eq!(last(&log, studio), Some(LastCost { cost: usd(900), whole: true }), "each key's server has prices of its own");
+        // While the second run goes on, the one before it is the last; another card's doesn't matter.
+        let going = |card: u8, run: u8| Going { steps: [(NodeId::from_bytes([card; 16]), [run; 16])].into(), ..Going::default() };
+        assert_eq!(last_but(&log, None, &going(1, 2)), Some(LastCost { cost: usd(500), whole: true }));
+        assert_eq!(last_but(&log, None, &going(2, 2)), Some(LastCost { cost: usd(81), whole: true }));
+        assert_eq!(last_but(&log, None, &Going { runs: [[2; 16]].into(), ..Going::default() }), Some(LastCost { cost: usd(500), whole: true }));
         // What one of its jobs cost isn't settled: the rest is the least it was.
         job(&mut log, 1, (2, "2"), 22, "paint", (5_000, Charge::Unresolved), None);
         assert_eq!(last(&log, None), Some(LastCost { cost: usd(81), whole: false }));

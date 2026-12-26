@@ -95,7 +95,7 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
     (h, painter)
 }
 
-const PRICED: &str = r#"type = "per_call", price = "0.04 USD""#;
+pub(super) const PRICED: &str = r#"type = "per_call", price = "0.04 USD""#;
 pub(super) const METERED: &str = r#"type = "by_usage", currency = "USD""#;
 
 /// Accepts what isn't known of the price, up to `amount`, where the dialog asks for that.

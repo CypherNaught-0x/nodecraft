@@ -52,8 +52,8 @@ pub(super) struct Composer<'a> {
     pub variations: Variations,
     /// What a run costs, as far as it is known.
     pub price: Price<'a>,
-    /// What its server lists its model at, and what its last run cost. Neither is this run's price, and
-    /// they are said only where that isn't known.
+    /// What its server lists its model at, and what its last run cost. Neither is this run's price: they are
+    /// given only where that isn't known, or isn't expected to be while it is worked out.
     pub listed_price: Option<&'a nodecraft_engine::model_catalogs::ListPrice>,
     pub last_cost: Option<nodecraft_engine::run_cmds::LastCost>,
     pub selected: bool,
@@ -136,8 +136,6 @@ impl<'a> Block<'a> {
             Some(Wired::Empty) => format!("{} · {WIRED_EMPTY}", spec.label),
             Some(_) => format!("{} · {WIRED}", spec.label),
         });
-        // While it is worked out too, so that the card doesn't grow once it is.
-        let unpriced = !bypassed && matches!(price, Price::Unknown | Price::Pending);
         let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
         let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
         // While it runs the button says what that run costs, not what the next one would.
@@ -151,7 +149,7 @@ impl<'a> Block<'a> {
         }
         // What a run costs more for comes first: it is what must not be cut.
         run_notes(node, counted, variations, footer.steps, &mut notes);
-        if unpriced {
+        if !bypassed {
             cost_notes(composer.listed_price, composer.last_cost, &mut notes);
         }
         // Connected text replaces the prompt, whose mentions then feed nothing.

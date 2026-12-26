@@ -45,15 +45,24 @@ pub fn list_price<'a>(session: &'a Session, node: &Node) -> Option<&'a ListPrice
 }
 
 /// What each listed model would be listed at on `cards`, by its id. One that their keys' servers list at
-/// different prices is left out.
+/// different prices is left out, and so is one that a card has already on a key that doesn't offer it: it
+/// keeps that key when the model is chosen once more.
 pub fn for_cards(session: &Session, cards: &[&Node]) -> BTreeMap<String, ListPrice> {
     let Some(listed) = session.resource::<Listed>() else { return BTreeMap::new() };
-    let mut keys: Vec<_> = cards.iter().map(|card| asked_of(ACCOUNT, card)).collect();
+    let has = |card: &Node| match card.params.get(MODEL) {
+        Some(nodecraft_types::Value::Text(model)) => Some(model.clone()),
+        _ => None,
+    };
+    let mut keys: Vec<_> = cards.iter().map(|card| (asked_of(ACCOUNT, card), has(card))).collect();
     keys.sort();
     keys.dedup();
     let priced = |model: &nodecraft_catalog::ModelDescriptor| {
         let offers = listed.offers.get(&model.id)?;
-        let mut prices = keys.iter().map(|asked| listed.price(listed.given(asked, offers)?.as_deref(), &model.provider_model));
+        let mut prices = keys.iter().map(|(asked, has)| {
+            let stays = has.as_ref() == Some(&model.id);
+            let key = listed.given(asked, offers).filter(|_| !stays || offers.contains(asked))?;
+            listed.price(key.as_deref(), &model.provider_model)
+        });
         let first = prices.next()??;
         prices.all(|price| price == Some(first)).then(|| (model.id.clone(), first.clone()))
     };
