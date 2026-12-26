@@ -122,3 +122,67 @@ fn a_run_that_does_not_name_a_choice_leaves_it() {
     assert_eq!(node_of(&s, 6).active, Some(result(61)), "named alone");
     assert!(started.lock().unwrap().is_empty());
 }
+
+/// Text 1 → compose 4 → write 6 → compose 5 → write 7 → generator 2. The composers are models; they and the
+/// generator reuse results. Each card has one for “a fox”, “a wolf” and “a bear”, which the text says.
+fn two_models_and_a_paid_card() -> (Session, Started) {
+    let (mut s, started) = session(Budgets::default(), true);
+    for (card, kind) in [(4, "test.compose"), (6, "test.write"), (5, "test.compose"), (7, "test.write")] {
+        s.dispatch("node.create", &json!({"canvas": C, "id": id(card), "kind": kind, "pos": {"x": 0, "y": 0}})).unwrap();
+    }
+    s.dispatch("edge.disconnect", &json!({"canvas": C, "id": EdgeId::from_bytes([10; 16])})).unwrap();
+    s.dispatch("node.remove", &json!({"canvas": C, "id": id(3)})).unwrap();
+    for (e, from, to) in [(12u8, 1u8, 4u8), (13, 4, 6), (14, 6, 5), (15, 5, 7), (16, 7, 2)] {
+        let from = Endpoint { node: id(from), port: "out".into() };
+        let edge = Edge { id: EdgeId::from_bytes([e; 16]), from, to: Endpoint { node: id(to), port: "in".into() }, order: 0 };
+        s.dispatch("edge.connect", &json!({"canvas": C, "edge": edge})).unwrap();
+    }
+    let mut routing = crate::provider_routing::ProviderRouting::new();
+    let binding = routing.bind_default(Arc::new(CommandProvider)).unwrap();
+    for card in [4, 5, 2] {
+        routing.select(id(card), "test", binding.target()).unwrap();
+        s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(card), "enabled": true})).unwrap();
+    }
+    s.set_provider_routing(routing).unwrap();
+    for (n, word) in ["a fox", "a wolf", "a bear"].into_iter().enumerate() {
+        text(&mut s, word);
+        for card in [4, 6, 5, 7, 2] {
+            record_current(&mut s, card, card * 10 + u8::try_from(n).unwrap());
+        }
+    }
+    (s, started)
+}
+
+/// A model card that takes a cached result ends the choice after it, also when only the plan made on that
+/// has the chosen card: nothing after it is bought again that is there already.
+#[test]
+fn what_a_choice_held_back_is_reused_as_without_one() {
+    for (mode, nodes) in [("all_stale", &[][..]), ("pending", &[]), ("with_upstream", &[4, 2])] {
+        for choice in [false, true] {
+            let (mut s, started) = two_models_and_a_paid_card();
+            if choice {
+                // Each card is right for what it reads: 6 shows the wolf, 7 the bear, and the models go by that.
+                choose(&mut s, 6, 61);
+                for (card, wolf) in [(5, 51), (7, 71)] {
+                    s.dispatch("history.select", &json!({"canvas": C, "id": id(card), "generation": result(wolf)})).unwrap();
+                }
+                choose(&mut s, 7, 72);
+            }
+            text(&mut s, "a fox");
+            if choice {
+                let stale = nodecraft_exec::staleness::stale(&s.document().canvases()[&C], s.kinds()).unwrap();
+                assert_eq!(stale, [id(4)].into(), "a model card out of date goes no further");
+            }
+            let quoted = quote(&mut s, mode, nodes);
+            let expected = (listed(&[]), json!({}), json!(listed(&[2, 4, 5, 6, 7])));
+            assert_eq!((steps(&quoted), quoted["totals"].clone(), quoted["reused"].clone()), expected, "{mode}, choice {choice}");
+            start(&mut s, mode, nodes, &quoted);
+            assert!(started.lock().unwrap().is_empty());
+            for card in [4, 6, 5, 7, 2] {
+                assert_eq!(node_of(&s, card).active, Some(result(card * 10)), "{mode}: {card}");
+            }
+            s.dispatch("edit.undo", &json!({})).unwrap();
+            assert_eq!(node_of(&s, 4).active, Some(result(42)), "one step");
+        }
+    }
+}

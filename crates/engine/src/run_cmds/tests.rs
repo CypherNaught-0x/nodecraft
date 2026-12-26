@@ -56,7 +56,7 @@ impl NodeKind for Gen {
             model: "img-v1".into(),
             params: ctx.node.params.iter().filter(|(name, _)| name.as_str() == "num_images").map(|(k, v)| (k.clone(), v.clone())).collect(),
             inputs: ctx.inputs.iter().map(|i| nodecraft_nodes::GenerateInput { role: "prompt".into(), value: i.value.clone() }).collect(),
-            outputs: vec![nodecraft_nodes::GenerateOutput { port: "out".into(), modality: Modality::Image, style_family: None }],
+            outputs: vec![nodecraft_nodes::GenerateOutput { port: "out".into(), modality: self.0.outputs[0].port_type.modality, style_family: None }],
         }])
     }
 }
@@ -87,6 +87,18 @@ fn kinds() -> nodecraft_nodes::Registry {
             id: "test.write".into(),
             label: "Write".into(),
             category: Category::Action,
+            inputs: vec![Port { name: "in".into(), port_type: PortType { modality: Modality::Text, many: false } }],
+            outputs: vec![Port { name: "out".into(), port_type: PortType { modality: Modality::Text, many: false } }],
+            params: ParamSchema::default(),
+            quick_add: None,
+        })))
+        .unwrap();
+    // A model that writes: text in, text out.
+    kinds
+        .register(Box::new(Gen(NodeDescriptor {
+            id: "test.compose".into(),
+            label: "Compose".into(),
+            category: Category::Generation,
             inputs: vec![Port { name: "in".into(), port_type: PortType { modality: Modality::Text, many: false } }],
             outputs: vec![Port { name: "out".into(), port_type: PortType { modality: Modality::Text, many: false } }],
             params: ParamSchema::default(),

@@ -677,7 +677,7 @@ impl NodeCraftApp {
             // What the run starts from, for its providers; the engine plans the run itself.
             self.refresh_stale_badges();
             let stale = self.stale_badges.as_ref().map(|badges| &badges.nodes).cloned().unwrap_or_default();
-            nodes = super::runs::whole_roots(&self.session, self.canvas, kind == RunKind::Workflow, &stale);
+            nodes = super::runs::whole_roots(&self.session, self.canvas, kind == RunKind::Workflow, &stale, &self.provider_settings());
         }
         let mut later = Vec::new();
         if kind.goes_on() && nodes.len() > 1 {

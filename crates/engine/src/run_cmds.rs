@@ -477,12 +477,45 @@ fn outdated(
     Ok(found.into_iter().take(MAX_LISTED).map(|(node, from)| read_json(node, from, "outdated")).collect())
 }
 
-/// The cached results a planned run reuses (#91), if any.
-fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned) -> Result<Option<reuse::Reuse>, Error> {
+/// The cached results the run planned as `planned` reuses (#91), if any, after those `found` before it.
+fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned, found: Option<&reuse::Reuse>) -> Result<Option<reuse::Reuse>, Error> {
     match planned {
-        Planned::Ready(plan) => reuse::find(c.document, p.canvas, c.kinds, plan, |node| !p.variations.contains_key(&node), &p.if_outdated, &reuse::ending(p)),
+        Planned::Ready(plan) => {
+            reuse::find((c.document, p.canvas), c.kinds, plan, |node| !p.variations.contains_key(&node), &p.if_outdated, &reuse::ending(p), found)
+        }
         Planned::Blocked(_) => Ok(None),
     }
+}
+
+/// How often a run is looked at again for what it reuses once a chosen result ends ([`reuse_past_choices`]).
+const MAX_REUSE_LOOKS: usize = 64;
+
+/// `found` with what the run reuses besides once those results are in place. Out of date stops at a chosen
+/// result (#1285), so a card before it that takes a cached result puts it and what follows out of date only
+/// then: the plan made on that has steps nobody looked at. Each look goes past one more of them.
+fn reuse_past_choices(c: &Context<'_>, p: &RunParams, planned: &Planned, mut found: reuse::Reuse) -> Result<reuse::Reuse, Error> {
+    let chosen = |node: &nodecraft_graph::Node| nodecraft_exec::chosen::under(c.kinds, node).is_some();
+    if !c.document.canvases().get(&p.canvas).is_some_and(|canvas| canvas.nodes().values().any(chosen)) {
+        return Ok(found);
+    }
+    let steps = |planned: &Planned| -> BTreeSet<NodeId> {
+        match planned {
+            Planned::Ready(plan) => plan.steps.iter().map(|step| step.node).collect(),
+            Planned::Blocked(_) => BTreeSet::new(),
+        }
+    };
+    let mut seen = steps(planned);
+    for _ in 0..MAX_REUSE_LOOKS {
+        let (_, planned, _) = plan_on(c, found.project(c.document), p, found.settled())?;
+        let now = steps(&planned);
+        if now.is_subset(&seen) {
+            break;
+        }
+        seen.extend(now);
+        let Some(more) = reusing(c, p, &planned, Some(&found))? else { break };
+        found = more;
+    }
+    Ok(found)
 }
 
 /// Plans `p` as it runs: nodes whose identical result is already in the project, or whose result it
@@ -490,8 +523,8 @@ fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned) -> Result<Option<r
 /// place. They are kept in `kept`, which the plan borrows from, and given back.
 fn plan_reusing<'a>(c: &'a Context<'_>, p: &RunParams, kept: &'a mut Option<reuse::Reuse>) -> Result<Reusing<'a>, Error> {
     let (expanded, planned, waiting) = plan_on(c, c.document, p, &BTreeSet::new())?;
-    *kept = reusing(c, p, &planned)?;
-    let Some(reuse) = kept.as_ref() else { return Ok(Reusing { expanded, planned, waiting, reuse: None }) };
+    let Some(found) = reusing(c, p, &planned, None)? else { return Ok(Reusing { expanded, planned, waiting, reuse: None }) };
+    let reuse: &reuse::Reuse = kept.insert(reuse_past_choices(c, p, &planned, found)?);
     let (expanded, planned, waiting) = plan_on(c, reuse.project(c.document), p, reuse.settled())?;
     Ok(Reusing { expanded, planned, waiting, reuse: Some(reuse) })
 }
@@ -1299,7 +1332,7 @@ mod storage;
 mod usual;
 mod whole;
 pub(crate) use ahead::assumed;
-pub use ahead::{from_here_steps, quote_ahead};
+pub use ahead::{changed_steps, from_here_steps, quote_ahead};
 pub use caps::is_far_from_caps;
 pub(crate) use estimate::jobs as estimate_jobs;
 pub use estimate::{EstimateJob, Estimating};

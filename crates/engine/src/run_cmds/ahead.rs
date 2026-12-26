@@ -63,7 +63,19 @@ pub fn from_here_steps(
         let stale = nodecraft_exec::staleness::stale(canvas, session.kinds())?;
         return nodecraft_exec::planner::taken_in_from(canvas, session.kinds(), &nodes.iter().copied().collect(), &stale);
     }
-    Ok(steps.iter().filter_map(|step| serde_json::from_value(step.get("node")?.clone()).ok()).collect())
+    Ok(nodes_of(steps))
+}
+
+/// The nodes that a run of what changed would run on `canvas`, for setting up their providers: the steps of
+/// its price. That goes past a result a person chose (#1285) where a card before it only takes a cached one,
+/// which what is out of date by now doesn't say. None when the run can't start.
+pub fn changed_steps(session: &crate::Session, canvas: nodecraft_types::CanvasId, settings: &ProviderSettings) -> Result<BTreeSet<NodeId>, Error> {
+    let quote = quote_ahead(session, &json!({"canvas": canvas, "mode": super::CHANGED_MODE}), settings)?;
+    Ok(nodes_of(quote.get("steps").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default()))
+}
+
+fn nodes_of(steps: &[Value]) -> BTreeSet<NodeId> {
+    steps.iter().filter_map(|step| serde_json::from_value(step.get("node")?.clone()).ok()).collect()
 }
 
 /// Routes for every node run for one that `runs`, unless each has one. A provider that can't be set

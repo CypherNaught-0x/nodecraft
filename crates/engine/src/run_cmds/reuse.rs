@@ -14,7 +14,8 @@
 //!
 //! A node that shows a result chosen for what it reads now (#1285) keeps it, so the run uses what the card
 //! shows, unless the run is about that node: it names it alone, or starts from it ([`ending`]). Then the
-//! choice ends and the node is brought up to date, whatever reads it.
+//! choice ends and the node is brought up to date, whatever reads it. Where a result reused before such a node ends
+//! its choice, it and what follows it are looked at too, in the plan made on that (`reuse_past_choices`).
 
 use super::{MAX_REQUESTED, ModeParam, RunParams, invalid};
 use crate::cache::{self, Hit, Judged};
@@ -45,7 +46,7 @@ impl Reuse {
         self.settled.iter().copied().take(super::MAX_LISTED).collect()
     }
     /// Every node that doesn't run, as the start reports them (at most [`cache::MAX_HITS`] of
-    /// them get a result).
+    /// them get a result in one look).
     pub fn all(&self) -> Vec<NodeId> {
         self.settled.iter().copied().collect()
     }
@@ -126,16 +127,19 @@ fn settle(plan: &RunPlan, may: impl Fn(&NodeId) -> bool) -> BTreeSet<NodeId> {
 /// technique aren't on the document and never reuse, nor do technique nodes (see the module
 /// docs), nor does one that `may` refuses. The nodes in `kept` don't run either when their
 /// result is still right, nor those that show a chosen one, but for `ending`. The changes stay within what one undo step may hold: past it, the latest
-/// hits in dependency order run instead.
+/// hits in dependency order run instead. With `earlier`, `plan` is the one made on what was reused before, and
+/// what is given back holds that too.
 pub(super) fn find(
-    document: &Project,
-    canvas: CanvasId,
+    (document, canvas): (&Project, CanvasId),
     kinds: &Registry,
     plan: &RunPlan,
     may: impl Fn(NodeId) -> bool,
     kept: &BTreeSet<NodeId>,
     ending: &BTreeSet<NodeId>,
+    earlier: Option<&Reuse>,
 ) -> Result<Option<Reuse>, Error> {
+    let document = earlier.map_or(document, |found| found.project(document));
+    let before = earlier.map(|found| found.changes.as_slice()).unwrap_or_default();
     let Some(on) = document.canvases().get(&canvas) else { return Ok(None) };
     let candidates: Vec<NodeId> = plan
         .steps
@@ -171,7 +175,8 @@ pub(super) fn find(
         let changes = cache::changes(canvas, on, &hits)?;
         Ok((settled, hits, changes))
     };
-    let fits = |changes: &[Change]| Changeset::new(changes.to_vec()).validate_replay_budget(crate::session::MAX_HISTORY_BYTES.saturating_sub(12)).is_ok();
+    let fits =
+        |changes: &[Change]| Changeset::new([before, changes].concat()).validate_replay_budget(crate::session::MAX_HISTORY_BYTES.saturating_sub(12)).is_ok();
     let mut picked = pick(order.len())?;
     if !fits(&picked.2) {
         // The most hits, in step order, whose changes fit (none always fit): a binary search.
@@ -202,5 +207,10 @@ pub(super) fn find(
         Changeset::new(changes.clone()).apply(&mut project)?;
         Some(project)
     };
-    Ok(Some(Reuse { settled, changes, project }))
+    let Some(earlier) = earlier else { return Ok(Some(Reuse { settled, changes, project })) };
+    Ok(Some(Reuse {
+        settled: settled.union(&earlier.settled).copied().collect(),
+        changes: [before, &changes].concat(),
+        project: project.or_else(|| earlier.project.clone()),
+    }))
 }

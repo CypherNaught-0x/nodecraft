@@ -25,13 +25,21 @@ It holds while that result is the active one **and** the card's input hash is st
   unnoticed, least of all in the CLI or over MCP, where no live rounds run. This also holds for one that live rounds
   leave alone, because it failed or makes a video. It counts through other local cards, but not past a batch, which
   only collects what is there, nor past a model card. A Technique is local here if its result says that it called no
-  model (`Generation::job_keys`).
+  model (`Generation::job_keys`), also one copied from another card. A Technique's result from before that was
+  recorded doesn't say so and counts as a model card's, until the Technique is made again: in the app the next live
+  round does that.
 
 **Runs around it.** As out of date stops at the chosen card, a run could hold a card before it and one after it, but
 not itself: the later one, possibly paid, would be sent the old picture just before the choice ends. So a run with
 upstream or of all that is out of date takes the chosen card in, and whatever lies between it and the later card, once
 it makes anything before it again (`Graph::with_upstream`). Live rounds make what is before the chosen card first and
 what is after it in the next round. If the earlier card's new result is the same as before, the choice stays.
+
+**Reused results.** A model card with caching on that takes back a result it has ends the choice after it, though
+that wasn't out of date when the run was planned. So the run is planned again on what it reuses, and looked through
+for more, until nothing new turns up (`reuse_past_choices`; at most 64 times, once for each choice in a row; past that
+cards run as if they had no such result, and the quote says so). It quotes and reuses the same as without a choice. The
+app sets up the providers of *Run changed* by that plan as well.
 
 Anything else makes the entry mean nothing: other inputs, another active result, a result that is gone, a value that
 can't be read, a result the cards after it can't use (it lacks items, or has other outputs than the card), or a card

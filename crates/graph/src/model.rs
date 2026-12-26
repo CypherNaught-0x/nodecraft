@@ -64,9 +64,9 @@ pub struct Generation {
     pub source_versions: Vec<SourceVersion>,
     /// The idempotency keys of every model call made for it, in job order, so that its charges are
     /// found in the usage log: also the calls inside a Technique, and those of the earlier runs
-    /// whose items or lost jobs it completes. Empty for a Technique that called no model. Absent
-    /// when that isn't known (an older result, a copy of another card's, too many to keep) and for
-    /// a result of a local card, which calls none.
+    /// whose items or lost jobs it completes. Empty for a Technique that called no model, and for a copy
+    /// of its result. Absent when that isn't known (an older result, a copy of another card's that a
+    /// model made, too many to keep) and for a result of a local card, which calls none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_keys: Option<Vec<String>>,
     /// A fanned result some of whose items have no value (#480): which, and why each is

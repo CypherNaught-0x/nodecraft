@@ -284,4 +284,11 @@ fn a_copied_result_was_billed_nothing() {
         "the rest of the settings are kept"
     );
     assert_eq!(generation.job_keys, None, "the other result's charge isn't this one's");
+    // One that no model was called for has no charge, and the copy says that too.
+    let mut free = project.canvases()[&CANVAS].nodes()[&BLUR].clone();
+    free.history[0].job_keys = Some(Vec::new());
+    nodecraft_graph::Change::SetNode { canvas: CANVAS, node: free }.apply(&mut project).unwrap();
+    let found = super::hits(&project, CANVAS, &kinds, [TWIN], &Default::default(), || Ok(nodecraft_types::GenerationId::from_bytes([52; 16]))).unwrap();
+    let [super::Hit::Copy { generation, .. }] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(generation.job_keys, Some(Vec::new()));
 }
