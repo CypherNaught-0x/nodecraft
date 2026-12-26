@@ -1296,12 +1296,9 @@ impl RunHost {
         }
         let followed = self.resumes.live.values().map(|(entry, _)| entry).chain(&self.parked);
         for entry in followed.filter(|entry| entry.project == project) {
-            let Some(run) = run_of(&entry.key) else { continue };
-            if entry.technique.is_some() {
-                going.runs.insert(run);
-            } else {
-                going.steps.insert((entry.node, run));
-            }
+            // The step inside a Technique isn't in the journal; the usage log has it, by this key.
+            going.keys.insert(entry.sent_key());
+            going.steps.extend(run_of(&entry.key).map(|run| (entry.node, run)));
         }
         going
     }

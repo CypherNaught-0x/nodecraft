@@ -15,6 +15,7 @@ use crate::jobs::{CompletionAccounting, JobBudget, JobPrice, ProviderRunner, Que
 use crate::provider_routing::RegisteredProvider;
 use crate::run_jobs::{JobKey, JobState, JobView, Reports, RunJobs};
 use crate::run_journal::{InTechnique, MAX_ANSWERS, Submitted};
+use nodecraft_exec::cost::{UnpricedJob, UsageLog};
 use nodecraft_exec::driver::{CancelToken, JobRunner, Runtime};
 use nodecraft_exec::run::ResumeRecipe;
 use nodecraft_exec::scheduler::{JobId, Lane, Outcome, Start};
@@ -130,7 +131,9 @@ impl Resumes {
         let job = ProviderJob { model: entry.model.clone(), params: Default::default(), inputs: Vec::new(), idempotency_key: entry.key.clone() };
         // A resumed job carries no token rates (#595): one that reports tokens but no cost settles
         // at its estimate. Chat adapters answer from submit, so they save no handle to resume.
-        let price = entry.priced.then(|| JobPrice { project: Some(entry.project), up_to, ..JobPrice::new(entry.node, entry.model.clone(), entry.estimate) });
+        // Charged as what it was sent for, as the jobs of that run before the restart are.
+        let sent_for = entry.priced.then(|| sent_for(&lock(&budget.log), &entry));
+        let price = sent_for.map(|(step, model)| JobPrice { project: Some(entry.project), up_to, ..JobPrice::new(step, model, entry.estimate) });
         runner.register(id, QueuedJob::resume(binding.clone(), job, price));
         let restored = match &entry.staged {
             Some(staged) if entry.handle.remote_id.is_empty() => runner.restore_target_staged(binding, entry.key.clone(), entry.generation, staged.clone()),
@@ -422,6 +425,18 @@ fn failed(notice: &RunNotice) -> JobState {
 /// Whether `entry` made one item of a batch.
 fn of_batch(entry: &Submitted) -> bool {
     entry.recipe.as_ref().is_some_and(|recipe| recipe.item.is_some())
+}
+
+/// The step `entry` was sent for, and its model's id in the catalog. The journal has the card on the canvas,
+/// also for a step inside a technique, and the provider's own name of the model; the usage log has both
+/// from before a paid job is sent.
+fn sent_for(log: &UsageLog, entry: &Submitted) -> (NodeId, String) {
+    let key = entry.sent_key();
+    if let Some(charge) = log.charge_target(&entry.target, &key) {
+        return (charge.node, charge.model.clone());
+    }
+    let is = |job: &&UnpricedJob| job.idempotency_key == key && (&*job.provider, job.instance) == (entry.target.adapter(), entry.target.instance());
+    log.unpriced().find(is).map_or_else(|| (entry.node, entry.model.clone()), |job| (job.node, job.model.clone()))
 }
 
 /// Notes on `entry` that it is of a card inside a technique, where an earlier NodeCraft saved it without

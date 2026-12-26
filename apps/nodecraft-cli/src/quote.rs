@@ -363,6 +363,83 @@ mod tests {
         assert_eq!(lines[5], "0.04 USD per image", "{text}");
     }
 
+    /// A LiteLLM server that lists prices for two of its three models, from fixtures.
+    struct Listing;
+    impl nodecraft_providers::Http for Listing {
+        fn send(
+            &self,
+            _: nodecraft_providers::HttpRequest,
+        ) -> nodecraft_providers::BoxFuture<'_, Result<nodecraft_providers::HttpResponse, nodecraft_providers::ProviderError>> {
+            panic!("the key must not follow a redirect")
+        }
+        fn send_no_redirect(
+            &self,
+            request: nodecraft_providers::HttpRequest,
+        ) -> nodecraft_providers::BoxFuture<'_, Result<nodecraft_providers::HttpResponse, nodecraft_providers::ProviderError>> {
+            let body = match request.url.strip_prefix("https://litellm.example").unwrap() {
+                "/v1/models" => json!({"data": [{"id": "small"}, {"id": "large"}, {"id": "house"}]}),
+                "/model/info" => json!({"data": [
+                    {"model_name": "small", "model_info": {"mode": "chat", "input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6}},
+                    {"model_name": "large", "model_info": {"mode": "chat", "input_cost_per_token": 3e-6, "output_cost_per_token": 9e-6}},
+                    {"model_name": "house", "model_info": {"mode": "chat"}}]}),
+                other => panic!("asked {other}"),
+            };
+            Box::pin(async move { Ok(nodecraft_providers::HttpResponse { status: 200, headers: Vec::new(), body: serde_json::to_vec(&body).unwrap() }) })
+        }
+    }
+
+    /// The same with what `run.quote` really gives for a Technique placed twice beside a card.
+    #[test]
+    fn a_real_quote_of_techniques_names_each_steps_own_list_price() {
+        use nodecraft_engine::provider_setup::HostEnv;
+        use nodecraft_engine::secrets::{Account, MemoryStore, Secret, SecretStore};
+        let keys = MemoryStore::default();
+        keys.set(&Account::new("litellm").unwrap(), &Secret::new("sk-litellm-fixture-not-real").unwrap()).unwrap();
+        let settings = ProviderSettings { litellm_url: Some("https://litellm.example".into()), ..Default::default() };
+        let env = HostEnv { keys: &keys, http: Arc::new(Listing), settings: &settings, now_ms: Arc::new(|| 0), progress: None };
+        let fetched = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(nodecraft_engine::model_catalogs::fetch(&env));
+
+        let id = |n: u8| NodeId::from_bytes([n; 16]);
+        let mut session = Session::new(project(1, "")).unwrap();
+        assert_eq!(nodecraft_engine::model_catalogs::finish(&mut session, 1, fetched).text, 3);
+        session.dispatch("node.remove", &json!({"canvas": CANVAS, "id": NODE})).unwrap();
+        let inside = [(11, "large"), (12, "house"), (13, "small"), (14, "large"), (15, "house")];
+        for (n, model) in inside {
+            let values = [("prompt".into(), V::Text("a fox".into())), ("model".into(), V::Text(format!("litellm.{model}")))].into();
+            let writer = session.kinds().get(nodecraft_nodes::generation::TEXT_KIND).unwrap();
+            let node = writer.instantiate_instance(id(n), Default::default(), &values).unwrap();
+            session.dispatch("node.add", &json!({"canvas": CANVAS, "node": node})).unwrap();
+        }
+        let version = CanvasId::from_bytes([20; 16]);
+        let outputs: Vec<_> = inside.iter().map(|(n, _)| json!({"node": id(*n), "name": format!("Text {n}")})).collect();
+        let publish = json!({"canvas": CANVAS, "published": version, "seed": id(21), "technique": nodecraft_types::TechniqueId::from_bytes([22; 16]),
+            "name": "Five texts", "outputs": outputs});
+        session.dispatch("technique.publish", &publish).unwrap();
+        for (n, x) in [(31, 400.0), (32, 800.0)] {
+            session.dispatch("technique.place", &json!({"canvas": CANVAS, "version": version, "id": id(n), "pos": {"x": x, "y": 0.0}})).unwrap();
+        }
+
+        let (_, quote) = asked(&mut session, Cards::WithUpstream(&[id(31), id(13), id(32)]));
+        assert_eq!(quote["complete"], false, "a list price prices nothing: {quote}");
+        let text = quote_text(&session, CANVAS, &quote);
+        let mut lines = text.lines().skip(1).peekable();
+        let steps = quote["steps"].as_array().unwrap();
+        assert_eq!(quote["usual"].as_array().map(Vec::len), Some(11), "{quote}");
+        assert!(steps.len() > 11, "the Techniques' own steps are free: {quote}");
+        for step in steps {
+            let price = if step["unpriced"].is_string() { "priced during the run" } else { "free" };
+            assert!(lines.next().unwrap().contains(price), "{text}");
+            let listed = lines.next_if(|line| line.contains("list price")).map(|line| line.rsplit(": ").next().unwrap());
+            let own = match step["models"][0].as_str() {
+                Some("litellm.small") => Some("1.00 / 2.00 USD per 1M tokens in / out"),
+                Some("litellm.large") => Some("3.00 / 9.00 USD per 1M tokens in / out"),
+                _ => None,
+            };
+            assert_eq!(listed, own, "{step} in {text}");
+        }
+        assert!(lines.next().unwrap().starts_with("Total: Unknown price"), "{text}");
+    }
+
     #[test]
     fn an_unknown_node_is_refused() {
         let session = Session::new(project(1, "")).unwrap();

@@ -87,13 +87,20 @@ pub struct StillGoing(Arc<Going>);
 pub(crate) struct Going {
     /// Steps with jobs that haven't ended, each with the run those are charged to.
     pub(crate) steps: BTreeSet<(NodeId, [u8; 16])>,
-    /// Runs with a job of which only the Technique it is in is known, not the step.
-    pub(crate) runs: BTreeSet<[u8; 16]>,
+    /// The keys of jobs from before a restart. Of one inside a Technique only the log knows the step.
+    pub(crate) keys: BTreeSet<String>,
 }
 
 impl Going {
-    fn has(&self, step: NodeId, run: [u8; 16]) -> bool {
-        self.runs.contains(&run) || self.steps.contains(&(step, run))
+    /// [`Self::steps`], with those `usage` has the jobs of [`Self::keys`] under.
+    fn steps_in(&self, usage: &UsageLog) -> BTreeSet<(NodeId, [u8; 16])> {
+        let mut steps = self.steps.clone();
+        if !self.keys.is_empty() {
+            let charges = usage.entries().chain(usage.pending()).map(|entry| (entry.node, &entry.idempotency_key));
+            let jobs = charges.chain(usage.unpriced().map(|job| (job.node, &job.idempotency_key))).filter(|(_, key)| self.keys.contains(*key));
+            steps.extend(jobs.filter_map(|(node, key)| Some((node, run_of_key(key)?.0))));
+        }
+        steps
     }
 
     /// Has `session` know it. Every frame asks, so nothing changes where it is known already.
@@ -144,6 +151,7 @@ struct Run {
 /// What the last run of each card in `asked` cost that isn't `going` on, for those where it said so.
 fn last_runs(usage: &UsageLog, project: ProjectId, asked: &BTreeMap<NodeId, Asked>, going: &Going) -> BTreeMap<NodeId, LastCost> {
     let mut runs: BTreeMap<NodeId, Run> = BTreeMap::new();
+    let going = going.steps_in(usage);
     let charges = usage.entries().map(|e| (e.node, e.project, (&*e.model, &*e.provider, e.instance), &*e.idempotency_key, e.at_ms, Some((e.cost, e.status))));
     let silent = usage.unpriced().map(|j| (j.node, j.project, (&*j.model, &*j.provider, j.instance), &*j.idempotency_key, j.at_ms, None));
     for (node, of, what, key, at_ms, charge) in charges.chain(silent) {
@@ -151,7 +159,7 @@ fn last_runs(usage: &UsageLog, project: ProjectId, asked: &BTreeMap<NodeId, Aske
         if of.is_some_and(|of| of != project) || !asked.get(&node).is_some_and(|asked| asked.is(what)) {
             continue;
         }
-        let Some((id, job)) = run_of_key(key).filter(|(id, _)| !going.has(node, *id)) else { continue };
+        let Some((id, job)) = run_of_key(key).filter(|(id, _)| !going.contains(&(node, *id))) else { continue };
         let new = || Run { id, at_ms, charged: BTreeMap::new(), open: BTreeSet::new() };
         let run = runs.entry(node).or_insert_with(new);
         if run.id != id {
@@ -322,7 +330,10 @@ mod tests {
         let going = |card: u8, run: u8| Going { steps: [(NodeId::from_bytes([card; 16]), [run; 16])].into(), ..Going::default() };
         assert_eq!(last_but(&log, None, &going(1, 2)), Some(LastCost { cost: usd(500), whole: true }));
         assert_eq!(last_but(&log, None, &going(2, 2)), Some(LastCost { cost: usd(81), whole: true }));
-        assert_eq!(last_but(&log, None, &Going { runs: [[2; 16]].into(), ..Going::default() }), Some(LastCost { cost: usd(500), whole: true }));
+        // Of a job from before a restart the log tells the step, here also where another card's has the key.
+        let followed = |run: u8, job: &str| Going { keys: [format!("nodecraft:{}:{job}", format!("{run:02x}").repeat(16))].into(), ..Going::default() };
+        assert_eq!(last_but(&log, None, &followed(2, "1")), Some(LastCost { cost: usd(500), whole: true }));
+        assert_eq!(last_but(&log, None, &followed(3, "0")), Some(LastCost { cost: usd(81), whole: true }));
         // What one of its jobs cost isn't settled: the rest is the least it was.
         job(&mut log, 1, (2, "2"), 22, "paint", (5_000, Charge::Unresolved), None);
         assert_eq!(last(&log, None), Some(LastCost { cost: usd(81), whole: false }));

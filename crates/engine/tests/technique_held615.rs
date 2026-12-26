@@ -520,8 +520,12 @@ fn an_untitled_inner_cards_result_names_every_call_when_it_is_kept() {
 
 /// The writer alone published as a technique, and run on a batch of two.
 fn batched() -> Fixture {
+    batched_of(PER_CALL)
+}
+
+fn batched_of(pricing: &str) -> Fixture {
     const ALONE: CanvasId = CanvasId::from_bytes([64; 16]);
-    let mut f = fixture();
+    let mut f = fixture_of(false, false, pricing);
     let mut batch = f.session.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(BATCH, Default::default(), &Default::default()).unwrap();
     batch.params.insert("text".into(), Value::Text("a fox\nan owl".into()));
     f.session.dispatch("node.add", &json!({"canvas": C, "node": batch})).unwrap();
@@ -534,7 +538,7 @@ fn batched() -> Fixture {
     let canvas = f.session.document().canvases().get(&C).unwrap();
     let inner: Vec<NodeId> =
         nodecraft_exec::technique::expand(f.session.document().canvases(), canvas, f.session.kinds()).unwrap().inner.keys().copied().collect();
-    let routing = routing(&f.canned, &inner);
+    let routing = routing(&f.canned, &[[WRITER, EDITOR].as_slice(), &inner].concat());
     f.session.set_provider_routing(routing).unwrap();
     f
 }
@@ -580,5 +584,7 @@ fn a_batch_through_a_technique_is_completed_after_a_restart() {
     }
 }
 
+#[path = "technique_held615/last_run1284.rs"]
+mod last_run1284;
 #[path = "technique_held615/unfinished.rs"]
 mod unfinished;

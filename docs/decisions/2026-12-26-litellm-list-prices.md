@@ -27,7 +27,10 @@ price. Only text models had theirs, in the description.
   chosen cards' servers disagree or a key's server hasn't answered.
 - **The last run is the card's own**, on the model and key it has now, all its jobs together, from the usage log. It is said as
   "at least" when some of them didn't report a cost, and not at all when none did. While a run goes on, the one before it is the last: the run host tells the
-  session which runs of which steps aren't done, so that MCP and the control channel don't take a part for the whole either. A run that failed without a charge isn't in the log, so the one before it counts.
+  session which runs of which steps aren't done, so that MCP and the control channel don't take a part for the whole either. A job from before a restart holds back
+  its own step alone, also while it only waits for its provider. The journal has the Technique's card for a step inside one, and the
+  provider's own name of the model; the usage log has the step and the catalog's id, so they are read there, and the journal keeps its format. Its charge goes to that step and to the
+  model's id in the catalog too, as those before the restart did. A run that failed without a charge isn't in the log, so the one before it counts.
 - **Only where the price isn't known.** A card whose price is known doesn't say them while that is worked out
   again either, or it would grow and shrink with every edit. What to expect is what came of it last time with this
   model, or else whether the model is billed by usage.
