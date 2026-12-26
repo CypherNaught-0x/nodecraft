@@ -536,8 +536,8 @@ Further out it is a poster. See the decisions on
   the number for all of them, in one row under the picture and as wide as it, with **Details**
   ([Result details](#result-details)), **Choose** ([going on with several](#going-on-with-several-results)) and
   **Clear**; ← and → step through them while the card has the focus. On a card that updates itself an older result
-  that was chosen stays, unmarked, until the card's inputs or settings change
-  ([decision](decisions/2026-12-26-a-chosen-result-stays.md)). **One result** has an icon there instead (`Icon::History`), which
+  that was chosen stays, unmarked, until the card's inputs or settings change,
+  or until **Run from here** on it ([decision](decisions/2026-12-26-a-chosen-result-stays.md)). **One result** has an icon there instead (`Icon::History`), which
   opens what can be done with it. The chip never makes a card taller: it stands on the picture, beside the time
   of a sound, or, where a card has neither, on its first row of ports without an output (`layout::Chips`).
 - **A sound** says how long it is beside its waveform, and how far it has played while it plays.

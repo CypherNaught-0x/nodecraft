@@ -7,6 +7,7 @@ use nodecraft_types::{Currency, EdgeId, GenerationId, Modality, PortType, Projec
 use std::sync::Mutex;
 
 mod character673;
+mod chosen1285;
 mod from_here1258;
 mod reasons655;
 mod whole965;
@@ -1682,9 +1683,7 @@ fn a_requested_node_made_current_by_a_reused_upstream_result_is_not_run() {
 fn a_run_uses_the_chosen_result_and_a_run_of_that_card_alone_ends_the_choice() {
     let chosen = GenerationId::from_bytes([41; 16]);
     for cached in [None, Some(false)] {
-        for request in
-            [json!({"canvas": C, "mode": "with_upstream", "nodes": [id(2)]}), request(&[2, 4]), json!({"canvas": C, "mode": "from_here", "nodes": [id(4)]})]
-        {
+        for request in [json!({"canvas": C, "mode": "with_upstream", "nodes": [id(2)]}), request(&[2, 4])] {
             let (mut s, started) = chain_with_a_cached_write();
             s.dispatch("node.cache_set", &json!({"canvas": C, "id": id(4), "enabled": cached})).unwrap();
             s.dispatch("history.select", &json!({"canvas": C, "id": id(4), "generation": GenerationId::from_bytes([40; 16])})).unwrap();

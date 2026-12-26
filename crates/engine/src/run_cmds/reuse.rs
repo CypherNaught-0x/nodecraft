@@ -12,9 +12,9 @@
 //! caching on, a technique node too: nobody asked for another take of it. It is there because it
 //! lies between two nodes of the run, and has to run after the first of them when that one does.
 //!
-//! A node that shows a result chosen for what it reads now (#1285) keeps it when another step of the run
-//! reads it, so the run uses what the card shows. Named with nothing after it, it is asked for itself: the
-//! choice ends and it is brought up to date.
+//! A node that shows a result chosen for what it reads now (#1285) keeps it, so the run uses what the card
+//! shows, unless the run is about that node: it names it alone, or starts from it ([`ending`]). Then the
+//! choice ends and the node is brought up to date, whatever reads it.
 
 use super::{MAX_REQUESTED, ModeParam, RunParams, invalid};
 use crate::cache::{self, Hit, Judged};
@@ -93,6 +93,18 @@ pub(super) fn bind(p: &RunParams, hash: &mut blake3::Hasher) {
     }
 }
 
+/// The nodes whose chosen result (#1285) gives way in this run, if they show one: the only one it names, and
+/// all that a run from cards on starts from. Not those to be kept while they are right.
+pub(super) fn ending(p: &RunParams) -> BTreeSet<NodeId> {
+    let named: BTreeSet<NodeId> = p.nodes.iter().copied().collect();
+    let about = match p.mode {
+        ModeParam::FromHere => true,
+        ModeParam::Selected | ModeParam::WithUpstream => named.len() == 1,
+        ModeParam::Field | ModeParam::AllStale | ModeParam::Pending | ModeParam::Workflow => false,
+    };
+    if about { named.difference(&p.if_outdated).copied().collect() } else { BTreeSet::new() }
+}
+
 /// The nodes that don't run, the hits among them and the changes applying those.
 type Picked = (BTreeSet<NodeId>, Vec<Hit>, Vec<Change>);
 
@@ -113,7 +125,7 @@ fn settle(plan: &RunPlan, may: impl Fn(&NodeId) -> bool) -> BTreeSet<NodeId> {
 /// The cached results `plan`'s steps on `canvas` can reuse, if any. Nodes inlined from a
 /// technique aren't on the document and never reuse, nor do technique nodes (see the module
 /// docs), nor does one that `may` refuses. The nodes in `kept` don't run either when their
-/// result is still right. The changes stay within what one undo step may hold: past it, the latest
+/// result is still right, nor those that show a chosen one, but for `ending`. The changes stay within what one undo step may hold: past it, the latest
 /// hits in dependency order run instead.
 pub(super) fn find(
     document: &Project,
@@ -122,6 +134,7 @@ pub(super) fn find(
     plan: &RunPlan,
     may: impl Fn(NodeId) -> bool,
     kept: &BTreeSet<NodeId>,
+    ending: &BTreeSet<NodeId>,
 ) -> Result<Option<Reuse>, Error> {
     let Some(on) = document.canvases().get(&canvas) else { return Ok(None) };
     let candidates: Vec<NodeId> = plan
@@ -132,24 +145,17 @@ pub(super) fn find(
         .filter(|id| !plan.inner.contains_key(id) && on.nodes().get(id).is_some_and(|node| node.kind != technique::ID && cache::enabled(node, kinds)))
         .collect();
     let judged: BTreeSet<NodeId> = plan.steps.iter().map(|step| step.node).filter(|id| kept.contains(id) && !candidates.contains(id)).collect();
-    let ended: BTreeSet<NodeId> = plan
-        .steps
-        .iter()
-        .map(|step| step.node)
-        .filter(|id| !kept.contains(id) && on.nodes().get(id).is_some_and(|node| chosen::under(kinds, node).is_some()))
-        .filter(|id| !plan.steps.iter().any(|step| step.after.contains(id)))
-        .collect();
     let chosen: BTreeSet<NodeId> = plan
         .steps
         .iter()
         .map(|step| step.node)
-        .filter(|id| may(*id) && !ended.contains(id) && !candidates.contains(id) && !judged.contains(id))
+        .filter(|id| may(*id) && !ending.contains(id) && !candidates.contains(id) && !judged.contains(id))
         .filter(|id| on.nodes().get(id).is_some_and(|node| chosen::under(kinds, node).is_some()))
         .collect();
     if candidates.is_empty() && judged.is_empty() && chosen.is_empty() {
         return Ok(None);
     }
-    let found = cache::lookup(document, canvas, kinds, candidates, &Judged { kept: &judged, chosen: &chosen, ended: &ended }, cache::fresh_id)?;
+    let found = cache::lookup(document, canvas, kinds, candidates, &Judged { kept: &judged, chosen: &chosen, ended: ending }, cache::fresh_id)?;
     if found.hits.is_empty() && found.current.is_empty() {
         return Ok(None);
     }

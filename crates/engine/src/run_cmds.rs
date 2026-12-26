@@ -480,7 +480,7 @@ fn outdated(
 /// The cached results a planned run reuses (#91), if any.
 fn reusing(c: &Context<'_>, p: &RunParams, planned: &Planned) -> Result<Option<reuse::Reuse>, Error> {
     match planned {
-        Planned::Ready(plan) => reuse::find(c.document, p.canvas, c.kinds, plan, |node| !p.variations.contains_key(&node), &p.if_outdated),
+        Planned::Ready(plan) => reuse::find(c.document, p.canvas, c.kinds, plan, |node| !p.variations.contains_key(&node), &p.if_outdated, &reuse::ending(p)),
         Planned::Blocked(_) => Ok(None),
     }
 }

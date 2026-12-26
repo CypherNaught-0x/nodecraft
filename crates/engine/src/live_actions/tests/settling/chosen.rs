@@ -189,6 +189,71 @@ fn a_model_card_out_of_date_before_it_leaves_a_choice_alone() {
     assert_eq!(outputs(&s, FIRST), vec![text("x hen")]);
 }
 
+/// A local card before it whose setting changed is made again for nothing, so what was chosen after it is about
+/// to go: until then it says so, and a run makes the whole chain (#1285).
+#[test]
+fn a_local_card_out_of_date_before_it_goes_past_a_choice() {
+    let (mut s, _) = two_results();
+    let third = NodeId::from_bytes([76; 16]);
+    create(&mut s, third, "text.concat");
+    wire(&mut s, (FIRST, "out"), (third, "texts"));
+    wire(&mut s, (SECOND, "out"), (third, "texts"));
+    let dog = active(&s, SECOND);
+    set(&mut s, WORDS, "text", &text("a hen"));
+    rest(&mut s);
+    choose(&mut s, SECOND, dog);
+    rest(&mut s);
+    let made = |s: &Session| -> Vec<String> { node(s, third).history.iter().map(|made| format!("{:?}", made.outputs)).collect() };
+    let before = made(&s);
+    // The same comes of it: the choice stays, and the card that reads both isn't made in between.
+    set(&mut s, FIRST, "find", &text("a"));
+    set(&mut s, FIRST, "replacement", &text("x"));
+    assert_eq!([FIRST, SECOND, third].map(|id| marked_stale(&s, id)), [true; 3]);
+    assert_eq!(planned(&s, third), [FIRST, SECOND, third]);
+    rest(&mut s);
+    assert_eq!((active(&s, SECOND), made(&s)), (dog, before.clone()));
+    assert_eq!([FIRST, SECOND, third].map(|id| marked_stale(&s, id)), [false; 3]);
+    // Something else does: the choice ends, and nothing was made from the new and the old together.
+    set(&mut s, FIRST, "replacement", &text("y"));
+    rest(&mut s);
+    assert_eq!(outputs(&s, SECOND), vec![text("y hen")]);
+    let after = made(&s);
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert_eq!(after.last().unwrap().matches("y hen").count(), 2, "{after:?}");
+}
+
+/// A result that lacks an item can't be read by the cards after it, so it is recomputed as before.
+#[test]
+fn a_partial_result_is_not_kept() {
+    let mut s = empty();
+    let sources = [90, 91].map(|n| NodeId::from_bytes([n; 16]));
+    let picture = |s: &mut Session, id: NodeId, bytes: &[u8]| {
+        let hash = s.import_asset(bytes).unwrap();
+        set(s, id, "asset", &Value::Media(AssetRef { hash, mime: "image/png".parse().unwrap(), meta: MediaMeta::default() }));
+    };
+    let config = [("modality".to_owned(), text("image"))].into();
+    let batch = s.kinds().get(nodecraft_nodes::batch::ID).unwrap().instantiate_instance(BATCH, config, &Default::default()).unwrap();
+    s.dispatch("node.add", &json!({"canvas": CANVAS, "node": batch})).unwrap();
+    for id in sources {
+        create(&mut s, id, "source.image");
+        wire(&mut s, (id, "out"), (BATCH, "in"));
+    }
+    picture(&mut s, sources[0], &png(16, 12));
+    picture(&mut s, sources[1], b"not a picture");
+    create(&mut s, FIRST, "image.flip");
+    wire(&mut s, (BATCH, "item"), (FIRST, "image"));
+    rest(&mut s);
+    let partial = active(&s, FIRST);
+    assert!(node(&s, FIRST).history.iter().any(|made| made.id == partial && made.is_partial()));
+    picture(&mut s, sources[1], &png(8, 6));
+    rest(&mut s);
+    let whole = active(&s, FIRST);
+    choose(&mut s, FIRST, partial);
+    assert!(!remembers(&s, FIRST) && marked_stale(&s, FIRST));
+    rest(&mut s);
+    assert_eq!(active(&s, FIRST), whole);
+}
+
 /// An older result of a model card is out of date as ever, and stays without a run.
 #[test]
 fn a_model_card_keeps_saying_it_is_out_of_date() {

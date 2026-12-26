@@ -100,14 +100,15 @@ fn choose(c: &Context<'_>, canvas: CanvasId, node: &Node, generation: Option<Gen
 }
 
 /// What `node` has to remember to keep `generation`: nothing when that was made from what the card reads
-/// now, when the card doesn't recompute by itself, or when what it reads can't be told.
+/// now, when the card doesn't recompute by itself, when the cards after it couldn't use that result, or when
+/// what it reads can't be told.
 fn kept(c: &Context<'_>, canvas: CanvasId, node: &Node, generation: GenerationId) -> Option<Value> {
     let on = c.document.canvases().get(&canvas)?;
+    let made = node.history.iter().find(|made| made.id == generation && chosen::usable(node, made))?;
     if !crate::live_actions::follows(c.document, on, c.kinds, node) {
         return None;
     }
     let now = nodecraft_exec::staleness::input_hash(on, c.kinds, node.id).ok()?;
-    let made = node.history.iter().find(|made| made.id == generation)?;
     (made.input_hash != Some(now)).then(|| chosen::entry(generation, now))
 }
 
@@ -327,7 +328,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             alternate_shortcuts: &[],
             input_schema: select_schema,
-            params_doc: "{canvas, id: NodeId, generation: GenerationId | null} -> {active}; makes a result the node's active one (what downstream nodes use); null clears it. On a card that updates itself an older result stays until the card's inputs or settings change, or the card alone is run.",
+            params_doc: "{canvas, id: NodeId, generation: GenerationId | null} -> {active}; makes a result the node's active one (what downstream nodes use); null clears it. On a card that updates itself an older result stays until the card's inputs or settings change, or a run names that card alone or starts from it (run.from_here); a run it is only part of uses it.",
             enabled: enabled_select,
             run: select,
         },

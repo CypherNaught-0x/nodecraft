@@ -305,6 +305,7 @@ fn plan(
     // Each wanted node on its own terms: one that can't run yet (nothing connected, or a model
     // upstream with no result) mustn't hold the others back. One walk decides for all (#549).
     let runnable = ready_alone_expanded(&expanded, kinds, &wanted, &stale, &|step| local_step(step, planned, kinds)).unwrap_or_default();
+    let runnable = before_choices(live, kinds, runnable, &stale)?;
     if runnable.is_empty() {
         return Ok(None);
     }
@@ -403,6 +404,23 @@ pub(crate) fn follows(document: &Project, canvas: &Canvas, kinds: &Registry, nod
     node.kind != technique::ID
         || (!bypass::is_on(canvas, kinds, node)
             && nodecraft_exec::technique::expand(document.canvases(), canvas, kinds).is_ok_and(|expanded| local_technique(&expanded, kinds, node.id)))
+}
+
+/// `runnable` without the cards after a chosen result (#1285) that this round may put out of date by what it
+/// makes before it. They follow once that is there: only then is it known whether the choice stays, and they
+/// are never made from the new and the old together.
+fn before_choices(canvas: &Canvas, kinds: &Registry, mut runnable: BTreeSet<NodeId>, stale: &BTreeSet<NodeId>) -> Result<BTreeSet<NodeId>, Error> {
+    let held = |node: &Node| !stale.contains(&node.id) && chosen::under(kinds, node).is_some();
+    let mut chosen: BTreeSet<NodeId> = canvas.nodes().values().filter(|node| held(node)).map(|node| node.id).collect();
+    if chosen.is_empty() || runnable.len() < 2 {
+        return Ok(runnable);
+    }
+    let links = nodecraft_exec::planner::Links::of(canvas, kinds)?;
+    let reached = links.after(&runnable);
+    chosen.retain(|id| reached.contains(id));
+    let waiting = links.after(&chosen);
+    runnable.retain(|id| !waiting.contains(id));
+    Ok(runnable)
 }
 
 /// The cards of `canvas`, but for `wanted`, that show a chosen result made from what they read now.

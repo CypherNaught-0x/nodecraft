@@ -355,7 +355,7 @@ feeds are listed in `waiting` for the next run. They start nothing; start the qu
 In the app they are **Run changed** (⌘/Ctrl+Enter) and **Run workflow**.
 
 **Runs from a card on (#1258):** `run.from_here {canvas, nodes}` quotes the named cards and every card after them that
-has to be made again, and nothing before them; start it with `run.start {canvas, nodes, mode: "from_here", accept}`.
+has to be made again, and nothing before them (an older result chosen on a named card gives way); start it with `run.start {canvas, nodes, mode: "from_here", accept}`.
 `reads` in every quote lists `{node, from, state}` for results of cards the run leaves alone: `outdated` ones are used
 as they are, `missing` ones and those that a `bypassed` card has nothing to pass on for block the run.
 

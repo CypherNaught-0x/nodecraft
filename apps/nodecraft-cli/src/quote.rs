@@ -96,6 +96,9 @@ fn with_upstream(canvas: &Canvas, kinds: &nodecraft_nodes::Registry, nodes: &[No
             }
         }
     }
+    // Those that a chosen result between two of them brings in (#1285). A canvas that can't be read has none.
+    let more = nodecraft_exec::planner::taken_in_with(canvas, kinds, &seen, stale).unwrap_or_default();
+    seen.extend(more);
     seen
 }
 

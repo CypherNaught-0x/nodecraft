@@ -17,22 +17,37 @@ It holds while that result is the active one **and** the card's input hash is st
 - the card isn't out of date, so it has no mark, no live round touches it, and a run of the cards after it neither
   runs nor replaces it. They read the chosen result like any other, live and paid, as input hashes are over the
   active output;
-- what is out of date before it goes no further. A model card that waits for a run doesn't make the chosen card or
+- a **model card** out of date before it goes no further. It waits for a run, so it doesn't make the chosen card or
   what follows out of date, and *Run with upstream* of a card after it doesn't run what is before it. Once the model
-  card has a new result, the chosen card reads something else.
+  card has a new result, the chosen card reads something else;
+- a **local card** before it whose own inputs or settings changed does count, for the chosen card and what follows it.
+  That one is made again free of charge, so the choice is about to end, and a paid run must not use the old picture
+  unnoticed, least of all in the CLI or over MCP, where no live rounds run. This also holds for one that live rounds
+  leave alone, because it failed or makes a video. It counts through other local cards, but not past a batch, which
+  only collects what is there, nor past a model card. A Technique is local here if its result says that it called no
+  model (`Generation::job_keys`).
+
+**Runs around it.** As out of date stops at the chosen card, a run could hold a card before it and one after it, but
+not itself: the later one, possibly paid, would be sent the old picture just before the choice ends. So a run with
+upstream or of all that is out of date takes the chosen card in, and whatever lies between it and the later card, once
+it makes anything before it again (`Graph::with_upstream`). Live rounds make what is before the chosen card first and
+what is after it in the next round. If the earlier card's new result is the same as before, the choice stays.
 
 Anything else makes the entry mean nothing: other inputs, another active result, a result that is gone, a value that
-can't be read, or a card that calls a model. It is no part of the input hash. If the hash can't be told (a canvas over
-the budget, an invalid input) or the card has no room for the entry, the result is chosen without it.
+can't be read, a result the cards after it can't use (it lacks items, or has other outputs than the card), or a card
+that calls a model. It is no part of the input hash. If the hash can't be told (a canvas over the budget, an invalid
+input) or the card has no room for the entry, the result is chosen without it.
 
 ### When it ends
 
 - **Inputs or settings change:** the card recomputes as before. Reusing a result that is there already drops the
   entry. So does a live round that finds the chosen result was made from just what the card reads by now;
   otherwise the choice would come back when a setting is moved there and back.
-- **The card alone is run or refreshed** (`run.start` where no other step reads it, `run.reuse` naming only it): it is
-  brought up to date. Where a run also has a card that reads it, the choice stays even if both are named, so what is
-  paid for is made from what the card shows. In `if_outdated` it stays too.
+- **A run is about the card:** it names that card alone (`run.start` in the modes `selected` and `with_upstream`,
+  `run.reuse`), or starts from it (`run.from_here`, whichever cards it starts from). It is brought up to date, whatever
+  reads it. Any other run uses the choice: one that names several cards, one from a card before it that has nothing to
+  make again, or one of the whole canvas. So what is paid for is made from what the card shows. In `if_outdated` it
+  stays too.
 - The chosen result is deleted, or the card cleared.
 
 While a setting before the card is dragged, the preview shows the card as it will be. Bypassing a card before it and
@@ -54,5 +69,5 @@ which don't recompute live.
 
 NodeCraft keeps config keys it doesn't know, so an earlier version opens such a project. It counts the key as part of
 the input hash, though: the card is out of date there and recomputes once, free of charge, and the choice is lost.
-The format number stays. Headless hosts run no live rounds: a card before the chosen one that was edited there waits
-until it is run itself.
+The format number stays. Headless hosts run no live rounds: a card before the chosen one that was edited there, and
+what follows it, are out of date until they are run.

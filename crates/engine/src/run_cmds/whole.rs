@@ -102,7 +102,7 @@ pub(super) fn specs() -> [CommandSpec; 3] {
             shortcut: Some("Command+Shift+Enter"),
             alternate_shortcuts: &[],
             input_schema: from_here_schema,
-            params_doc: "{canvas, nodes: [NodeId]} -> run.quote's result for mode `from_here`, plus {mode: \"from_here\"}. Quotes the named cards, whether or not they are up to date, and every card after them that has to be made again because of it, in dependency order. Nothing before them runs: results there are used as they are, `reads` names the ones that are out of date, and a missing one blocks the run by name. A named card with nothing to run (a source, a router, a batch, a bypassed card) stands for what follows it. Cards after a batch the run feeds are listed in `waiting` for the next run. Starts nothing: start it with run.start {canvas, nodes, mode: \"from_here\", accept}. Read-only.",
+            params_doc: "{canvas, nodes: [NodeId]} -> run.quote's result for mode `from_here`, plus {mode: \"from_here\"}. Quotes the named cards, whether or not they are up to date (an older result chosen on one gives way), and every card after them that has to be made again because of it, in dependency order. Nothing before them runs: results there are used as they are, `reads` names the ones that are out of date, and a missing one blocks the run by name. A named card with nothing to run (a source, a router, a batch, a bypassed card) stands for what follows it. Cards after a batch the run feeds are listed in `waiting` for the next run. Starts nothing: start it with run.start {canvas, nodes, mode: \"from_here\", accept}. Read-only.",
             enabled: enabled_from_here,
             run: run_from_here,
         },

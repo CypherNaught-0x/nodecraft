@@ -1642,6 +1642,9 @@ fn with_upstream(session: &Session, canvas: CanvasId, ids: &[NodeId], stale: &BT
             }
         }
     }
+    // Those that a chosen result between two of them brings in (#1285). A canvas that can't be read has none.
+    let more = nodecraft_exec::planner::taken_in_with(canvas, session.kinds(), &seen, stale).unwrap_or_default();
+    seen.extend(more);
     seen
 }
 
