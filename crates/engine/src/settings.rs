@@ -4,8 +4,9 @@
 //! `NODECRAFT_CONFIG_DIR` variable (empty means in-memory only), a `portable.txt` next to the
 //! executable (settings go in `config/` beside it; the Windows portable zip ships one), then the
 //! platform folder (`~/.config/nodecraft`, `~/Library/Application Support/nodecraft`,
-//! `%APPDATA%\nodecraft`). Opening never fails: a damaged file is moved aside and defaults are
-//! used, a bad section falls back to its defaults, and the [`LoadReport`] says what happened.
+//! `%APPDATA%\nodecraft`). A dev channel build has `nodecraft-dev` there, and the same variable.
+//! Opening never fails: a damaged file is moved aside and defaults are used, a bad section falls
+//! back to its defaults, and the [`LoadReport`] says what happened.
 //! Hand edits, comments and unknown keys survive saves, and so does what another open window
 //! changed ([`SettingsStore`]). What the Settings panel and the `settings.*` commands offer of
 //! them is in [`schema`].
@@ -95,8 +96,9 @@ pub struct AutomationSettings {
     pub mcp_port: u16,
 }
 
-/// The port the built-in MCP server listens on unless settings name another.
-pub const DEFAULT_MCP_PORT: u16 = 41116;
+/// The port the built-in MCP server listens on unless settings name another. A dev build has its
+/// own, so that it and the release can both listen (41117 is `nodecraft-cli mcp --listen`'s).
+pub const DEFAULT_MCP_PORT: u16 = if crate::build_info::CHANNEL.is_dev() { 41118 } else { 41116 };
 /// The keychain account holding the built-in MCP server's bearer token.
 pub const MCP_TOKEN_ACCOUNT: &str = "nodecraft-mcp-server";
 
@@ -403,7 +405,7 @@ pub struct ShareSettings {
 }
 
 impl craft_settings::Settings for NodeCraftSettings {
-    const APP_ID: &'static str = "nodecraft";
+    const APP_ID: &'static str = crate::build_info::CHANNEL.settings_name();
     const SCHEMA_VERSION: u32 = 2;
     const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt"];
 
@@ -626,9 +628,30 @@ impl KeySettings {
 /// memory only. Portable mode is judged by this executable's folder.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn settings_dir() -> Option<std::path::PathBuf> {
+    resolve(crate::build_info::CHANNEL, craft_settings::Probe::default()).dir
+}
+
+/// The variable that names the settings folder, whichever channel this is.
+#[cfg(not(target_arch = "wasm32"))]
+const CONFIG_DIR_VAR: &str = "NODECRAFT_CONFIG_DIR";
+
+/// Where a build of `channel` keeps its settings.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve(channel: crate::build_info::Channel, probe: craft_settings::Probe) -> craft_settings::Resolved {
     use craft_settings::Settings;
     let portable = craft_settings::Portable { markers: NodeCraftSettings::PORTABLE_MARKERS, dir: NodeCraftSettings::PORTABLE_DIR };
-    craft_settings::paths::resolve(NodeCraftSettings::APP_ID, &portable, &Location::Auto, &craft_settings::Probe::default()).dir
+    let name = channel.settings_name();
+    craft_settings::paths::resolve(name, &portable, &Location::Auto, &with_config_dir_var(name, probe))
+}
+
+/// `probe`, answering for the variable `craft-settings` makes from the folder's name with
+/// [`CONFIG_DIR_VAR`]. Otherwise a dev build would look at `NODECRAFT_DEV_CONFIG_DIR` only, and
+/// someone who isolates it as every other build would reach a real profile.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_config_dir_var(name: &str, probe: craft_settings::Probe) -> craft_settings::Probe {
+    let derived = craft_settings::paths::env_var_name(name);
+    let craft_settings::Probe { env, exe_dir, platform_config_dir } = probe;
+    craft_settings::Probe { env: Box::new(move |asked| env(if asked == derived { CONFIG_DIR_VAR } else { asked })), exe_dir, platform_config_dir }
 }
 
 /// The largest `config.toml` [`peek`] reads; a bigger one is ignored (defaults are used).
@@ -777,7 +800,8 @@ pub fn open(location: Location) -> (SettingsStore, LoadReport) {
     SettingsStore::open(location)
 }
 
-/// The folder of project locks all of this person's windows share, or `None` when
+/// The folder of project locks all of this person's windows share, a dev build's and the
+/// release's alike, or `None` when
 /// `NODECRAFT_CONFIG_DIR` names the settings folder: such a profile is on its own and writes
 /// nothing elsewhere, so its locks stay in it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -786,8 +810,7 @@ pub fn shared_project_locks() -> Option<std::path::PathBuf> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn shared_project_locks_for(probe: &craft_settings::Probe) -> Option<std::path::PathBuf> {
-    use craft_settings::{Settings, paths};
-    let own = (probe.env)(&paths::env_var_name(NodeCraftSettings::APP_ID)).is_some();
+    let own = (probe.env)(CONFIG_DIR_VAR).is_some();
     if own { None } else { nodecraft_format::project_locks::shared_folder() }
 }
 
@@ -1139,6 +1162,29 @@ mod tests {
             craft_settings::Probe { env: Box::new(|name| (name == "NODECRAFT_CONFIG_DIR").then(Default::default)), exe_dir: None, platform_config_dir: None };
         let (store, _) = SettingsStore::open_with(OpenOptions::new(Location::Auto).probe(probe));
         assert!(!store.is_persistent(), "an empty NODECRAFT_CONFIG_DIR keeps settings in memory");
+    }
+
+    #[test]
+    fn each_channel_has_its_own_folder_and_the_same_variable() {
+        use crate::build_info::Channel;
+        let base = tempfile::tempdir().unwrap();
+        let probe = |value: Option<&str>| {
+            let value = value.map(std::ffi::OsString::from);
+            craft_settings::Probe {
+                env: Box::new(move |name| value.clone().filter(|_| name == "NODECRAFT_CONFIG_DIR")),
+                exe_dir: Some(base.path().join("bin")),
+                platform_config_dir: Some(base.path().to_path_buf()),
+            }
+        };
+        for (channel, folder) in [(Channel::Release, "nodecraft"), (Channel::Dev, "nodecraft-dev")] {
+            assert_eq!(resolve(channel, probe(None)).dir, Some(base.path().join(folder)));
+            assert_eq!(resolve(channel, probe(Some("/isolated"))).dir, Some("/isolated".into()), "{channel:?} honours the variable");
+            assert_eq!(resolve(channel, probe(Some(""))).dir, None, "{channel:?} keeps settings in memory");
+        }
+        std::fs::create_dir(base.path().join("bin")).unwrap();
+        std::fs::write(base.path().join("bin").join("portable.txt"), "").unwrap();
+        assert_eq!(resolve(Channel::Dev, probe(None)).dir, Some(base.path().join("bin").join("config")), "a portable copy stays one");
+        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 1, "looking makes nothing");
     }
 
     #[test]

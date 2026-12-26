@@ -14,6 +14,14 @@ fn retire(locks: &ProjectLocks, name: &str) {
 }
 
 #[test]
+fn every_channel_shares_the_releases_lock_folder() {
+    // A dev build with locks of its own could write a project the release has open.
+    let ends = Path::new("io.github.cyphernaught0x.nodecraft").join(FOLDER);
+    assert!(shared_folder().is_none_or(|folder| folder.ends_with(&ends)));
+    assert_eq!(APP_ID, "io.github.cyphernaught0x.nodecraft");
+}
+
+#[test]
 fn a_file_moved_between_opening_and_locking_is_not_taken_for_the_lock() {
     let dir = tempfile::tempdir().unwrap();
     let locks = locks(dir.path());

@@ -114,9 +114,13 @@ impl SettingsStore {
         Self::open_with(OpenOptions::new(location))
     }
 
-    pub fn open_with(options: OpenOptions<NodeCraftSettings>) -> (Self, LoadReport) {
+    pub fn open_with(mut options: OpenOptions<NodeCraftSettings>) -> (Self, LoadReport) {
         let debounce = options.debounce;
-        let (inner, report) = craft_settings::SettingsStore::open_with(options);
+        let name = <NodeCraftSettings as craft_settings::Settings>::APP_ID;
+        options.probe = super::with_config_dir_var(name, options.probe);
+        let (inner, mut report) = craft_settings::SettingsStore::open_with(options);
+        // The log names the variable that was read.
+        report.rule = report.rule.replace(&craft_settings::paths::env_var_name(name), super::CONFIG_DIR_VAR);
         let (base, dirty) = (inner.get().clone(), inner.is_dirty());
         (Self { inner, base, dirty, due: None, failures: 0, debounce, merged: None }, report)
     }

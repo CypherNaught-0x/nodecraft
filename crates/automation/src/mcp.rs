@@ -949,7 +949,7 @@ impl McpServer {
         json!({
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "nodecraft", "title": "NodeCraft", "version": env!("CARGO_PKG_VERSION")},
+            "serverInfo": {"name": "nodecraft", "title": nodecraft_engine::build_info::APP_NAME, "version": env!("CARGO_PKG_VERSION")},
             "instructions": "NodeCraft is a node canvas for generative media. Call command_list to see what you can do, canvas_inspect to read the project, ids_new for new node ids, and command_run to change things (edits can be undone with edit.undo)."
         })
     }

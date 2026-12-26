@@ -53,7 +53,8 @@ pub fn serve(server: &mut McpServer, addr: SocketAddr) -> ExitCode {
     let _ = writeln!(err, "NodeCraft MCP server on {url}");
     if shown {
         let _ = writeln!(err, "token (shown once; set {TOKEN_VAR} to choose your own): {}", token.expose());
-        let _ = writeln!(err, "  claude mcp add --transport http nodecraft {url} --header \"Authorization: Bearer {}\"", token.expose());
+        let name = nodecraft_engine::build_info::CHANNEL.settings_name();
+        let _ = writeln!(err, "  claude mcp add --transport http {name} {url} --header \"Authorization: Bearer {}\"", token.expose());
     } else {
         let _ = writeln!(err, "token: from {TOKEN_VAR} ({})", token.masked());
     }

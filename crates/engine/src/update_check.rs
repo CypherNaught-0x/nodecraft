@@ -20,6 +20,9 @@ use std::cmp::Ordering;
 /// The host service that reads the release list.
 pub const UPDATE_SERVICE: &str = "updates.fetch";
 
+/// Why a dev channel build doesn't look for releases: none of them is a newer dev build.
+pub const DEV_UPDATES: &str = "This is NodeCraft Dev, which releases don't update. Run `cargo xtask install-dev` again in your checkout to update it.";
+
 /// NodeCraft's releases, newest first.
 pub const RELEASES_URL: &str = "https://api.github.com/repos/CypherNaught-0x/NodeCraft/releases?per_page=100";
 

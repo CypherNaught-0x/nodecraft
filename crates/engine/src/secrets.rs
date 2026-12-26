@@ -18,8 +18,9 @@ use serde_json::{Value, json};
 
 use crate::commands::Services;
 
-/// The keychain service name: the app id.
-pub const SERVICE: &str = "io.github.cyphernaught0x.nodecraft";
+/// The keychain service name: the app id, so a dev build keeps its own keys and never reads the
+/// release's.
+pub const SERVICE: &str = crate::build_info::APP_ID;
 /// The host-service capability the `keys.*` commands use.
 pub const KEY_SERVICE: &str = "keys.store";
 

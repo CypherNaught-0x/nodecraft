@@ -346,7 +346,7 @@ impl NodeCraftApp {
             None => "",
         };
         let full = self.storage_nearly_full().map(|percent| format!(" (storage {percent}% full)")).unwrap_or_default();
-        format!("{name}{dirty}{busy}{full} — NodeCraft")
+        format!("{name}{dirty}{busy}{full} — {}", nodecraft_engine::build_info::APP_NAME)
     }
 
     /// Takes in a background save, open or recovery that has finished (#461), without waiting for one
