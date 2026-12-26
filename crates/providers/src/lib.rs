@@ -99,6 +99,7 @@ mod model_file;
 /// ModelArk's error table, shared by its image and video adapters.
 #[cfg(any(feature = "seedance", feature = "seedream"))]
 mod modelark;
+pub mod moved;
 #[cfg(feature = "openai-audio")]
 pub mod openai_audio;
 /// OpenAI's error table, shared by its audio and image adapters and LiteLLM's image adapter.

@@ -265,7 +265,8 @@ async fn comfy_lists(env: &HostEnv<'_>, wanted: &[(&String, (&str, &str))]) -> R
 /// read, with the first list's error.
 async fn higgsfield_lists(env: &HostEnv<'_>, wanted: &[&String]) -> Result<Vec<(String, Listed)>, Failure> {
     use nodecraft_providers::higgsfield::{RESTYLE_PRESETS, SOUL_IDS};
-    let provider = crate::provider_setup::higgsfield(env).map_err(not_set_up("Higgsfield"))?;
+    let provider =
+        crate::provider_setup::at_address("higgsfield", env).and_then(|env| crate::provider_setup::higgsfield(&env)).map_err(not_set_up("Higgsfield"))?;
     let failed = |what: &str, error: nodecraft_providers::ProviderError| {
         Error::new(provider_kind(error.kind), format!("Higgsfield's {what} couldn't be read: {}", error.message))
     };
@@ -299,7 +300,8 @@ async fn higgsfield_lists(env: &HostEnv<'_>, wanted: &[&String]) -> Result<Vec<(
 
 /// The ElevenLabs voices: the library's premade voices and the account's own (#670).
 async fn elevenlabs_lists(env: &HostEnv<'_>, wanted: &[&String]) -> Result<Vec<(String, Listed)>, Failure> {
-    let provider = crate::provider_setup::elevenlabs(env).map_err(not_set_up("ElevenLabs"))?;
+    let provider =
+        crate::provider_setup::at_address("elevenlabs", env).and_then(|env| crate::provider_setup::elevenlabs(&env)).map_err(not_set_up("ElevenLabs"))?;
     let voices = provider
         .voices()
         .await

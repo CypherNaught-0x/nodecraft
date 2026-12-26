@@ -108,8 +108,8 @@ fn settings_are_checked_by_provider_without_echoing_input() {
     assert_eq!(base_url(&settings, "openai").unwrap(), None, "blank: the default");
     settings.base_urls.insert("openai".into(), "http://127.0.0.1:4000/v1/".into());
     assert_eq!(base_url(&settings, "openai").unwrap().unwrap().as_str(), "http://127.0.0.1:4000/v1");
-    settings.base_urls.insert("replicate".into(), "https://x.example".into());
-    assert_eq!(base_url(&settings, "replicate").unwrap(), None, "a provider not listed keeps its API");
+    settings.base_urls.insert("bedrock".into(), "https://x.example".into());
+    assert_eq!(base_url(&settings, "bedrock").unwrap(), None, "a provider not listed keeps its API");
     for bad in ["ftp://proxy.example/v1", "http://proxy.example/v1", "https://user:sk-secret@proxy.example/v1", "not a url"] {
         settings.base_urls.insert("anthropic".into(), bad.into());
         let error = base_url(&settings, "anthropic").unwrap_err();
@@ -136,12 +136,12 @@ fn settings_are_checked_by_provider_without_echoing_input() {
     let mut odd = ProviderSettings::default();
     odd.base_urls.insert("OpenAI".into(), "https://proxy.example/v1".into());
     odd.base_urls.insert("anthropic".into(), BaseUrlEntry::Unreadable(serde_json::json!(["x"])));
-    odd.base_urls.insert("replicate".into(), "https://x.example".into());
+    odd.base_urls.insert("bedrock".into(), "https://x.example".into());
     assert!(base_url(&odd, "openai").is_err());
     assert!(base_url(&odd, "anthropic").is_err());
     assert_eq!(base_url(&odd, "openai-images").unwrap(), None);
     assert!(account_redirected(&odd, "openai") && account_redirected(&odd, "anthropic"));
-    assert!(!account_redirected(&odd, "replicate") && !account_redirected(&ProviderSettings::default(), "openai"));
+    assert!(!account_redirected(&odd, "bedrock") && !account_redirected(&ProviderSettings::default(), "openai"));
     assert!(shared_key_conflict(&odd, "openai-audio").is_some());
     assert!(shared_key_conflict(&odd, "anthropic").is_none(), "it has its own entry, which refuses on its own");
     assert!(shared_key_conflict(&ProviderSettings::default(), "openai-images").is_none());
@@ -152,5 +152,20 @@ fn settings_are_checked_by_provider_without_echoing_input() {
     for entry in PROVIDERS {
         assert_eq!(endpoint(entry.provider), Some(entry));
         assert!(BaseUrl::parse(entry.default).is_ok(), "{} default", entry.provider);
+    }
+}
+
+#[test]
+fn every_provider_that_takes_a_key_takes_an_address_or_says_why_not() {
+    let catalog = crate::generation_catalog::GenerationCatalog::builtin().unwrap().run_catalog();
+    for model in catalog.catalog().models() {
+        let Some(account) = crate::provider_setup::key_account(&model.provider) else { continue };
+        assert!(endpoint(&model.provider).is_some() != fixed(account).is_some(), "{} ({account})", model.provider);
+    }
+    // An adapter that is moved has the address its requests are written for as its default.
+    for entry in PROVIDERS {
+        if let Some(bases) = nodecraft_providers::moved::own_bases(entry.provider) {
+            assert_eq!(bases.first(), Some(&entry.default), "{}", entry.provider);
+        }
     }
 }

@@ -139,11 +139,15 @@ one on your own network, because its address can change.
 
 ### Custom endpoints (base URLs)
 
-OpenAI chat, Anthropic chat and OpenAI Images can be served from another server that speaks the
-same API, such as vLLM or LM Studio (#960). A LiteLLM server has [its own entry](#litellm). On the desktop and in the CLI, set
-the base URL, including the API's version path, under `[providers.base_urls]` in `config.toml`.
-In the desktop app, the API keys panel's **Endpoints** rows show the address each provider uses
-(its default, or the one set) and set, change or reset it next to the key (#962): an address is
+Any provider with a key can be served from another server that speaks its API, such as vLLM,
+LM Studio or a gateway in front of it (#960, #1271). A LiteLLM server has [its own entry](#litellm).
+On the desktop and in the CLI, set the base URL under `[providers.base_urls]` in `config.toml`, by
+catalog provider id. It takes the place of the provider's own, which the panel shows as its
+default, version path included. Four take none, and the panel says why: Amazon Bedrock (its Region
+decides the address, and requests are signed for it), Google Cloud (it signs in with the service
+account's own addresses), Azure OpenAI (`azure_openai_url` is its address) and Comfy Cloud.
+In the desktop app, choose a provider in the API keys panel and its **Endpoints** rows show the
+address it uses (its default, or the one set); those that have one set are always listed. They set, change or reset it next to the key (#962): an address is
 checked before anything is saved, written to `config.toml` at once, and runs and **Test** follow
 it without a restart. The app reads a hand edit of the file when it starts, so restart it after
 editing the file. In the browser, only OpenAI chat can take a base URL: use the Providers panel's
@@ -154,6 +158,7 @@ editing the file. In the browser, only OpenAI chat can take a base URL: use the 
 openai = "http://127.0.0.1:4000/v1"        # chat: /chat/completions
 anthropic = "https://gateway.example/v1"   # chat: /messages
 openai-images = "http://127.0.0.1:4000/v1" # /images/generations and /images/edits
+replicate = "https://gateway.example/replicate" # in place of https://api.replicate.com/v1
 ```
 
 - With no entry, or a blank one, the provider uses its own API, and nothing about it changes.
@@ -162,11 +167,25 @@ openai-images = "http://127.0.0.1:4000/v1" # /images/generations and /images/edi
   host, and the key is dropped when a redirect leaves its origin. While any provider has a base
   URL, NodeCraft never sends that account's key to a provider's own API:
   - another adapter that reads the same account but has no base URL of its own is refused. With
-    `openai` set, OpenAI Images needs its own entry, and OpenAI speech and transcription
-    (`openai-audio`, which takes no base URL) can't run until the entry is removed;
+    `openai` set, OpenAI Images (`openai-images`) and OpenAI speech and transcription
+    (`openai-audio`) need their own entries. The same goes for the three Gemini providers, and for
+    Seedream and Seedance;
+  - a request that would take the key anywhere else is refused, such as a status address on another
+    host in the server's reply. Files are fetched from where the server says, without the key, but
+    an adapter that takes files only from its provider's own hosts still does. So a gateway has to
+    pass the provider's own links on unchanged. If it puts its own in their place, a fal or Black
+    Forest Labs job is refused after it was started, and files from those two, Replicate, Runway,
+    Magnific and Gemini video can't be fetched. Elsewhere a link to a local address or with a port
+    of its own can't be. Such jobs may already be billed;
+  - no redirect is followed with the key (the text providers follow one that stays on the same
+    server). A finished file's redirect to another host is followed, without the key;
+  - OpenAI's Realtime speech connects below the same address, which must be HTTPS for it;
+  - Black Forest Labs answers from regional servers, and a gateway isn't told which: it has to find
+    a task whatever region took it;
   - `keys.test` checks the key at that server instead (#962): `GET <base>/models` with the key as
     `Authorization: Bearer` for `openai`, `GET <base>/models?limit=1` with `x-api-key` for
-    `anthropic`, redirects not followed. If the settings disagree on one server for the account
+    `anthropic`, and for others the provider's own check, if it is below their default address;
+    redirects not followed. If the settings disagree on one server for the account
     (OpenAI chat and OpenAI Images set to different ones, or the file now names another address,
     or none, than the app saved), it answers *unverifiable* and sends nothing;
   - the desktop agent panel follows the OpenAI or Anthropic base URL, or refuses. It also
@@ -200,7 +219,8 @@ openai-images = "http://127.0.0.1:4000/v1" # /images/generations and /images/edi
   `gpt-4.1-mini-2025-04-14`). For LiteLLM, add them as model aliases.
 
 The rules are recorded in
-[the custom base URL decision](decisions/2026-11-03-custom-base-urls.md). Models that only the
+[the custom base URL decision](decisions/2026-11-03-custom-base-urls.md) and
+[its extension to every provider](decisions/2026-12-25-endpoints-for-every-provider.md). Models that only the
 server offers can be used through [LiteLLM](#litellm).
 
 ### LiteLLM

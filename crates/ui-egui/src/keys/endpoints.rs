@@ -13,6 +13,9 @@ use crate::type_roles::Role;
 /// The longest address a field takes.
 const MAX_URL_CHARS: usize = 2048;
 
+/// The endpoints shown whatever is chosen or set.
+const ALWAYS: [&str; 3] = ["openai", "anthropic", "openai-images"];
+
 /// A base URL to save for `provider`: `None` resets it to the provider's own API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointChange {
@@ -77,20 +80,30 @@ impl Endpoints {
         std::mem::take(&mut self.changes)
     }
 
-    /// Draws the rows; nothing when the host has given no settings.
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, t: &Tokens) {
+    /// Draws the rows; nothing when the host has given no settings. There are too many providers to
+    /// list: those of `account`, chosen in the form above, come first, then the ones that have an
+    /// address and the most used.
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, account: &str, t: &Tokens) {
         let Some(in_use) = self.in_use.clone() else { return };
         controls::section_head(ui, t, "Endpoints", "");
         super::explain(
             ui,
             t,
-            "Send a provider's requests and its key to another server that speaks its API, such as vLLM. \
-             Leave blank for the provider's own API. For a LiteLLM server, choose LiteLLM as the provider above instead. Test checks the key at the address in use.",
+            "Send a provider's requests and its key to another server that speaks its API, such as vLLM or a gateway. \
+             Choose any provider above to set its address here; blank means its own API. For a LiteLLM server, choose LiteLLM instead. \
+             Test checks the key at the address in use.",
         );
         ui.add_space(t.space_xs);
-        for entry in custom_endpoints::available() {
-            let state = in_use.get(entry.provider).cloned().unwrap_or(InUse::Default);
-            self.row(ui, entry, &state, t);
+        if let Some(why) = custom_endpoints::fixed(account) {
+            super::explain(ui, t, why);
+            ui.add_space(t.space_xs);
+        }
+        let of_account = |entry: &CustomEndpoint| nodecraft_engine::provider_setup::key_account(entry.provider) == Some(account);
+        let state = |entry: &CustomEndpoint| in_use.get(entry.provider).cloned().unwrap_or(InUse::Default);
+        let chosen = custom_endpoints::available().filter(|entry| of_account(entry));
+        let others = custom_endpoints::available().filter(|entry| !of_account(entry) && (ALWAYS.contains(&entry.provider) || state(entry) != InUse::Default));
+        for entry in chosen.chain(others) {
+            self.row(ui, entry, &state(entry), t);
         }
         if let Some(notice) = &self.notice {
             crate::feedback::inline_error(ui, t, notice);

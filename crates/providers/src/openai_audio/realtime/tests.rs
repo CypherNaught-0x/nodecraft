@@ -370,3 +370,18 @@ fn the_catalogs_most_a_reading_can_cost_covers_what_the_request_allows() {
     assert!(most(SHORT_TEXT_BYTES, u64::from(MAX_TOKENS)).micros <= short.0.micros);
     assert!(most(4 * 4096, 32_000).micros <= long.0.micros);
 }
+
+/// The key belongs to the server at the custom address (#1271): it never goes to OpenAI.
+#[test]
+fn a_custom_address_is_where_the_connection_goes() {
+    for (base, opened) in
+        [("https://gateway.example/there", Some("wss://gateway.example/there/realtime?model=gpt-realtime-2.1-mini")), ("http://127.0.0.1:9/v1", None)]
+    {
+        let sockets = Arc::new(Scripted::default());
+        let provider =
+            OpenAiAudio::new(Secret::new(KEY).unwrap(), Arc::new(NoHttp)).with_sockets(sockets.clone()).at(&crate::base_url::BaseUrl::parse(base).unwrap());
+        assert!(block_on(provider.submit(&job("A pier", json!({})))).is_err(), "the script says nothing");
+        let asked: Vec<String> = sockets.opened.lock().unwrap().iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(asked, Vec::from_iter(opened.map(str::to_owned)), "{base}");
+    }
+}
