@@ -431,6 +431,8 @@ not json
     assert_eq!(executable(messages, "nodecraft-cli"), None);
 }
 
+/// Only macOS asks `ps`, and paths like its own aren't absolute on Windows.
+#[cfg(unix)]
 #[test]
 fn a_running_copy_is_found_by_its_path_or_a_relative_one() {
     let app = Path::new("/a b/NodeCraft Dev.app/Contents/MacOS/NodeCraft Dev");
