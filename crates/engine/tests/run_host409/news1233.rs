@@ -135,7 +135,7 @@ fn a_budget_that_stops_a_card_is_a_decision_while_the_others_go_on() {
     let mut f = slow();
     let cards = more_writers(&mut f, 4);
     start_request(&mut f, all(&cards));
-    news_until(&mut f, "four jobs are at the provider", |f, _| f.mock.requests().len() == 4);
+    news_until(&mut f, "four jobs are at the provider", |f, _| sent(f, 4));
     let spent = Money::new(Currency::USD, 10_000);
     f.host.set_budgets(&mut f.session, Budgets { session: Some(spent), ..Default::default() });
     let running = f.host.jobs().into_iter().find(|job| job.sent && !job.state.is_final()).unwrap();
