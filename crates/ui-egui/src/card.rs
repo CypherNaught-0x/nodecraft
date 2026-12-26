@@ -307,6 +307,10 @@ pub struct CardView<'a> {
     pub model: Option<&'a str>,
     /// What a run of the card costs, as far as it is known (`app/price_cache.rs`).
     pub price: crate::controls::Price<'a>,
+    /// What the server it runs on lists its model at, and what its last run cost: something to go by where
+    /// the price isn't known.
+    pub listed_price: Option<&'a nodecraft_engine::model_catalogs::ListPrice>,
+    pub last_cost: Option<nodecraft_engine::run_cmds::LastCost>,
     /// What the card says about its run and its result (`app/card_states.rs`).
     pub(crate) status: &'a states::Status,
     /// Draws the picture a running job sent of what it is making, where the result will be. Returns
@@ -364,6 +368,8 @@ pub fn show(
         wired,
         model,
         price,
+        listed_price,
+        last_cost,
         status,
         sketch,
         mode,
@@ -450,6 +456,8 @@ pub fn show(
             mode,
             variations,
             price,
+            listed_price,
+            last_cost,
             selected,
             going: status.going.as_ref(),
             bypassed,

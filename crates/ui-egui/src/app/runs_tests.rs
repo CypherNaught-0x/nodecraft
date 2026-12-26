@@ -2237,6 +2237,7 @@ mod card_says;
 mod charge_pictures;
 mod going_on;
 mod known_media795;
+mod last_cost;
 mod new_key;
 mod pays_again;
 mod pictures;

@@ -206,6 +206,8 @@ fn harness(zoom: f32, ppp: f32, control: ParamControl, enabled: bool) -> Harness
                 wired: &[],
                 model: None,
                 price: crate::controls::Price::Pending,
+                listed_price: None,
+                last_cost: None,
                 status: &state.status,
                 sketch: None,
                 mode: None,

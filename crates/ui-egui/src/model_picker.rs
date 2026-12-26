@@ -7,8 +7,10 @@ use crate::controls;
 use crate::icons::Icon;
 use crate::theme::Tokens;
 use nodecraft_catalog::{Catalog, ModelDescriptor, Wiring, model::MAX_TEXT};
+use nodecraft_engine::model_catalogs::ListPrice;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_types::{CanvasId, Error, ErrorKind, NodeId};
+use std::collections::BTreeMap;
 
 mod details;
 mod list;
@@ -138,6 +140,8 @@ pub struct ModelPicker {
     /// highlighted, but its details can be read.
     pointed: Option<usize>,
     server: Option<ServerSection>,
+    /// What the models' own servers list them at, by model id.
+    listed: BTreeMap<String, ListPrice>,
     /// The server entries' and workflows' names in lowercase, computed once for search.
     server_search: Vec<Vec<String>>,
     workflow_search: Vec<String>,
@@ -251,6 +255,7 @@ impl ModelPicker {
             reveal: None,
             current: Vec::new(),
             cards: 1,
+            listed: BTreeMap::new(),
             details: false,
             pointed: None,
             server: None,
@@ -276,6 +281,12 @@ impl ModelPicker {
     pub fn with_current(mut self, models: Vec<String>, cards: usize) -> Self {
         self.current = models;
         self.cards = cards;
+        self
+    }
+
+    /// Says what the models' own servers list them at, by model id.
+    pub fn with_list_prices(mut self, listed: BTreeMap<String, ListPrice>) -> Self {
+        self.listed = listed;
         self
     }
 

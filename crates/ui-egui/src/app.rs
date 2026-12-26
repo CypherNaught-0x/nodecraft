@@ -420,6 +420,8 @@ mod library_browsers;
 mod library_import;
 mod library_saved;
 mod library_view;
+#[cfg(test)]
+mod list_price_tests;
 mod live;
 mod mask_badges;
 mod mask_editor;
@@ -2201,6 +2203,7 @@ impl NodeCraftApp {
         self.refresh_stale_badges();
         self.refresh_mask_badges();
         self.refresh_prices(ui.input(|i| i.time));
+        self.refresh_last_runs();
         self.card_states.refresh(self.runs.as_ref(), self.canvas, ui.ctx());
         self.arrivals.refresh(self.runs.as_ref().map(runs::Runs::jobs).unwrap_or_default(), self.canvas, ui.ctx());
         let mut current = current::Current::new(ui.ctx(), self.view.zoom);
@@ -2468,6 +2471,8 @@ impl NodeCraftApp {
                             _ => None,
                         }),
                         price: self.prices.shown(node.id),
+                        listed_price: nodecraft_engine::model_catalogs::list_price(&self.session, node),
+                        last_cost: self.prices.last(node.id),
                         status: &status,
                         sketch: sketch.as_mut().map(|sketch| sketch as card::Sketch<'_>),
                         mode: schema.and_then(|cached| cached.mode.as_ref()),

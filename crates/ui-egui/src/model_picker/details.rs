@@ -4,15 +4,22 @@ use super::{Row, ServerSection};
 use crate::theme::Tokens;
 use crate::type_roles::Role;
 use nodecraft_catalog::{ModelDescriptor, model::SELECTION_TIER_HELP};
+use nodecraft_engine::model_catalogs::ListPrice;
 use nodecraft_engine::provider_names::provider_name;
 use nodecraft_types::Modality;
 
-/// A model from the catalog.
-pub(super) fn of_model(ui: &mut egui::Ui, model: &ModelDescriptor, unavailable: Option<&str>, t: &Tokens) {
+/// Before the rates a model's own server lists it at.
+const LISTED: &str = "Your LiteLLM server's list price, not a quote:";
+
+/// A model from the catalog, with what its server lists it at.
+pub(super) fn of_model(ui: &mut egui::Ui, model: &ModelDescriptor, unavailable: Option<&str>, listed: Option<&ListPrice>, t: &Tokens) {
     heading(ui, &model.label, unavailable, t);
     let quiet = |ui: &mut egui::Ui, text: String| ui.label(Role::Hint.text(text, t.text_muted));
     quiet(ui, format!("{} · {}", provider_name(&model.provider), model.id));
     ui.label(price_label(model));
+    if let Some(listed) = listed {
+        ui.label(format!("{LISTED} {}", listed.lines().collect::<Vec<_>>().join(", ")));
+    }
     if let Some(retires) = &model.retires {
         ui.label(format!("Ends {}", retires.on));
     }

@@ -96,10 +96,10 @@ inputs = [{{ role = "prompt", modality = "text", min = 1, max = 1, inline = true
 }
 
 const PRICED: &str = r#"type = "per_call", price = "0.04 USD""#;
-const METERED: &str = r#"type = "by_usage", currency = "USD""#;
+pub(super) const METERED: &str = r#"type = "by_usage", currency = "USD""#;
 
 /// Accepts what isn't known of the price, up to `amount`, where the dialog asks for that.
-fn consent(h: &mut Harness<'static, NodeCraftApp>, amount: &str) {
+pub(super) fn consent(h: &mut Harness<'static, NodeCraftApp>, amount: &str) {
     if h.query_by_role_and_label(Role::CheckBox, CONSENT).is_some() {
         type_amount(h, amount);
         h.get_by_role_and_label(Role::CheckBox, CONSENT).click();
@@ -107,7 +107,7 @@ fn consent(h: &mut Harness<'static, NodeCraftApp>, amount: &str) {
     }
 }
 
-fn go(h: &mut Harness<'static, NodeCraftApp>) {
+pub(super) fn go(h: &mut Harness<'static, NodeCraftApp>) {
     let start = start(h);
     click(h, &start);
 }
@@ -123,7 +123,7 @@ fn start(h: &Harness<'static, NodeCraftApp>) -> String {
     labels.rev().find(|label| starts(label)).unwrap()
 }
 
-fn results(app: &NodeCraftApp, node: NodeId) -> usize {
+pub(super) fn results(app: &NodeCraftApp, node: NodeId) -> usize {
     app.session.document().canvases()[&C].nodes()[&node].history.len()
 }
 

@@ -13,7 +13,9 @@ use super::shell::changed_price::Changed;
 use super::*;
 use crate::card::states::Cost;
 use crate::controls::{self, Price};
-use nodecraft_engine::{generation_catalog::GenerationCatalogStamp, provider_routing::RoutingStamp, run_cmds::quote_ahead};
+use nodecraft_engine::run_cmds::{LastAsked, LastCost, last_asked, last_costs, quote_ahead};
+use nodecraft_engine::{generation_catalog::GenerationCatalogStamp, provider_routing::RoutingStamp};
+use nodecraft_exec::cost::UsageLog;
 use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
     time::Duration,
@@ -66,9 +68,21 @@ struct Whole {
     jobs: usize,
 }
 
+/// What the last run of each card cost, read again once the log, the cards' models or what is running changes.
+#[derive(Default)]
+struct LastRuns {
+    log: Option<Arc<UsageLog>>,
+    /// The session, canvas, revision and catalog `asked` was read from.
+    read: Option<(Arc<()>, CanvasId, u64, Option<GenerationCatalogStamp>)>,
+    asked: LastAsked,
+    going: BTreeSet<NodeId>,
+    cost: BTreeMap<NodeId, LastCost>,
+}
+
 #[derive(Default)]
 pub(super) struct PriceCache {
     key: Option<Key>,
+    last: LastRuns,
     /// When the document last changed, in the frame clock's seconds.
     since: f64,
     entries: BTreeMap<NodeId, Entry>,
@@ -87,6 +101,11 @@ impl PriceCache {
         self.entries.get(&node).map_or(Price::Pending, |entry| entry.price.price())
     }
 
+    /// What `node`'s last run cost, if it said so. It isn't what the next one will.
+    pub(super) fn last(&self, node: NodeId) -> Option<LastCost> {
+        self.last.cost.get(&node).copied()
+    }
+
     /// What the button that runs what changed says.
     pub(super) fn changed(&self) -> &Changed {
         &self.whole.said
@@ -100,6 +119,38 @@ impl PriceCache {
 }
 
 impl NodeCraftApp {
+    /// Reads what the last runs cost, where that may have changed. Call before the cards are drawn.
+    pub(super) fn refresh_last_runs(&mut self) {
+        let Some(canvas) = self.session.document().canvases().get(&self.canvas) else { return };
+        let identity = self.session.view_identity();
+        let now = (identity, self.canvas, self.session.revision(), self.session.generation_catalog_stamp().ok());
+        let last = &mut self.prices.last;
+        let same_place = last.read.as_ref().is_some_and(|read| Arc::ptr_eq(&read.0, &now.0) && read.1 == now.1);
+        let mut same = same_place;
+        if !same_place || last.read.as_ref().is_none_or(|read| (read.2, &read.3) != (now.2, &now.3)) {
+            let asked = last_asked(&self.session, canvas);
+            same &= asked == last.asked;
+            (last.asked, last.read) = (asked, Some(now));
+        }
+        let log = self.session.usage_log();
+        same &= match (&last.log, log) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (old, new) => old.is_none() && new.is_none(),
+        };
+        let jobs = self.runs.as_ref().map(runs::Runs::jobs).unwrap_or_default();
+        let going: BTreeSet<_> = jobs.iter().filter(|job| job.canvas == self.canvas && !job.state.is_final()).map(|job| job.node).collect();
+        if same && going == last.going {
+            return;
+        }
+        let mut cost = last_costs(&self.session, &last.asked);
+        // A run that goes on isn't the last one yet: what it has cost so far is said on the button.
+        cost.retain(|node, _| !going.contains(node));
+        if same_place {
+            cost.extend(last.cost.iter().filter(|(node, _)| going.contains(node)).map(|(node, cost)| (*node, *cost)));
+        }
+        (last.cost, last.going, last.log) = (cost, going, log.cloned());
+    }
+
     /// Lets go of the prices the document has moved on from. Call before the cards are drawn.
     pub(super) fn refresh_prices(&mut self, now: f64) {
         let (session, revision) = (self.session.view_identity(), self.session.revision());

@@ -25,6 +25,8 @@ const VARIATIONS_ABOUT: &str = "Each is a request of its own, priced as such, an
 /// In the place of a bypassed card's price, and more about it.
 pub(crate) const NOT_RUN: &str = "Not run";
 const NOT_RUN_ABOUT: &str = "Bypassed: runs leave this card out, and it costs nothing. Switch bypass off to run it.";
+const LISTED_ABOUT: &str = "What your LiteLLM server lists this model at. It isn't a quote: what a run costs is known once it is done.";
+const LAST_ABOUT: &str = "What this card's last run with this model cost. The next one may cost more or less.";
 /// Between the parts of the footer, which stand close already.
 const FOOTER_GAP: f32 = 2.0;
 /// The footer keeps room for a price this long, so that one arriving moves nothing.
@@ -50,6 +52,10 @@ pub(super) struct Composer<'a> {
     pub variations: Variations,
     /// What a run costs, as far as it is known.
     pub price: Price<'a>,
+    /// What its server lists its model at, and what its last run cost. Neither is this run's price, and
+    /// they are said only where that isn't known.
+    pub listed_price: Option<&'a nodecraft_engine::model_catalogs::ListPrice>,
+    pub last_cost: Option<nodecraft_engine::run_cmds::LastCost>,
     pub selected: bool,
     /// Its run, while that goes on: the button stops it.
     pub going: Option<&'a states::Going>,
@@ -130,6 +136,8 @@ impl<'a> Block<'a> {
             Some(Wired::Empty) => format!("{} · {WIRED_EMPTY}", spec.label),
             Some(_) => format!("{} · {WIRED}", spec.label),
         });
+        // While it is worked out too, so that the card doesn't grow once it is.
+        let unpriced = !bypassed && matches!(price, Price::Unknown | Price::Pending);
         let value = prompt.and_then(|spec| node.params.get(PROMPT).or(spec.default.as_ref()));
         let counted = roles.and_then(|roles| roles.count.as_deref()).and_then(param);
         // While it runs the button says what that run costs, not what the next one would.
@@ -143,6 +151,9 @@ impl<'a> Block<'a> {
         }
         // What a run costs more for comes first: it is what must not be cut.
         run_notes(node, counted, variations, footer.steps, &mut notes);
+        if unpriced {
+            cost_notes(composer.listed_price, composer.last_cost, &mut notes);
+        }
         // Connected text replaces the prompt, whose mentions then feed nothing.
         if let (None | Some(Wired::Empty), Some(Value::Text(prompt))) = (wired, value) {
             mention_notes(prompt, elements, &mut notes);
@@ -351,6 +362,18 @@ fn run_notes(node: &Node, counted: Option<&ParamSpec>, variations: Variations, s
     }
     if !said.is_empty() {
         notes.push(Note::new(Tone::Plain, said.join(" · "), Some("Change this in the run settings")));
+    }
+}
+
+/// What there is to go by where a run's price can't be known.
+fn cost_notes(listed: Option<&nodecraft_engine::model_catalogs::ListPrice>, last: Option<nodecraft_engine::run_cmds::LastCost>, notes: &mut Vec<Note>) {
+    if let Some(last) = last {
+        let amount = nodecraft_exec::cost::format_money(last.cost);
+        let words = if last.whole { format!("Last run cost {amount}") } else { format!("Last run cost at least {amount}") };
+        notes.push(Note::new(Tone::Plain, words, Some(LAST_ABOUT)));
+    }
+    if let Some([amount, per]) = listed.and_then(|listed| listed.headline()) {
+        notes.push(Note::new(Tone::Plain, format!("List price {amount} {per}"), Some(LISTED_ABOUT)));
     }
 }
 

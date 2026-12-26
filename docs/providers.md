@@ -285,8 +285,16 @@ its own takes the stored key along, which the panel says.
   the server gives as a link is downloaded at once, without the key or redirects; a link into this
   machine or a private network is followed only from a server there, or to the server itself. If some of several images can't be downloaded,
   the card gets the others.
+- **List price.** Where `/model/info` gives a price, the model picker, the card and the CLI show it as the
+  server's list price, never as a quote (#1284): `input_cost_per_token` and `output_cost_per_token` for text
+  models, `output_cost_per_image` (also by size, as `output_cost_per_image_2K`), `output_cost_per_image_token`,
+  `input_cost_per_image_token` and `input_cost_per_token` for image models. LiteLLM lists some image models with
+  only `input_cost_per_image`, which there is the price of an image made. Prices per pixel aren't shown: they
+  say nothing without a size. A price of `0` is left out, not shown as free, as LiteLLM also lists it where
+  nobody entered one; so is anything that isn't a sensible number. Each key's server has its own prices, and a card shows that
+  of the key it runs on. Set `model_info` on the server to add or correct a price.
 - **Price.** Unknown before a run, whatever the server lists: a run with a budget cap is blocked, and
-  one without needs the unknown-price consent. The job is charged what the server's
+  one without needs the unknown-price consent. The card says what its last run with this model and key cost, where the server reported it. The job is charged what the server's
   `x-litellm-response-cost` header reports; a reported `0` counts as no report. A request that may
   have been sent is never sent again by itself.
 - **When it can't be read**, the panel says why (the server can't be reached, it refused the key, or

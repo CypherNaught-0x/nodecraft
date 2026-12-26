@@ -68,7 +68,7 @@ impl ModelPicker {
                         if let Some(choice) = self.choices.get(index)
                             && let Some(model) = catalog.get(&choice.id)
                         {
-                            details::of_model(ui, model, choice.unavailable.as_deref(), t);
+                            details::of_model(ui, model, choice.unavailable.as_deref(), self.listed.get(&model.id), t);
                         }
                     }
                     (Some(row), Some(server)) => details::of_server(ui, server, row, t),
@@ -171,7 +171,7 @@ impl ModelPicker {
     }
 
     pub(super) fn model_row(&self, ui: &mut egui::Ui, model: &ModelDescriptor, unavailable: Option<&str>, lit: bool, low: bool, t: &Tokens) -> Touched {
-        let [amount, unit] = price::price_parts(model);
+        let [amount, unit] = self.listed.get(&model.id).and_then(price::listed_parts).unwrap_or_else(|| price::price_parts(model));
         let time = price::usual_time(model.latency_s);
         let below = if unit.is_empty() { time } else { format!("{unit}, {time}") };
         // The day it ends decides more than what it is good at.

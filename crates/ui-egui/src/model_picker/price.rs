@@ -2,6 +2,7 @@
 //! These are rates, never a run's price: that is quoted when it is started.
 use crate::controls;
 use nodecraft_catalog::{ModelDescriptor, Pricing, pricing::Unit};
+use nodecraft_engine::model_catalogs::ListPrice;
 use nodecraft_exec::cost::format_money as amount;
 use nodecraft_types::Money;
 
@@ -104,4 +105,9 @@ pub(super) fn price_parts(model: &ModelDescriptor) -> [String; 2] {
 /// How long a run usually takes, from the catalog's hint.
 pub(super) fn usual_time(seconds: u32) -> String {
     if seconds < 100 { format!("about {seconds} s") } else { format!("about {} min", seconds.div_ceil(60)) }
+}
+
+/// [`price_parts`] with what the model's own server lists it at, which is said to be that.
+pub(super) fn listed_parts(listed: &ListPrice) -> Option<[String; 2]> {
+    listed.headline().map(|[amount, per]| [amount, format!("listed {per}")])
 }

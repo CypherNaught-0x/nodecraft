@@ -270,6 +270,8 @@ fn same_contract_renderer_uses_optional_composer_ownership() {
                     wired: &[],
                     model: None,
                     price: crate::controls::Price::Pending,
+                    listed_price: None,
+                    last_cost: None,
                     status: &card::states::IDLE,
                     sketch: None,
                     mode: None,
